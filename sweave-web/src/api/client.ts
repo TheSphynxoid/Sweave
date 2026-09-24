@@ -31,6 +31,7 @@ import type {
   SessionDetail,
   SessionMessage,
   SessionSummary,
+  SessionUsage,
   SpecialistCreate,
   SpecialistSummary,
   StatsSummary,
@@ -337,6 +338,18 @@ class ApiClient {
   async getDelegationDetail(delegationId: string): Promise<DelegationDetail> {
     const r = await this.client.get<DelegationDetail>(
       `/delegations/${encodeURIComponent(delegationId)}/detail`,
+    );
+    return r.data;
+  }
+
+  /**
+   * Session usage for the chat detail header (context + price).
+   * Computed on read from the session's delegations + trace token
+   * anchors — counts and shapes only, never prompt/response text.
+   */
+  async getSessionUsage(sessionId: string): Promise<SessionUsage> {
+    const r = await this.client.get<SessionUsage>(
+      `/sessions/${encodeURIComponent(sessionId)}/usage`,
     );
     return r.data;
   }

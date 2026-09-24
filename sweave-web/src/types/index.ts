@@ -549,6 +549,111 @@ export interface Worktree {
   pr_number: number | null;
 }
 
+// ---------- Session usage (chat detail header) ----------
+
+/**
+ * One extendible pill in the chat session-detail bar.
+ *
+ * The backend owns this list (`sweave/stats/session_usage.py`):
+ * new metrics append here with zero frontend changes. The bar
+ * renders known keys (`context`/`cost`/`turns`) richly and unknown
+ * keys as plain pills — never a crash, never a missing-metric
+ * mystery. `display` is pre-formatted server-side; absent on stale
+ * servers (readers fall back to `value`).
+ */
+export interface SessionUsageItem {
+  key: string;
+  label: string;
+  value: number | null;
+  display?: string | null;
+  hint?: string | null;
+  tone?: "default" | "warning" | "critical" | string | null;
+}
+
+export interface SessionUsageModelRow {
+  model: string;
+  turns: number;
+  input: number;
+  output: number;
+  context_used: number;
+  context_limit: number | null;
+  context_pct: number | null;
+  /** Per-model price (additive — absent on stale servers). */
+  estimated_cost?: number | null;
+  unpriced?: boolean | null;
+}
+
+/**
+ * One prompt section in the in-depth composition breakdown
+ * (chars + share of the composed total).
+ */
+export interface SessionUsageSection {
+  key: string;
+  label: string;
+  chars: number;
+  pct: number;
+}
+
+/** Freshest chat turn's prompt makeup (null = no telemetry yet). */
+export interface SessionUsageComposition {
+  delegation_id: string;
+  sections: SessionUsageSection[];
+  total_chars: number;
+  dropped: Record<string, number>;
+}
+
+/** One tool row in the in-depth tool-share breakdown. */
+export interface SessionUsageToolRow {
+  tool: string;
+  calls: number;
+  errors: number;
+  output_chars: number;
+  /** Share of total tool-output volume (0–1). */
+  share: number;
+}
+
+/** Tool-call share across the session's traces. */
+export interface SessionUsageTools {
+  total_calls: number;
+  total_errors: number;
+  output_chars: number;
+  by_tool: SessionUsageToolRow[];
+}
+
+export interface SessionUsage {
+  session_id: string;
+  turns: number;
+  chat_turns: number;
+  task_turns: number;
+  tokens: {
+    input: number;
+    output: number;
+    reasoning: number;
+    cache_read: number;
+    cache_write: number;
+    context_input: number;
+  };
+  price: {
+    estimated_cost: number;
+    cost_source: "provider" | "rates" | "none";
+    unpriced: boolean;
+    free: boolean;
+  };
+  context: {
+    used: number;
+    limit: number | null;
+    model: string | null;
+    pct: number | null;
+    per_model: SessionUsageModelRow[];
+  };
+  by_model: SessionUsageModelRow[];
+  /** In-depth breakdown (additive — absent/null on stale servers). */
+  prompt_composition?: SessionUsageComposition | null;
+  tools?: SessionUsageTools | null;
+  items: SessionUsageItem[];
+  generated_at: string;
+}
+
 // ---------- WS envelope ----------
 
 export interface WSEnvelope {

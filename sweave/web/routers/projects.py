@@ -6,7 +6,7 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from sweave.api.projects import (
     MessageCreate,
@@ -278,6 +278,68 @@ async def api_get_session_turn(
         else None
     )
     return {"active": snapshot is not None, "turn": snapshot}
+
+
+@router.get("/api/sessions/{session_id}/usage")
+async def api_get_session_usage(
+    session_id: str,
+    state: AppState = Depends(get_state),
+):
+    """Session usage for the chat detail header (context + price).
+
+    Scoped fold over the session's delegations (direct
+    ``parent_session_id`` + transitive ``parent_task_id`` children —
+    MCP defer children carry no session id) + trace ``tokens_used``
+    anchors. Compute-on-read; counts and shapes only, never
+    prompt/response text. 404 for unknown sessions; an idle/new
+    session returns zeros + unpriced (never a 500).
+    """
+    from sweave.projects import project_manager as _pm
+
+    if _pm.get_session_meta(session_id) is None:
+        raise HTTPException(404, f"Session '{session_id}' not found")
+    from sweave.stats.session_usage import build_session_usage
+
+    records: list = []
+    try:
+        stores = (
+            state.delegation_stores.known_projects_stores()
+            if state.delegation_stores is not None
+            else []
+        )
+    except Exception:  # noqa: BLE001 — degrade to empty, never 500
+        stores = []
+    for store in stores:
+        try:
+            records.extend(store.list())
+        except Exception:  # noqa: BLE001
+            continue
+
+    traces_dir = getattr(state, "traces_dir", None)
+
+    def _tokens(delegation_id: str) -> list:
+        from sweave.stats.ledger import default_tokens_reader
+
+        try:
+            return default_tokens_reader(delegation_id, trace_dir=traces_dir)
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _meta(_model: str) -> dict:
+        try:
+            cm = getattr(state, "config_manager", None)
+            get_meta = getattr(cm, "get_model_meta", None) if cm else None
+            if not callable(get_meta):
+                return {}
+            whole = get_meta()
+            return whole if isinstance(whole, dict) else {}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    return build_session_usage(
+        session_id, records, tokens_reader=_tokens, meta_reader=_meta,
+        trace_dir=traces_dir,
+    )
 
 
 @router.post("/api/sessions/{session_id}/turn/cancel")

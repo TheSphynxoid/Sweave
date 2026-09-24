@@ -333,8 +333,37 @@
   green (6 pre-existing failures, all outside the slice: go/zen
   suite-load flake proven solo-green, UI-thread vitest red
   documented), `run.py --check` 14/14, live migration proof (25
-  sessions / 433 messages). Backend minor bump 0.1.2→0.2.0.
-  Restart the server to pick up (live data already migrated).
+   sessions / 433 messages). Backend minor bump 0.1.2→0.2.0.
+   Restart the server to pick up (live data already migrated).
+- ✅ **Chat session-detail header (2026-09-20)** — sticky strip
+  above the thread: context used vs limit (peak live context, e.g.
+  245K/1.0M + tone-graded progress bar), session price (chat turns
+  + transitive defer children — user ruling: all session work),
+  turn count. Backend `sweave/stats/session_usage.py` + `GET
+  /api/sessions/{id}/usage` (compute-on-read, meta wired so prices
+  resolve); per-model limits all tracked (headline = most-recent
+  chat model, `per_model[]` keeps every limit, expandable in the
+  bar); `items[]` extendible contract (future metrics render with
+  zero frontend change). Rulings: sticky-header placement,
+  orchestrator-model headline + all-limits breakdown, all-work
+  price scope. Gates: 8 new pytest
+  (`tests/test_session_usage.py`) + 7 vitest
+  (`SessionUsageBar.test.tsx`), full vitest 475/476 (1
+  pre-existing UI-thread theme-inline red, untouched files),
+  `run.py --check` 14/14, `npm run build` green. Restart the
+  server to pick up.
+- ✅ **Session usage in-depth breakdown (2026-09-21)** — the
+  `Details` toggle under the pills opens 5 sections: prompt
+  composition (freshest turn's section chars + shares + dropped
+  notes, stacked bar), tokens (billed input/output/reasoning/cache
+  + peak-context footnote), tool calls (per-tool calls/errors +
+  output-volume share bars, top 8 + `other`), cost (total +
+  per-model rows), per-model limits (chips, now with cost in the
+  title). Backend adds `prompt_composition` + `tools` + per-model
+  `estimated_cost` (additive, trace-cached, null-safe). Gates: 13
+  pytest + 12 vitest, full vitest 481/482 (same 1 pre-existing
+  theme red), `run.py --check` 14/14, build green. Restart the
+  server to pick up.
 
 ### Test Results (All Passing - verified 2026-09-10)
 - **602/602** in `pytest tests/` — fully green. The former "2 env
