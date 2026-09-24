@@ -302,6 +302,7 @@ def api_regenerate_models(state: AppState = Depends(get_state)):
         report = sync_registry(registry_path)
     except RuntimeError as e:
         raise HTTPException(500, f"models regenerate failed: {e}")
+    state.config_manager._sync_reload()
     return {
         "success": True,
         "providers": report["providers"],

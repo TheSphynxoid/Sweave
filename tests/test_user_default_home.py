@@ -231,8 +231,16 @@ def test_regenerate_endpoint_calls_sync_registry(tmp_path: Path, monkeypatch):
 
     def fake_sync(path, **kwargs):
         calls["path"] = path
+        write_registry(
+            path,
+            {
+                "opencode": ["space-bunny-free"],
+                "opencode-go": ["space-bunny-free"],
+                "openrouter": ["stealth/space-bunny-alpha"],
+            },
+        )
         return {
-            "providers": 2, "models": 5, "added": 1, "removed": 0,
+            "providers": 3, "models": 3, "added": 3, "removed": 0,
             "source": "fake", "path": str(path),
         }
 
@@ -274,6 +282,13 @@ def test_regenerate_endpoint_calls_sync_registry(tmp_path: Path, monkeypatch):
     assert body["success"] is True
     assert body["source"] == "fake"
     assert calls["path"] == registry
+    refreshed = client.get("/api/models")
+    assert refreshed.status_code == 200, refreshed.text
+    assert {
+        "opencode/space-bunny-free",
+        "opencode-go/space-bunny-free",
+        "openrouter/stealth/space-bunny-alpha",
+    }.issubset(refreshed.json()["all_models"])
 
 
 def test_regenerate_endpoint_maps_sync_failure(tmp_path: Path, monkeypatch):
