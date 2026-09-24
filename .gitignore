@@ -79,6 +79,7 @@ playwright-report/
 # config.example.yaml for the tracked template). Never commit.
 # (User ruling: working artifact, not repo work.)
 /config.yaml
+/rules.yaml
 
 # Generated model registry + metadata sidecar (`sweave models sync`
 # from models.dev + serve overlay). Regenerate after clone; never
@@ -94,6 +95,10 @@ sweave-web/vite.config.d.ts
 sweave-web/tsconfig.tsbuildinfo
 sweave-web/tsconfig.node.tsbuildinfo
 sweave-web/scripts/shots/
+/sweave-web/dev-css-direct.txt
+/sweave-web/dev-css-module.js
+/sweave-web/dev-globals.css
+/sweave-web/src/styles/*.bak
 
 # Agent scratch (throwaway runner scripts + captured outputs land here
 # by habit; they are work product of a turn, not repo work — prefer
@@ -104,6 +109,7 @@ scratch-*.py
 test_out*.txt
 test_full*.txt
 theme_fail*.txt
+/tc2b-*/
 
 # Committed screenshots (agent UI probes; removed pre-push 2026-09-15 —
 # probes write to sweave-web/scripts/shots/, already ignored above)

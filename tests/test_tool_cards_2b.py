@@ -144,7 +144,7 @@ def test_engine_write_state_extras_end_to_end(tmp_path: Path):
     )
     res = subprocess.run(
         ["node", "--input-type=module", "-e", script],
-        capture_output=True, text=True, timeout=60,
+        capture_output=True, text=True, timeout=60, cwd=tmp_path,
     )
     assert res.returncode == 0, res.stderr[:600]
     payload = json.loads(res.stdout.splitlines()[-1])
