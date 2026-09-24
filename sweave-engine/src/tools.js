@@ -19,11 +19,13 @@
 
 import { exec, spawn } from "node:child_process";
 import { promises as fsp, existsSync, statSync } from "node:fs";
-import { join, resolve, relative, sep } from "node:path";
+import { join, resolve, relative, sep, isAbsolute } from "node:path";
+import { runSearch } from "./search-core.js";
 
 export const DEFAULT_BASH_TIMEOUT_MS = 120000;
 export const PER_TOOL_BUDGET_MS = 1200000; // proposed 1200s, view-plan parity
 export const MAX_OUTPUT_CHARS = 32768;
+export const SEARCH_OUTPUT_CHARS = 128 * 1024;
 // Opencode parity: an omitted read limit pages (never whole-file).
 export const DEFAULT_READ_LIMIT = 2000;
 
@@ -127,7 +129,7 @@ export function evaluatePermission(map, tool, target, isPath) {
 
 function isOutsideCwd(cwd, absPath) {
   const rel = relative(cwd, absPath);
-  return rel === "" ? false : rel.startsWith("..") || resolve(rel) === rel;
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 }
 
 /**
@@ -135,18 +137,30 @@ function isOutsideCwd(cwd, absPath) {
  * Path tools additionally consult external_directory when the
  * resolved path escapes the turn cwd.
  */
-export function gateToolCall(map, tool, target, { isPath = false, cwd = null, absPath = null } = {}) {
+export function gateToolCall(map, tool, target, { isPath = false, cwd = null, absPath = null, pathTarget = null } = {}) {
   const verdict = evaluatePermission(map, tool, target, isPath);
+  const pathIsRelevant = isPath || Boolean(pathTarget);
+  const outside = Boolean(pathIsRelevant && cwd && absPath && isOutsideCwd(cwd, absPath));
+  const externalVerdict = outside
+    ? evaluatePermission(map, "external_directory", absPath, true)
+    : "allow";
   if (verdict !== "allow") {
-    return { verdict, permission: tool, patterns: [target] };
+    return {
+      verdict,
+      permission: tool,
+      patterns: [target],
+      externalVerdict,
+      externalAllowed: outside && externalVerdict === "allow",
+    };
   }
-  if (isPath && cwd && absPath && isOutsideCwd(cwd, absPath)) {
-    const ext = evaluatePermission(map, "external_directory", absPath, true);
-    if (ext !== "allow") {
-      return { verdict: ext, permission: "external_directory", patterns: [absPath] };
-    }
+  if (externalVerdict !== "allow") {
+    return { verdict: externalVerdict, permission: "external_directory", patterns: [absPath], externalVerdict };
   }
-  return { verdict: "allow" };
+  return {
+    verdict: "allow",
+    externalVerdict: "allow",
+    externalAllowed: outside,
+  };
 }
 
 function ok(output) {
@@ -192,10 +206,10 @@ function fsFail(verb, target, err) {
   }
 }
 
-function truncateOutput(text) {
-  if (text.length <= MAX_OUTPUT_CHARS) return { text, truncated: false };
+function truncateOutput(text, limit = MAX_OUTPUT_CHARS) {
+  if (text.length <= limit) return { text, truncated: false };
   return {
-    text: text.slice(0, MAX_OUTPUT_CHARS) + `\n... [truncated ${text.length - MAX_OUTPUT_CHARS} chars]`,
+    text: text.slice(0, limit) + `\n... [truncated ${text.length - limit} chars]`,
     truncated: true,
   };
 }
@@ -509,113 +523,50 @@ function runBash(cwd, command, timeoutMs, signal) {
   });
 }
 
-async function globSearch(cwd, pattern, root, literal) {
-  // Pure-JS glob over **, *, ?. Returns paths sorted by mtime desc
-  // (opencode GlobTool parity: modification-time order).
-  // Hygiene 2026-09-20: the walk ALWAYS recurses (the old
-  // slash-gate skipped recursion for patterns like `src/*.ts`,
-  // which then matched nothing — silent empty, the top glob
-  // complaint in the live journal). Anchored matching keeps
-  // `src/*.ts` scoped: it tests against the repo-relative path,
-  // so only paths under src/ can match.
-  let effPattern = String(pattern || "");
-  // Literal mode (grep parity): exact basename-or-relpath equality,
-  // no wildcard interpretation — file names with dots/brackets
-  // otherwise need hand-escaping (and usually get it wrong once).
-  // Compared inside the walk (no regex involved at all).
-  const base = root ? resolve(cwd, root) : cwd;
-  const results = [];
-  async function walk(dir, rel) {
-    let entries;
-    try {
-      entries = await fsp.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      if (e.name === "node_modules" || e.name === ".git") continue;
-      const relPath = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isDirectory()) {
-        await walk(join(dir, e.name), relPath);
-      } else {
-        const hit = literal
-          ? effPattern === e.name || effPattern === relPath
-          : patternMatches(effPattern, e.name, true) || patternMatches(effPattern, relPath, true);
-        if (hit) {
-          results.push({ relPath, abs: join(dir, e.name) });
-        }
-      }
-    }
-  }
-  await walk(base, "");
-  const withTime = [];
-  for (const r of results.slice(0, 500)) {
-    try {
-      withTime.push({ ...r, mtime: statSync(r.abs).mtimeMs });
-    } catch {
-      withTime.push({ ...r, mtime: 0 });
-    }
-  }
-  withTime.sort((a, b) => b.mtime - a.mtime);
-  return ok(withTime.map((r) => r.relPath).join("\n"));
+
+function searchOutput(kind, result) {
+  if (kind === "glob") return result.files.map((file) => file.path).join("\n");
+  return result.rows.map((row) => `${row.path}:${row.line}:${row.text}`).join("\n");
 }
 
-async function grepSearch(cwd, pattern, path, include, literal) {
-  let source = String(pattern === undefined ? "" : pattern);
-  // Literal mode: escape regex metacharacters so the pattern matches
-  // verbatim — models otherwise burn rounds escaping dots/brackets
-  // by hand (and usually get it wrong once first).
-  if (literal) source = source.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  let re;
-  try {
-    re = new RegExp(source);
-  } catch (e) {
-    return fail(`grep: invalid regex: ${e.message}`);
+async function executeSearchTool(kind, args, execCtx) {
+  const pattern = String(args.pattern ?? "");
+  if (!pattern) return fail(`${kind}: pattern is required`);
+  const result = await runSearch({
+    kind,
+    cwd: execCtx.cwd,
+    path: args.path,
+    pattern,
+    include: args.include,
+    literal: args.literal,
+    caseInsensitive: args.case_insensitive,
+    multiline: args.multiline,
+    dotAll: args.dot_all,
+    unicode: args.unicode,
+    hidden: args.hidden,
+    includeIgnored: args.include_ignored,
+    follow: args.follow,
+    allowOutside: execCtx.allowOutside,
+    restrictFollowToTarget: true,
+  }, { signal: execCtx.signal });
+  const output = searchOutput(kind, result);
+  const payload = {
+    ok: !result.timedOut && !result.aborted,
+    output,
+    _search: {
+      ...result.stats,
+      resultCount: kind === "glob" ? result.files.length : result.rows.length,
+    },
+  };
+  if (result.timedOut) {
+    payload.error = `${kind}: search budget exceeded`;
+    payload.partial = output;
   }
-  const base = path ? resolve(cwd, path) : cwd;
-  const matches = [];
-  async function walk(dir) {
-    if (matches.length >= 100) return; // ripgrep-100 cap parity
-    let entries;
-    try {
-      entries = await fsp.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      if (matches.length >= 100) return;
-      if (e.name === "node_modules" || e.name === ".git") continue;
-      const abs = join(dir, e.name);
-      if (e.isDirectory()) {
-        await walk(abs);
-      } else {
-        if (include && !patternMatches(include, e.name, true)) continue;
-        let st;
-        try {
-          st = statSync(abs);
-        } catch {
-          continue;
-        }
-        if (st.size > 1024 * 1024) continue;
-        let raw;
-        try {
-          raw = await fsp.readFile(abs, "utf8");
-        } catch {
-          continue;
-        }
-        if (raw.includes("\0")) continue;
-        const lines = raw.split("\n");
-        for (let i = 0; i < lines.length; i++) {
-          if (re.test(lines[i])) {
-            matches.push(`${relative(cwd, abs)}:${i + 1}:${lines[i].slice(0, 300)}`);
-            if (matches.length >= 100) return;
-          }
-        }
-      }
-    }
+  if (result.aborted) {
+    payload.error = `${kind}: search aborted`;
+    payload.partial = output;
   }
-  await walk(base);
-  return ok(matches.join("\n"));
+  return payload;
 }
 
 const TODO_STATUSES = new Set(["pending", "in_progress", "completed", "cancelled"]);
@@ -807,13 +758,16 @@ export const EXEC_TOOL_DEFS = [
   },
   {
     name: "glob",
-    description: "Find files by pattern (sorted by modification time). Patterns match the basename or the repo-relative path: *.ts searches everywhere, src/*.ts scopes to src/. Pass literal:true to match the pattern as plain text.",
+    description: "Find files by pattern (sorted by modification time). Patterns match the basename or repo-relative path; hidden and ignored files are excluded by default.",
     parameters: {
       type: "object",
       properties: {
         pattern: { type: "string" },
         path: { type: "string" },
         literal: { type: "boolean", description: "Match pattern verbatim, not as a glob" },
+        hidden: { type: "boolean", description: "Include hidden source files" },
+        include_ignored: { type: "boolean", description: "Include files excluded by ignore rules" },
+        follow: { type: "boolean", description: "Follow authorized symlinks" },
       },
       required: ["pattern"],
     },
@@ -821,7 +775,7 @@ export const EXEC_TOOL_DEFS = [
   {
     name: "grep",
     description:
-      "Regex search across files (max 100 matches). Pass literal:true to match the pattern as plain text (no regex escaping burns).",
+      "Regex search across source files (up to 500 matching lines). Hidden and ignored files are excluded by default; pass literal:true for plain text.",
     parameters: {
       type: "object",
       properties: {
@@ -829,6 +783,13 @@ export const EXEC_TOOL_DEFS = [
         path: { type: "string" },
         include: { type: "string" },
         literal: { type: "boolean", description: "Match pattern verbatim, not as regex" },
+        case_insensitive: { type: "boolean" },
+        multiline: { type: "boolean" },
+        dot_all: { type: "boolean" },
+        unicode: { type: "boolean" },
+        hidden: { type: "boolean", description: "Include hidden source files" },
+        include_ignored: { type: "boolean", description: "Include files excluded by ignore rules" },
+        follow: { type: "boolean", description: "Follow authorized symlinks" },
       },
       required: ["pattern"],
     },
@@ -939,15 +900,26 @@ case "edit": {
       break;
     }
     case "grep": {
-      if (r.ok && typeof r.output === "string") {
-        extras.matchCount = r.output.split("\n").filter(Boolean).length;
-      }
+      const search = r._search || {};
+      if (Number.isFinite(search.matchCount)) extras.matchCount = search.matchCount;
+      if (Number.isFinite(search.occurrenceCount)) extras.occurrenceCount = search.occurrenceCount;
+      if (Number.isFinite(search.searchedFiles)) extras.searchedFiles = search.searchedFiles;
+      if (Number.isFinite(search.skippedFiles)) extras.skippedFiles = search.skippedFiles;
+      if (search.truncated !== undefined) extras.truncated = Boolean(search.truncated);
+      if (search.partial !== undefined) extras.partial = Boolean(search.partial);
+      if (search.timedOut !== undefined) extras.timedOut = Boolean(search.timedOut);
+      if (search.skippedReasons) extras.skippedReasons = search.skippedReasons;
       break;
     }
     case "glob": {
-      if (r.ok && typeof r.output === "string") {
-        extras.count = r.output.split("\n").filter(Boolean).length;
-      }
+      const search = r._search || {};
+      if (Number.isFinite(search.resultCount)) extras.count = search.resultCount;
+      if (Number.isFinite(search.searchedFiles)) extras.searchedFiles = search.searchedFiles;
+      if (Number.isFinite(search.skippedFiles)) extras.skippedFiles = search.skippedFiles;
+      if (search.truncated !== undefined) extras.truncated = Boolean(search.truncated);
+      if (search.partial !== undefined) extras.partial = Boolean(search.partial);
+      if (search.timedOut !== undefined) extras.timedOut = Boolean(search.timedOut);
+      if (search.skippedReasons) extras.skippedReasons = search.skippedReasons;
       break;
     }
     case "git":
@@ -983,8 +955,8 @@ export async function executeTool(name, args, execCtx) {
   // model adjusts to; only abort control signals propagate (the
   // turn-stop race owns them, never the tool result).
   try {
-    const { cwd, session, signal, saveSession } = execCtx || {};
-    return await executeToolInner(name, args || {}, { cwd, session, signal, saveSession });
+    const { cwd, session, signal, saveSession, allowOutside } = execCtx || {};
+    return await executeToolInner(name, args || {}, { cwd, session, signal, saveSession, allowOutside });
   } catch (e) {
     if (e && (e.code === "aborted" || e.name === "AbortError")) throw e;
     const msg = e && e.message ? String(e.message).split("\n")[0] : String(e);
@@ -992,7 +964,7 @@ export async function executeTool(name, args, execCtx) {
   }
 }
 
-async function executeToolInner(name, a, { cwd, session, signal, saveSession }) {
+async function executeToolInner(name, a, { cwd, session, signal, saveSession, allowOutside }) {
   let result;
   switch (name) {
     case "read": {
@@ -1014,10 +986,10 @@ async function executeToolInner(name, a, { cwd, session, signal, saveSession }) 
     case "bash":
       return runBash(cwd, a.command || "", a.timeout, signal);
     case "glob":
-      result = await globSearch(cwd, a.pattern || "", a.path, a.literal);
+      result = await executeSearchTool("glob", a, { cwd, signal, allowOutside });
       break;
     case "grep":
-      result = await grepSearch(cwd, a.pattern || "", a.path, a.include, a.literal);
+      result = await executeSearchTool("grep", a, { cwd, signal, allowOutside });
       break;
     case "todo": {
       result = await todoWrite(session, a.todos);
@@ -1038,7 +1010,7 @@ async function executeToolInner(name, a, { cwd, session, signal, saveSession }) 
     default:
       return fail(`unknown execution tool: ${name}`);
   }
-  return capResult(result);
+  return capResult(result, name);
 }
 
 /**
@@ -1046,15 +1018,24 @@ async function executeToolInner(name, a, { cwd, session, signal, saveSession }) 
  * Small results pass through byte-identical; oversized ones keep a
  * head + an honest `... [truncated N chars]` marker naming the cut.
  */
-export function capResult(result) {
+export function capResult(result, name) {
   if (!result || typeof result !== "object") return result;
+  const limit = name === "grep" || name === "glob" ? SEARCH_OUTPUT_CHARS : MAX_OUTPUT_CHARS;
   const out = result.output;
-  if (typeof out === "string" && out.length > MAX_OUTPUT_CHARS) {
-    return { ...result, output: truncateOutput(out).text };
+  if (typeof out === "string" && out.length > limit) {
+    const capped = truncateOutput(out, limit);
+    const search = result._search;
+    return {
+      ...result,
+      output: capped.text,
+      ...(search && typeof search === "object"
+        ? { _search: { ...search, truncated: true } }
+        : {}),
+    };
   }
   const err = result.error;
-  if (typeof err === "string" && err.length > MAX_OUTPUT_CHARS) {
-    return { ...result, error: truncateOutput(err).text };
+  if (typeof err === "string" && err.length > limit) {
+    return { ...result, error: truncateOutput(err, limit).text };
   }
   return result;
 }
@@ -1066,11 +1047,11 @@ export function matchTarget(name, args) {
     case "read":
     case "edit":
     case "write":
-      return { target: String(a.filePath || ""), isPath: true };
+      return { target: String(a.filePath || ""), isPath: true, pathTarget: String(a.filePath || "") };
     case "glob":
-      return { target: String(a.pattern || ""), isPath: true };
+      return { target: String(a.pattern || ""), isPath: true, pathTarget: a.path ? String(a.path) : null };
     case "grep":
-      return { target: String(a.pattern || ""), isPath: false };
+      return { target: String(a.pattern || ""), isPath: false, pathTarget: a.path ? String(a.path) : null };
     case "bash":
       return { target: String(a.command || ""), isPath: false };
     case "git":

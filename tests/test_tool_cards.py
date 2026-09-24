@@ -230,6 +230,42 @@ def test_grep_match_count_from_engine_state():
     assert row["detail"]["matchCount"] == 42
 
 
+def test_grep_structured_search_metadata_projects_without_content():
+    row = _rec(
+        "grep",
+        {"status": "completed", "input": {"pattern": "p"},
+         "matchCount": 42, "occurrenceCount": 47, "searchedFiles": 3,
+         "skippedFiles": 1, "truncated": True, "partial": False,
+         "timedOut": False, "skippedReasons": {"binary": 1},
+         "output": "secret result"},
+    )
+    detail = row["detail"]
+    assert detail["matchCount"] == 42
+    assert detail["occurrenceCount"] == 47
+    assert detail["searchedFiles"] == 3
+    assert detail["skippedFiles"] == 1
+    assert detail["truncated"] is True
+    assert detail["skippedReasons"] == {"binary": 1}
+    assert "secret result" not in detail
+
+
+def test_glob_structured_search_metadata_projects_without_content():
+    row = _rec(
+        "glob",
+        {"status": "completed", "input": {"pattern": "**/*.py", "path": "src"},
+         "count": 12, "searchedFiles": 20, "skippedFiles": 2,
+         "truncated": True, "partial": False, "timedOut": False,
+         "skippedReasons": {"ignored": 2}, "output": "secret.py"},
+    )
+    detail = row["detail"]
+    assert detail["count"] == 12
+    assert detail["searchedFiles"] == 20
+    assert detail["skippedFiles"] == 2
+    assert detail["truncated"] is True
+    assert detail["skippedReasons"] == {"ignored": 2}
+    assert "secret.py" not in detail
+
+
 def test_glob_pattern_and_count():
     row = _rec("glob", {"status": "completed", "input": {"pattern": "**/*.py"},
                         "count": 12, "output": "aa\nbb\ncc"})

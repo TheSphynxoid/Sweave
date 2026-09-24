@@ -337,12 +337,24 @@ def build_tool_detail(tool: Any, tool_input: Any, state: dict, output: Any, erro
             out["path"] = inp.get("path")
             out["include"] = inp.get("include")
             mc = _grep_match_count(state)
-            out["matchCount"] = mc  # None when neither path carries it
+            out["matchCount"] = mc
+            for key in (
+                "occurrenceCount", "searchedFiles", "skippedFiles", "truncated",
+                "partial", "timedOut", "skippedReasons",
+            ):
+                if key in state:
+                    out[key] = state[key]
         elif name == "glob":
             out["pattern"] = inp.get("pattern")
             out["path"] = inp.get("path")
             cnt = state.get("count", state.get("matchCount"))
             out["count"] = int(cnt) if isinstance(cnt, (int, float)) else None
+            for key in (
+                "searchedFiles", "skippedFiles", "truncated", "partial",
+                "timedOut", "skippedReasons",
+            ):
+                if key in state:
+                    out[key] = state[key]
         elif name == "git":
             out["verb"] = inp.get("verb") or inp.get("subcommand")
             out["args"] = inp.get("args")

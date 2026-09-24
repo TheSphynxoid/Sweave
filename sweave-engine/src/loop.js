@@ -784,9 +784,11 @@ export async function runLoop(loopCtx) {
 
       // Execution tool: permission gate first.
       const key = permissionKey(call.name);
-      const { target, isPath } = matchTarget(call.name, call.args);
-      const absPath = isPath && target ? resolvePath(cwd, target) : null;
-      const gate = gateToolCall(body.permission_map || {}, key, target, { isPath, cwd, absPath });
+      const { target, isPath, pathTarget } = matchTarget(call.name, call.args);
+      const effectivePath = pathTarget || (isPath ? target : null);
+      const absPath = effectivePath ? resolvePath(cwd, effectivePath) : null;
+      const gate = gateToolCall(body.permission_map || {}, key, target, { isPath, cwd, absPath, pathTarget });
+      let allowExternal = gate.externalAllowed;
       emit({ event: "tool.started", callID: callId, tool: call.name, state: { status: "pending", input: call.args } });
       if (gate.verdict === "deny") {
         const errText = `permission denied: ${gate.permission} for ${gate.patterns.join(", ")}`;
@@ -804,8 +806,25 @@ export async function runLoop(loopCtx) {
           store.append(session, { id: newMessageId("msg"), role: "tool", toolCallId: callId, name: call.name, content: errText, at: Date.now() });
           continue;
         }
+        if (gate.permission === "external_directory") allowExternal = true;
       }
-      const runExec = () => executeTool(call.name, call.args || {}, { cwd, session, signal, saveSession });
+      if (gate.permission !== "external_directory" && gate.externalVerdict && gate.externalVerdict !== "allow") {
+        const externalGate = { verdict: gate.externalVerdict, permission: "external_directory", patterns: [absPath] };
+        const answer = gate.externalVerdict === "deny"
+          ? "reject"
+          : mapPermissionResponse(await resolveAsk({ ...execCtxBase }, externalGate, call.name, callId, call.args || {}));
+        if (answer === "reject") {
+          const errText = gate.externalVerdict === "deny"
+            ? `permission denied: external_directory for ${absPath}`
+            : `permission rejected: external_directory for ${absPath}`;
+          noteToolError(errText);
+          emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: errText, ...toolStateExtra(call.name, call.args) } });
+          store.append(session, { id: newMessageId("msg"), role: "tool", toolCallId: callId, name: call.name, content: errText, at: Date.now() });
+          continue;
+        }
+        allowExternal = true;
+      }
+      const runExec = () => executeTool(call.name, call.args || {}, { cwd, session, signal, saveSession, allowOutside: allowExternal });
       // No blind work: an abort during a tool settles the turn now —
       // the tool's own signal handling (bash kill) stops the work.
       const settled = await Promise.race([

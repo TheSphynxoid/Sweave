@@ -54,6 +54,26 @@ test("grep respects source scope and include patterns", async () => {
   });
 });
 
+test("ignore rules honor anchoring and negation", async () => {
+  await withTree(async (root) => {
+    await write(root, ".gitignore", "generated/\n*.log\n/root-only.txt\n!generated/keep.txt\n");
+    await write(root, "generated/ignored.txt", "needle\n");
+    await write(root, "generated/keep.txt", "needle\n");
+    await write(root, "nested/root-only.txt", "needle\n");
+    await write(root, "root-only.txt", "needle\n");
+    await write(root, "noise.log", "needle\n");
+
+    const result = await runSearch(
+      { kind: "grep", cwd: root, pattern: "needle" },
+      { inProcess: true },
+    );
+    assert.deepEqual(result.rows.map((row) => row.path), [
+      "generated/keep.txt",
+      "nested/root-only.txt",
+    ]);
+  });
+});
+
 test("grep handles file targets, literals, multiline, and encodings", async () => {
   await withTree(async (root) => {
     await write(root, "literal.txt", "a.b\naxb\n");
@@ -68,6 +88,7 @@ test("grep handles file targets, literals, multiline, and encodings", async () =
     ]);
     await write(root, "utf16.txt", utf16);
     await write(root, "binary.bin", Buffer.from([0, 110, 101, 101, 100, 108, 101]));
+    await write(root, "invalid.txt", Buffer.from([0xc3, 0x28, 0x6e, 0x65, 0x65, 0x64, 0x6c, 0x65]));
 
     const literal = await runSearch(
       { kind: "grep", cwd: root, path: "literal.txt", pattern: "a.b", literal: true },
@@ -92,7 +113,30 @@ test("grep handles file targets, literals, multiline, and encodings", async () =
     assert.ok(paths.includes("utf8-bom.txt"));
     assert.ok(paths.includes("utf16.txt"));
     assert.ok(!paths.includes("binary.bin"));
+    assert.ok(!paths.includes("invalid.txt"));
     assert.equal(encodings.stats.skippedReasons.binary, 1);
+    assert.equal(encodings.stats.skippedReasons.invalidEncoding, 1);
+  });
+});
+
+test("grep supports explicit regex modes", async () => {
+  await withTree(async (root) => {
+    await write(root, "modes.txt", "Case\nfoo\nbar\n😀\n");
+    const insensitive = await runSearch(
+      { kind: "grep", cwd: root, pattern: "case", caseInsensitive: true },
+      { inProcess: true },
+    );
+    assert.equal(insensitive.rows.length, 1);
+    const multiline = await runSearch(
+      { kind: "grep", cwd: root, pattern: "foo\\nbar", multiline: true, dotAll: true },
+      { inProcess: true },
+    );
+    assert.deepEqual(multiline.rows.map((row) => row.line), [2, 3]);
+    const unicode = await runSearch(
+      { kind: "grep", cwd: root, pattern: "\\u{1F600}", unicode: true },
+      { inProcess: true },
+    );
+    assert.equal(unicode.rows.length, 1);
   });
 });
 
@@ -141,6 +185,93 @@ test("symlinks are skipped by default and checked when followed", async () => {
   });
 });
 
+test("followed symlinks cannot expose hard-excluded targets or cycles", async (t) => {
+  await withTree(async (root) => {
+    const outside = await fs.mkdtemp(join(tmpdir(), "sweave-hard-excluded-"));
+    try {
+      await write(outside, ".env", "needle\n");
+      const alias = join(root, "safe.txt");
+      const loop = join(root, "loop");
+      try {
+        await fs.symlink(join(outside, ".env"), alias, "file");
+        await fs.symlink(root, loop, "junction");
+      } catch {
+        t.skip("symlink creation is unavailable");
+        return;
+      }
+      const result = await runSearch(
+        { kind: "grep", cwd: root, pattern: "needle", follow: true, allowOutside: true },
+        { inProcess: true },
+      );
+      assert.ok(!result.rows.some((row) => row.path === "safe.txt"));
+      assert.ok(result.stats.skippedReasons.excluded >= 1);
+      assert.ok(result.stats.skippedReasons.symlink >= 1);
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+test("an authorized outside directory cannot follow sibling symlinks", async (t) => {
+  await withTree(async (root) => {
+    const outside = await fs.mkdtemp(join(tmpdir(), "sweave-outside-boundary-"));
+    try {
+      await write(outside, "authorized/inside.txt", "needle\n");
+      await write(outside, "sibling/secret.txt", "needle\n");
+      try {
+        await fs.symlink(join(outside, "sibling"), join(outside, "authorized", "escape"), "junction");
+      } catch {
+        t.skip("symlink creation is unavailable");
+        return;
+      }
+      const result = await runSearch(
+        {
+          kind: "grep",
+          cwd: root,
+          path: join(outside, "authorized"),
+          pattern: "needle",
+          follow: true,
+          allowOutside: true,
+        },
+        { inProcess: true },
+      );
+      assert.equal(result.rows.length, 1);
+      assert.match(result.rows[0].path, /authorized\/inside\.txt$/);
+      assert.ok(result.stats.skippedReasons.outside >= 1);
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+test("glob honors literal, include, and shared exclusions", async () => {
+  await withTree(async (root) => {
+    await write(root, ".gitignore", "ignored.txt\n");
+    await write(root, "a.txt", "needle\n");
+    await write(root, "a.js", "needle\n");
+    await write(root, "ignored.txt", "needle\n");
+    await write(root, "node_modules/dep.js", "needle\n");
+
+    const literal = await runSearch(
+      { kind: "glob", cwd: root, pattern: "a.txt", literal: true },
+      { inProcess: true },
+    );
+    assert.deepEqual(literal.files.map((file) => file.path), ["a.txt"]);
+
+    const included = await runSearch(
+      { kind: "glob", cwd: root, pattern: "*", include: "*.js" },
+      { inProcess: true },
+    );
+    assert.deepEqual(included.files.map((file) => file.path), ["a.js"]);
+
+    const hidden = await runSearch(
+      { kind: "glob", cwd: root, pattern: "*.txt", hidden: true, includeIgnored: true },
+      { inProcess: true },
+    );
+    assert.deepEqual(hidden.files.map((file) => file.path).sort(), ["a.txt", "ignored.txt"]);
+  });
+});
+
 test("grep and glob share limits, truncation, and deterministic file scope", async () => {
   await withTree(async (root) => {
     const lines = Array.from({ length: 501 }, (_, index) => `needle ${index}`).join("\n");
@@ -153,7 +284,7 @@ test("grep and glob share limits, truncation, and deterministic file scope", asy
       { inProcess: true },
     );
     assert.equal(grep.rows.length, 500);
-    assert.equal(grep.stats.matchCount, 500);
+    assert.equal(grep.stats.matchCount, 503);
     assert.equal(grep.stats.truncated, true);
 
     const glob = await runSearch(
@@ -162,6 +293,22 @@ test("grep and glob share limits, truncation, and deterministic file scope", asy
     );
     assert.deepEqual(glob.files.map((file) => file.path).sort(), ["a.txt", "many.txt", "z.txt"]);
     assert.equal(glob.stats.truncated, false);
+  });
+});
+
+test("worker abort returns bounded state and stops the scan", async () => {
+  await withTree(async (root) => {
+    await write(root, "hostile.txt", `${"a".repeat(1000000)}!`);
+    const controller = new AbortController();
+    const pending = runSearch(
+      { kind: "grep", cwd: root, pattern: "(a+)+$" },
+      { signal: controller.signal, timeoutMs: 5000 },
+    );
+    setTimeout(() => controller.abort(), 15);
+    const result = await pending;
+    assert.equal(result.aborted, true);
+    assert.equal(result.partial, true);
+    assert.ok(Array.isArray(result.rows));
   });
 });
 

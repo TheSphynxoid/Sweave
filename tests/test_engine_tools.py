@@ -536,6 +536,100 @@ async def test_external_directory_default_asks_and_deny_blocks(sidecar, worktree
 
 
 @needs_node
+async def test_grep_path_uses_external_directory_gate(sidecar, worktree, tmp_path):
+    from sweave.harness.engine import SweaveEngineHarness
+
+    outside = tmp_path.parent / (tmp_path.name + "-grep-outside")
+    outside.mkdir(exist_ok=True)
+    target = outside / "secret.txt"
+    target.write_text("secret\n", encoding="utf-8")
+
+    _reset_stub()
+    STUB["script"] = [
+        {"calls": [_call("grep", {"pattern": "secret", "path": str(target)})]},
+        {"text": "GREP DONE"},
+    ]
+    proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["grep"]))
+    trace = _FakeTrace()
+    result = await proc.send(
+        _message(
+            "grep outside",
+            metadata={
+                "permission_map": {"grep": "allow"},
+                "delegation_id": "dlg-grep-ext-1",
+            },
+        ),
+        trace=trace,
+    )
+    assert result.success and result.output == "GREP DONE"
+    assert trace.of("permission.asked")[0]["permission"] == "external_directory"
+    assert trace.of("tool.completed")[0]["state"]["output"].endswith("secret.txt:1:secret")
+
+    _reset_stub()
+    STUB["script"] = [
+        {"calls": [_call("grep", {"pattern": "secret", "path": str(target)})]},
+        {"text": "GREP PRIMARY ASK DONE"},
+    ]
+    proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["grep"]))
+    trace = _FakeTrace()
+    result = await proc.send(
+        _message(
+            "grep outside with primary ask",
+            metadata={
+                "permission_map": {"grep": "ask", "external_directory": "allow"},
+                "delegation_id": "dlg-grep-primary-ask",
+            },
+        ),
+        trace=trace,
+    )
+    assert result.success and result.output == "GREP PRIMARY ASK DONE"
+    assert [item["permission"] for item in trace.of("permission.asked")] == ["grep"]
+    assert trace.of("tool.completed")[0]["state"]["output"].endswith("secret.txt:1:secret")
+
+    _reset_stub()
+    STUB["script"] = [
+        {"calls": [_call("grep", {"pattern": "secret", "path": str(target)})]},
+        {"text": "DENIED GREP"},
+    ]
+    proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["grep"]))
+    trace = _FakeTrace()
+    result = await proc.send(
+        _message(
+            "grep outside",
+            metadata={
+                "permission_map": {"grep": "allow", "external_directory": "deny"},
+                "delegation_id": "dlg-grep-ext-2",
+            },
+        ),
+        trace=trace,
+    )
+    assert result.success and result.output == "DENIED GREP"
+    assert trace.of("tool.failed") and STUB["permissions"] == []
+
+    _reset_stub()
+    STUB["script"] = [
+        {"calls": [_call("glob", {"pattern": "*.txt", "path": str(target.parent / "missing")})]},
+        {"text": "DENIED GLOB"},
+    ]
+    proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["glob"]))
+    trace = _FakeTrace()
+    result = await proc.send(
+        _message(
+            "glob outside",
+            metadata={
+                "permission_map": {"glob": "allow", "external_directory": "deny"},
+                "delegation_id": "dlg-glob-ext-1",
+            },
+        ),
+        trace=trace,
+    )
+    assert result.success and result.output == "DENIED GLOB"
+    assert trace.of("tool.failed")
+    assert "permission denied" in trace.of("tool.failed")[0]["state"]["error"]
+    assert STUB["permissions"] == []
+
+
+@needs_node
 async def test_always_allow_grants_folder_per_run_per_specialist(
     sidecar, tmp_path
 ):

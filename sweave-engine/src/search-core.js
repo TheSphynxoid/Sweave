@@ -1,5 +1,5 @@
 import { promises as fs } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TextDecoder } from "node:util";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
@@ -27,6 +27,16 @@ const HARD_DIRECTORIES = new Set([
   ".pytest_cache",
   ".ruff_cache",
   ".mypy_cache",
+  "__pycache__",
+  ".venv",
+  "venv",
+  ".tox",
+  ".nox",
+  ".yarn",
+  ".pnpm-store",
+  ".next",
+  ".nuxt",
+  ".parcel-cache",
   "dist",
   "build",
   "coverage",
@@ -59,12 +69,14 @@ const EMPTY_STATS = () => ({
     hidden: 0,
     ignored: 0,
     binary: 0,
+    invalidEncoding: 0,
     oversize: 0,
     lineTooLong: 0,
     symlink: 0,
     brokenLink: 0,
     unreadable: 0,
     outside: 0,
+    excluded: 0,
     depth: 0,
     fileLimit: 0,
     byteLimit: 0,
@@ -94,10 +106,6 @@ function slash(value) {
 function within(root, target) {
   const rel = relative(root, target);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-}
-
-function outsideReason() {
-  return "outside";
 }
 
 function clipPreview(value, limit = SEARCH_LIMITS.previewChars) {
@@ -196,21 +204,30 @@ function globPart(pattern) {
   return out;
 }
 
-function globRegex(pattern) {
+function globRegex(pattern, anchored = false) {
   const normalized = slash(pattern).replace(/^\.\//, "");
   const alternatives = expandBraces(normalized);
   const flags = process.platform === "win32" ? "i" : "";
   const parts = alternatives.map((value) => {
-    const prefix = value.includes("/") ? "^" : "^(?:.*/)?";
+    const prefix = anchored || value.includes("/") ? "^" : "^(?:.*/)?";
     return `${prefix}${globPart(value)}$`;
   });
   return new RegExp(parts.join("|"), flags);
 }
 
-function matchesGlob(pattern, relativePath) {
-  const normalized = slash(relativePath);
-  const regex = globRegex(pattern);
-  return regex.test(normalized) || (!slash(pattern).includes("/") && regex.test(basename(normalized)));
+function makeGlobMatcher(pattern, literal = false) {
+  const requested = slash(pattern).replace(/^\.\//, "");
+  if (literal) {
+    return (relativePath) => {
+      const normalized = slash(relativePath);
+      return requested === normalized || requested === basename(normalized);
+    };
+  }
+  const regex = globRegex(requested);
+  return (relativePath) => {
+    const normalized = slash(relativePath);
+    return regex.test(normalized) || (!requested.includes("/") && regex.test(basename(normalized)));
+  };
 }
 
 function parseIgnoreText(text, base) {
@@ -223,11 +240,12 @@ function parseIgnoreText(text, base) {
     if (negated) line = line.slice(1);
     const directoryOnly = line.endsWith("/");
     if (directoryOnly) line = line.slice(0, -1);
+    const anchored = line.startsWith("/");
     line = line.replace(/^\/+/, "");
     if (!line) continue;
-    const relativeRule = line.includes("/");
+    const relativeRule = anchored || line.includes("/");
     rules.push({
-      regex: globRegex(line),
+      regex: globRegex(line, anchored),
       relative: relativeRule,
       directoryOnly,
       negated,
@@ -261,6 +279,15 @@ function ignored(relativePath, isDirectory, rules) {
     if (ruleMatches(rule, relativePath, isDirectory)) result = !rule.negated;
   }
   return result;
+}
+
+function mayReincludeDirectory(relativePath, rules) {
+  const value = slash(relativePath);
+  return rules.some((rule) => {
+    if (!rule.negated) return false;
+    const base = rule.base;
+    return !base || value === base || value.startsWith(`${base}/`);
+  });
 }
 
 function hidden(relativePath) {
@@ -366,6 +393,7 @@ async function collectFiles(target, options, rootReal, rules, cache, stats, sign
       continue;
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
+    const childDirectories = [];
     for (const entry of entries) {
       throwIfAborted(signal);
       const display = current.relative ? `${current.relative}/${entry.name}` : entry.name;
@@ -375,8 +403,10 @@ async function collectFiles(target, options, rootReal, rules, cache, stats, sign
         continue;
       }
       if (!options.includeIgnored && ignored(display, entry.isDirectory(), rules)) {
-        increment(stats, "ignored");
-        continue;
+        if (!entry.isDirectory() || !mayReincludeDirectory(display, rules)) {
+          increment(stats, "ignored");
+          continue;
+        }
       }
       const absolute = join(current.directory, entry.name);
       let isDirectory = entry.isDirectory();
@@ -394,7 +424,7 @@ async function collectFiles(target, options, rootReal, rules, cache, stats, sign
           increment(stats, "brokenLink");
           continue;
         }
-        if (!options.allowOutside && !within(rootReal, real)) {
+        if (rootReal && !within(rootReal, real)) {
           increment(stats, "outside");
           continue;
         }
@@ -406,6 +436,11 @@ async function collectFiles(target, options, rootReal, rules, cache, stats, sign
         }
         isDirectory = stat.isDirectory();
         isFile = stat.isFile();
+        const realDisplay = slash(relative(rootReal || target.real, real));
+        if (hardExcluded(realDisplay, isDirectory)) {
+          increment(stats, "excluded");
+          continue;
+        }
       } else if (isFile || isDirectory) {
         try {
           stat = await fs.stat(absolute);
@@ -417,13 +452,19 @@ async function collectFiles(target, options, rootReal, rules, cache, stats, sign
         increment(stats, "unreadable");
         continue;
       }
+      if (!options.includeIgnored && ignored(display, isDirectory, rules)) {
+        if (!isDirectory || !mayReincludeDirectory(display, rules)) {
+          increment(stats, "ignored");
+          continue;
+        }
+      }
       if (isDirectory) {
         if (current.depth + 1 > SEARCH_LIMITS.maxDepth) {
           stats.truncated = true;
           increment(stats, "depth");
           continue;
         }
-        stack.push({ directory: absolute, relative: display, depth: current.depth + 1 });
+        childDirectories.push({ directory: absolute, relative: display, depth: current.depth + 1 });
         continue;
       }
       if (!isFile) continue;
@@ -444,6 +485,9 @@ async function collectFiles(target, options, rootReal, rules, cache, stats, sign
       }
       bytes += stat.size;
       files.push({ display, real, size: stat.size, mtime: stat.mtimeMs });
+    }
+    for (let index = childDirectories.length - 1; index >= 0; index -= 1) {
+      stack.push(childDirectories[index]);
     }
   }
   stats.filesDiscovered = files.length;
@@ -509,6 +553,16 @@ function lineAt(starts, offset) {
   return Math.max(0, high);
 }
 
+function recordMatch(rows, row, stats) {
+  stats.matchCount += 1;
+  stats.occurrenceCount += row.occurrences;
+  if (rows.length >= SEARCH_LIMITS.maxRows) {
+    stats.truncated = true;
+    return;
+  }
+  rows.push(row);
+}
+
 function scanText(file, text, regex, options, stats) {
   const parsed = splitLines(text);
   const rows = [];
@@ -523,29 +577,19 @@ function scanText(file, text, regex, options, stats) {
       for (let line = startLine; line <= endLine; line += 1) {
         if (touched.has(line)) continue;
         touched.add(line);
-        if (rows.length >= SEARCH_LIMITS.maxRows) {
-          stats.truncated = true;
-          return rows;
-        }
         const lineText = parsed.lines[line] ?? "";
         if (Buffer.byteLength(lineText, "utf8") > SEARCH_LIMITS.maxLineBytes) {
           stats.truncated = true;
           increment(stats, "lineTooLong");
           continue;
         }
-        rows.push({ path: file.display, line: line + 1, text: clipPreview(lineText), occurrences: countOccurrences(regex, lineText) });
-        stats.matchCount += 1;
-        stats.occurrenceCount += rows[rows.length - 1].occurrences;
+        recordMatch(rows, { path: file.display, line: line + 1, text: clipPreview(lineText), occurrences: countOccurrences(regex, lineText) }, stats);
       }
       if (match[0] === "") matcher.lastIndex += 1;
     }
     return rows;
   }
   for (let index = 0; index < parsed.lines.length; index += 1) {
-    if (rows.length >= SEARCH_LIMITS.maxRows) {
-      stats.truncated = true;
-      break;
-    }
     const line = parsed.lines[index];
     if (Buffer.byteLength(line, "utf8") > SEARCH_LIMITS.maxLineBytes) {
       stats.truncated = true;
@@ -554,13 +598,19 @@ function scanText(file, text, regex, options, stats) {
     }
     regex.lastIndex = 0;
     if (regex.test(line)) {
-      const occurrences = countOccurrences(regex, line);
-      rows.push({ path: file.display, line: index + 1, text: clipPreview(line), occurrences });
-      stats.matchCount += 1;
-      stats.occurrenceCount += occurrences;
+      recordMatch(rows, { path: file.display, line: index + 1, text: clipPreview(line), occurrences: countOccurrences(regex, line) }, stats);
     }
   }
   return rows;
+}
+
+function decodeStrict(encoding, buffer, stats) {
+  try {
+    return new TextDecoder(encoding, { fatal: true }).decode(buffer);
+  } catch {
+    increment(stats, "invalidEncoding");
+    return null;
+  }
 }
 
 async function decodeFile(file, stats) {
@@ -571,64 +621,86 @@ async function decodeFile(file, stats) {
     increment(stats, "unreadable");
     return null;
   }
-  if (file.size > SEARCH_LIMITS.maxFileBytes) {
+  if (file.size > SEARCH_LIMITS.maxFileBytes || buffer.length > SEARCH_LIMITS.maxFileBytes) {
     stats.truncated = true;
     increment(stats, "oversize");
     return null;
   }
+  if (stats.bytesRead + buffer.length > SEARCH_LIMITS.maxTotalBytes) {
+    stats.truncated = true;
+    increment(stats, "byteLimit");
+    return null;
+  }
+  stats.bytesRead += buffer.length;
   let text;
   if (buffer[0] === 0xff && buffer[1] === 0xfe) {
-    text = new TextDecoder("utf-16le").decode(buffer.subarray(2));
+    text = decodeStrict("utf-16le", buffer.subarray(2), stats);
   } else if (buffer[0] === 0xfe && buffer[1] === 0xff) {
-    text = new TextDecoder("utf-16be").decode(buffer.subarray(2));
+    text = decodeStrict("utf-16be", buffer.subarray(2), stats);
   } else {
     if (buffer.includes(0)) {
       increment(stats, "binary");
       return null;
     }
     if (buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
-      text = new TextDecoder("utf-8").decode(buffer.subarray(3));
+      text = decodeStrict("utf-8", buffer.subarray(3), stats);
     } else {
-      text = new TextDecoder("utf-8").decode(buffer);
+      text = decodeStrict("utf-8", buffer, stats);
     }
   }
+  if (text === null) return null;
   if (text.includes("\0")) {
     increment(stats, "binary");
     return null;
   }
-  stats.bytesRead += buffer.length;
   return text;
 }
 
-async function mapLimit(items, limit, fn) {
+async function mapLimit(items, limit, fn, signal) {
   let cursor = 0;
   let stopped = false;
   const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length || 1)) }, async () => {
     while (!stopped) {
+      throwIfAborted(signal);
       const index = cursor;
       cursor += 1;
       if (index >= items.length) return;
-      await fn(items[index], index);
+      try {
+        await fn(items[index], index);
+      } catch (error) {
+        stopped = true;
+        throw error;
+      }
     }
   });
   await Promise.all(workers);
-  return stopped;
 }
 
 async function runInProcess(options, signal, onProgress) {
   const stats = EMPTY_STATS();
   const rows = [];
   const files = [];
+  const regex = options.kind === "grep" ? compilePattern(options) : null;
+  const globPattern = options.kind === "glob" ? String(options.pattern ?? "") : "";
+  if (options.kind === "glob" && (!globPattern || globPattern.length > SEARCH_LIMITS.maxPatternChars)) {
+    throw new SearchError("search pattern must be non-empty and bounded", "invalid_pattern");
+  }
+  const globMatcher = options.kind === "glob" ? makeGlobMatcher(globPattern, options.literal) : null;
+  const includeMatcher = options.include ? makeGlobMatcher(options.include) : null;
   const root = await fs.realpath(resolve(options.cwd));
   const target = await resolveTarget(root, options.path, options.follow, options.allowOutside);
-  if (hardExcluded(target.relative, target.stat.isDirectory())) {
+  const targetRealDisplay = slash(relative(root, target.real));
+  if (hardExcluded(target.relative, target.stat.isDirectory()) || hardExcluded(targetRealDisplay, target.stat.isDirectory())) {
     throw new SearchError(`search target is excluded: ${options.path ?? "."}`, "permission");
   }
   const rules = [];
   const cache = new Set();
   await readIgnoreFiles(target.real, target.relative, rules, cache);
-  const regex = options.kind === "grep" ? compilePattern(options) : null;
-  const candidates = await collectFiles(target, options, root, rules, cache, stats, signal);
+  const targetOutside = !within(root, target.real);
+  const boundaryRoot = targetOutside || options.restrictFollowToTarget
+    ? (target.stat.isDirectory() ? target.real : root)
+    : null;
+  const candidates = await collectFiles(target, options, boundaryRoot, rules, cache, stats, signal);
   const output = new Array(candidates.length);
   const notify = (force = false) => {
     if (!onProgress) return;
@@ -640,33 +712,29 @@ async function runInProcess(options, signal, onProgress) {
     });
   };
   if (options.kind === "glob") {
-    const globPattern = String(options.pattern ?? "");
-    if (!globPattern) throw new SearchError("search pattern must be non-empty and bounded", "invalid_pattern");
-    const fileRows = candidates
-      .filter((file) => matchesGlob(globPattern, file.display))
+    const included = includeMatcher
+      ? candidates.filter((file) => includeMatcher(file.display))
+      : candidates;
+    const fileRows = included
+      .filter((file) => globMatcher(file.display))
       .sort((a, b) => b.mtime - a.mtime || a.display.localeCompare(b.display))
       .slice(0, SEARCH_LIMITS.maxGlobResults)
       .map((file) => ({ path: file.display, mtime: file.mtime }));
-    if (candidates.length > fileRows.length) stats.truncated = true;
+    if (included.length > fileRows.length) stats.truncated = true;
     files.push(...fileRows);
+    stats.searchedFiles = candidates.length;
     stats.filesDiscovered = candidates.length;
     notify(true);
     return { kind: "glob", files, rows: [], stats };
   }
-  let stopped = false;
   await mapLimit(candidates, options.workers || SEARCH_LIMITS.workers, async (file, index) => {
-    if (stopped) return;
     throwIfAborted(signal);
-    if (options.include && !matchesGlob(options.include, file.display)) return;
+    if (includeMatcher && !includeMatcher(file.display)) return;
     stats.searchedFiles += 1;
     const text = await decodeFile(file, stats);
     if (text !== null) output[index] = scanText(file, text, regex, options, stats);
-    if (stats.matchCount >= SEARCH_LIMITS.maxRows) {
-      stats.truncated = true;
-      stopped = true;
-    }
     notify();
-  });
+  }, signal);
   for (const fileRows of output) {
     if (!fileRows) continue;
     for (const row of fileRows) {
@@ -677,8 +745,7 @@ async function runInProcess(options, signal, onProgress) {
       rows.push(row);
     }
   }
-  stats.matchCount = rows.length;
-  stats.occurrenceCount = rows.reduce((sum, row) => sum + row.occurrences, 0);
+  rows.sort((left, right) => left.path.localeCompare(right.path) || left.line - right.line);
   notify(true);
   return { kind: "grep", files: [], rows, stats };
 }
@@ -712,7 +779,8 @@ export async function runSearch(options, execOptions = {}) {
     includeIgnored: Boolean(options.includeIgnored),
     follow: Boolean(options.follow),
     allowOutside: Boolean(options.allowOutside),
-    workers: options.workers || SEARCH_LIMITS.workers,
+    restrictFollowToTarget: Boolean(options.restrictFollowToTarget),
+    workers: Math.max(1, Math.min(SEARCH_LIMITS.workers, Math.floor(Number(options.workers) || SEARCH_LIMITS.workers))),
   };
   if (execOptions.inProcess) {
     return runInProcess(normalized, execOptions.signal, execOptions.onProgress);
@@ -722,24 +790,39 @@ export async function runSearch(options, execOptions = {}) {
     let progress;
     let timer;
     let worker;
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (execOptions.signal) execOptions.signal.removeEventListener("abort", onAbort);
-      resolvePromise(value);
-    };
-    const fail = (error) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (execOptions.signal) execOptions.signal.removeEventListener("abort", onAbort);
-      rejectPromise(error instanceof Error ? error : new SearchError(String(error)));
-    };
-    const onAbort = () => {
-      void worker?.terminate();
-      finish(partialResult(progress, false, true));
-    };
+     const cleanup = () => {
+       if (timer) clearTimeout(timer);
+       if (execOptions.signal) execOptions.signal.removeEventListener("abort", onAbort);
+     };
+     const finish = (value) => {
+       if (settled) return;
+       settled = true;
+       cleanup();
+       resolvePromise(value);
+     };
+     const stop = (value) => {
+       if (settled) return;
+       settled = true;
+       cleanup();
+       let termination;
+       try {
+         termination = worker?.terminate();
+       } catch {
+         termination = undefined;
+       }
+       void Promise.resolve(termination)
+         .catch(() => {})
+         .finally(() => resolvePromise(value));
+     };
+     const fail = (error) => {
+       if (settled) return;
+       settled = true;
+       cleanup();
+       rejectPromise(error instanceof Error ? error : new SearchError(String(error)));
+     };
+     const onAbort = () => {
+       stop(partialResult(progress, false, true));
+     };
     if (execOptions.signal?.aborted) {
       onAbort();
       return;
@@ -768,10 +851,9 @@ export async function runSearch(options, execOptions = {}) {
     worker.on("exit", (code) => {
       if (!settled && code !== 0) fail(new SearchError(`search worker exited with code ${code}`, "worker_exit"));
     });
-    timer = setTimeout(() => {
-      void worker.terminate();
-      finish(partialResult(progress, true, false));
-    }, execOptions.timeoutMs || normalized.timeoutMs || SEARCH_LIMITS.timeoutMs);
+     timer = setTimeout(() => {
+       stop(partialResult(progress, true, false));
+     }, execOptions.timeoutMs || normalized.timeoutMs || SEARCH_LIMITS.timeoutMs);
   });
 }
 
