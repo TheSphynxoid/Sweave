@@ -69,6 +69,20 @@ test("grep and glob expose structured search state", async () => {
   });
 });
 
+test("grep can explicitly include ignored log files", async () => {
+  await withTree(async (root) => {
+    await fs.writeFile(join(root, ".gitignore"), "*.log\n");
+    await fs.writeFile(join(root, "web.log"), "needle\n");
+    const result = await executeTool(
+      "grep",
+      { pattern: "needle", include_ignored: true },
+      { cwd: root },
+    );
+    assert.equal(result.ok, true);
+    assert.match(result.output, /web\.log:1:needle/);
+  });
+});
+
 test("search output caps preserve structured truncation state", async () => {
   await withTree(async (root) => {
     const line = `${"x".repeat(1000)}needle`;

@@ -300,7 +300,7 @@ function hardExcluded(relativePath, isDirectory) {
   if (parts.some((part) => HARD_DIRECTORIES.has(part))) return true;
   if (isDirectory) return false;
   if (HARD_FILES.has(name) || name.startsWith(".env.")) return true;
-  if (/\.(pem|key|p12|pfx|log|pid)$/i.test(name)) return true;
+  if (/\.(pem|key|p12|pfx|pid)$/i.test(name)) return true;
   return false;
 }
 

@@ -272,6 +272,28 @@ test("glob honors literal, include, and shared exclusions", async () => {
   });
 });
 
+test("include_ignored permits explicitly targeted log files", async () => {
+  await withTree(async (root) => {
+    await write(root, ".gitignore", "*.log\n");
+    await write(root, "web.log", "needle\n");
+    const result = await runSearch(
+      { kind: "grep", cwd: root, path: "web.log", pattern: "needle", includeIgnored: true },
+      { inProcess: true },
+    );
+    assert.deepEqual(result.rows.map((row) => row.path), ["web.log"]);
+    const defaultResult = await runSearch(
+      { kind: "grep", cwd: root, pattern: "needle" },
+      { inProcess: true },
+    );
+    assert.deepEqual(defaultResult.rows, []);
+    const includedResult = await runSearch(
+      { kind: "grep", cwd: root, pattern: "needle", includeIgnored: true },
+      { inProcess: true },
+    );
+    assert.deepEqual(includedResult.rows.map((row) => row.path), ["web.log"]);
+  });
+});
+
 test("grep and glob share limits, truncation, and deterministic file scope", async () => {
   await withTree(async (root) => {
     const lines = Array.from({ length: 501 }, (_, index) => `needle ${index}`).join("\n");
