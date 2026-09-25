@@ -55,6 +55,7 @@ from sweave.runtime.review_bundle import (
     write_bundle_artifact,
 )
 from sweave.runtime.trace_log import TraceLog
+from sweave.workspace.snapshots import WorktreeSnapshotStore
 
 if TYPE_CHECKING:
     from sweave.tools import DelegateTaskTool
@@ -473,6 +474,57 @@ class JobRunner:
         from sweave.workspace.manager import WorktreeManager
 
         return WorktreeManager(str(base), git_dir=str(project_dir))
+
+    async def _capture_task_snapshot(
+        self,
+        delegation: Delegation,
+        trace: "TraceLog",
+        phase: str,
+        created: bool = False,
+    ) -> bool:
+        if delegation.kind == "chat" or not delegation.worktree_owned:
+            return True
+        tree = delegation.worktree_path
+        if not tree:
+            return True
+        project_dir = self._project_dir_for(delegation)
+        if project_dir is None:
+            return False
+        try:
+            store = WorktreeSnapshotStore(project_dir)
+            manifest = await store.acapture(
+                session_id=delegation.parent_session_id or "",
+                turn_id=delegation.chain_root_id
+                or delegation.parent_task_id
+                or delegation.delegation_id,
+                worktree_path=Path(tree),
+                phase=phase,
+                branch=delegation.branch,
+                created=created,
+            )
+        except Exception as exc:  # noqa: BLE001
+            if not (Path(project_dir) / ".git").exists():
+                return True
+            try:
+                trace.append(
+                    "worktree_snapshot_failed",
+                    {"phase": phase, "error": str(exc)},
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return False
+        try:
+            trace.append(
+                "worktree_snapshot",
+                {
+                    "phase": phase,
+                    "snapshot_id": manifest["snapshot_id"],
+                    "worktree": tree,
+                },
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        return True
 
     async def _remove_task_worktree(
         self, delegation: Delegation, trace: "TraceLog"
@@ -1636,6 +1688,7 @@ class JobRunner:
                 # or treeless runs record worktree_owned=False so
                 # settle can never remove another delegation's tree.
                 worktree_owned = True
+                worktree_created = False
                 if delegation.kind != "chat":
                     from sweave.runtime.specialist_store import (
                         WORKTREE_POLICIES,
@@ -1760,6 +1813,7 @@ class JobRunner:
                             )
                             return
                         worktree_path = Path(worktree_info.path)
+                        worktree_created = True
                         delegation.worktree_path = str(worktree_path)
                         delegation.branch = worktree_info.branch
                         await store.update(
@@ -1782,6 +1836,21 @@ class JobRunner:
                         )
                     except Exception:  # noqa: BLE001
                         pass
+                    if not await self._capture_task_snapshot(
+                        delegation,
+                        trace,
+                        "before",
+                        created=worktree_created,
+                    ):
+                        await self._transition(
+                            delegation,
+                            store,
+                            trace,
+                            "failed",
+                            completed_at=datetime.now(),
+                            error="worktree snapshot unavailable",
+                        )
+                        return
                 from sweave.runtime.specialist_store import ModelRef, parse_model_ref
 
                 model_ref: ModelRef | None = None
@@ -2654,6 +2723,9 @@ class JobRunner:
         # normal, timeout and cancel paths converge (best-effort,
         # never fails the settled state).
         if new_status in {"done", "failed"}:
+            if not await self._capture_task_snapshot(delegation, trace, "after"):
+                await self._remove_task_worktree(delegation, trace)
+                return
             await self._remove_task_worktree(delegation, trace)
 
     async def _publish(self, event: str, data: dict[str, Any]) -> None:
