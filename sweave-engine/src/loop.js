@@ -408,11 +408,27 @@ function insideRoot(root, p) {
 // legacy `approvals` arrays on load for the same guarantee.
 const sessionApprovals = new Map();
 
-function approvalsFor(sessionId) {
-  let list = sessionApprovals.get(sessionId);
+function approvalsFor(sessionId, scopeKey = sessionId) {
+  let list = sessionApprovals.get(scopeKey);
   if (!list) {
     list = [];
-    sessionApprovals.set(sessionId, list);
+    sessionApprovals.set(scopeKey, list);
+  }
+  return list;
+}
+
+// Turn-scoped once-grants: "allow once" covers the same folder for the
+// rest of the turn — a single-call once re-asks every sibling file.
+// Cleared at each runLoop entry (one /run = one turn; the busy-guard
+// guarantees no overlapping turns per session). Same memory-only,
+// per-specialist discipline as the session map above.
+const turnApprovals = new Map();
+
+function turnApprovalsFor(sessionId, scopeKey = sessionId) {
+  let list = turnApprovals.get(scopeKey);
+  if (!list) {
+    list = [];
+    turnApprovals.set(scopeKey, list);
   }
   return list;
 }
@@ -448,7 +464,10 @@ export function extractReasoningDelta(delta) {
 
 async function resolveAsk(execCtx, gate, toolName, callId, input) {
   const { session, emit, sweaveCtx, isAborted } = execCtx;
-  if (approvalMatches(approvalsFor(session.id), gate.permission, gate.patterns[0])) {
+  if (
+    approvalMatches(approvalsFor(session.id, sweaveCtx.approvalScope), gate.permission, gate.patterns[0]) ||
+    approvalMatches(turnApprovalsFor(session.id, sweaveCtx.approvalScope), gate.permission, gate.patterns[0])
+  ) {
     return "once";
   }
   const requestId = `eng_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e6)}`;
@@ -460,6 +479,8 @@ async function resolveAsk(execCtx, gate, toolName, callId, input) {
   // and everything under it — per-file grants are too trashy.
   // Bounded to the project subtree; outside-project targets stay
   // exact-path (fail closed). Non-path permissions keep exact grants.
+  // The folder rides `scope_folder` in the permission metadata so the
+  // ask card states the always-scope honestly (null = exact-path).
   let folderGrant = null;
   if (gate.permission === "external_directory" && gate.patterns[0]) {
     const folder = dirname(String(gate.patterns[0]));
@@ -471,8 +492,8 @@ async function resolveAsk(execCtx, gate, toolName, callId, input) {
     `Engine asks ${gate.permission} for ${gate.patterns.join(", ")}` +
     (toolName === "bash" ? ` (command: ${JSON.stringify(input.command || "").slice(0, 300)})` : "") +
     (folderGrant
-      ? `. 'Always allow' covers ${folderGrant} and everything under it`
-      : "") +
+      ? `. 'Always allow' covers ${folderGrant} and everything under it; 'allow once' covers it for this turn`
+      : `. 'Allow once' covers this for the rest of the turn`) +
     ". Answer 'allow once' / 'always allow' / 'deny' (or skip = deny).";
   // Fail closed, never turn-fatal: a permission-create failure
   // (server restart/deploy, expired token, validation 400) used to
@@ -482,7 +503,7 @@ async function resolveAsk(execCtx, gate, toolName, callId, input) {
   let response;
   try {
     response = await callEnginePermission(
-      { delegationId, question, options: ["allow once", "always allow", "deny"], metadata: { requestId, permission: gate.permission, patterns: gate.patterns, tool: toolName } },
+      { delegationId, question, options: ["allow once", "always allow", "deny"], metadata: { requestId, permission: gate.permission, patterns: gate.patterns, tool: toolName, scope_folder: folderGrant, scope_once: "this turn" } },
       isAborted,
       sweaveCtx.signal
     );
@@ -499,7 +520,21 @@ async function resolveAsk(execCtx, gate, toolName, callId, input) {
     // the memory-only map keyed by engine session id — never on the
     // session object (the journal must not persist them; a restart
     // wipes them and one specialist's grant never leaks to another).
-    const list = approvalsFor(session.id);
+    const list = approvalsFor(session.id, sweaveCtx.approvalScope);
+    if (folderGrant) {
+      if (!list.some((a) => a.permission === gate.permission && a.folder === folderGrant)) {
+        list.push({ permission: gate.permission, folder: folderGrant });
+      }
+    } else if (!list.some((a) => a.permission === gate.permission && a.pattern === gate.patterns[0])) {
+      list.push({ permission: gate.permission, pattern: gate.patterns[0] });
+    }
+  } else if (mapPermissionResponse(response) === "once") {
+    // Turn-scoped once-grant (same folder rule as always): answering
+    // "allow once" silences sibling files under the folder for the
+    // rest of THIS turn only — the next turn asks again (that is what
+    // keeps "once" distinct from "always"). Outside-project targets
+    // stay exact-path (fail closed), like always.
+    const list = turnApprovalsFor(session.id, sweaveCtx.approvalScope);
     if (folderGrant) {
       if (!list.some((a) => a.permission === gate.permission && a.folder === folderGrant)) {
         list.push({ permission: gate.permission, folder: folderGrant });
@@ -527,6 +562,18 @@ const SWEAVE_TOOL_NAMES = new Set(["defer", "list_specialists", "ask_human", "es
  */
 export async function runLoop(loopCtx) {
   const { session, saveSession, store, emit, body, resolved, cwd, signal, isAborted } = loopCtx;
+  // Turn boundary: one /run = one turn. Once-grants die here ("allow
+  // once" covers the folder for the turn that blessed it, never the
+  // next); always-grants in the session map survive across turns.
+  const approvalScope = [
+    session.id,
+    body.role || "",
+    body.mode || "",
+    cwd,
+    body.project_dir || "",
+    body.write_scope || "",
+  ].join("|");
+  turnApprovals.delete(approvalScope);
   const model = body.model;
   const { exec, sweave, all } = toolDefsFor(body);
   const execNames = new Set(exec.map((d) => d.name));
@@ -536,6 +583,7 @@ export async function runLoop(loopCtx) {
     // Project root for bounding always-grants (additive wire field;
     // absent keeps the old exact-path behavior — fail closed).
     projectDir: body.project_dir || null,
+    approvalScope,
     isAborted,
     signal,
   };

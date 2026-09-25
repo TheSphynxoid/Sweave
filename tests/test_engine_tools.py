@@ -716,6 +716,80 @@ async def test_always_allow_grants_folder_per_run_per_specialist(
     assert len(trace2.of("permission.asked")) == 1
 
 
+@needs_node
+async def test_allow_once_grants_folder_for_the_turn_only(
+    sidecar, tmp_path
+):
+    """Turn-scoped once-grants: answering "allow once" silences sibling
+    files under the same folder for the rest of THIS turn (per-file
+    once-entries re-ask every sibling); the next turn asks again —
+    that expiry is what keeps "once" distinct from "always"."""
+    from sweave.harness.engine import SweaveEngineHarness
+
+    project = tmp_path / "proj-once"
+    wt = project / "wt"
+    shared = project / "shared"
+    (shared / "sub").mkdir(parents=True)
+    wt.mkdir(parents=True)
+    (shared / "a.txt").write_text("A\n", encoding="utf-8")
+    (shared / "b.txt").write_text("B\n", encoding="utf-8")
+    (shared / "sub" / "c.txt").write_text("C\n", encoding="utf-8")
+    _reset_stub()
+    STUB["permission_status"] = {"status": "answered", "response": "allow once"}
+    STUB["script"] = [
+        {"calls": [_call("read", {"filePath": str(shared / "a.txt")})]},
+        {"calls": [_call("read", {"filePath": str(shared / "b.txt")})]},
+        {"calls": [_call("read", {"filePath": str(shared / "sub" / "c.txt")})]},
+        {"text": "ONCE DONE"},
+    ]
+    proc = await SweaveEngineHarness().spawn(_spec(wt, tools=["read"]))
+    trace = _FakeTrace()
+    result = await proc.send(
+        _message(
+            "read the files",
+            metadata={
+                "permission_map": {"external_directory": "ask"},
+                "project_dir": str(project),
+                "delegation_id": "dlg-once-1",
+            },
+        ),
+        trace=trace,
+    )
+    assert result.success and result.output == "ONCE DONE"
+    asked = trace.of("permission.asked")
+    # a.txt asks once; b.txt + sub/c.txt ride the turn-scoped folder
+    # grant — no second or third card in this turn.
+    assert [a["patterns"] for a in asked] == [[str(shared / "a.txt")]]
+    assert "covers it for this turn" in STUB["permissions"][0]["question"]
+    assert STUB["permissions"][0]["metadata"]["scope_folder"] == str(shared)
+    assert STUB["permissions"][0]["metadata"]["scope_once"] == "this turn"
+    assert len(trace.of("tool.completed")) == 3
+    # Next turn on the SAME engine session asks again (turn scope
+    # expired — "once" is not "always").
+    _reset_stub()
+    STUB["permission_status"] = {"status": "answered", "response": "allow once"}
+    STUB["script"] = [
+        {"calls": [_call("read", {"filePath": str(shared / "b.txt")})]},
+        {"text": "ONCE AGAIN"},
+    ]
+    trace2 = _FakeTrace()
+    result2 = await proc.send(
+        _message(
+            "read again",
+            metadata={
+                "permission_map": {"external_directory": "ask"},
+                "project_dir": str(project),
+                "delegation_id": "dlg-once-2",
+            },
+        ),
+        trace=trace2,
+    )
+    assert result2.success and result2.output == "ONCE AGAIN"
+    assert [a["patterns"] for a in trace2.of("permission.asked")] == [
+        [str(shared / "b.txt")]
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Sweave-native tools (identical contract strings)
 # ---------------------------------------------------------------------------
