@@ -31,7 +31,9 @@ The current code has the following durable lifecycle primitives:
   per-message mode is now the authoritative turn-selection path.
 - The Direct worktree now has snapshot, restore, conflict, and staged
   undo/redo lifecycle coverage (`sweave/workspace/snapshots.py`,
-  `sweave/chat/loop.py:437-737`).
+  `sweave/chat/loop.py:437-853` — `_undo_turn_ids`,
+  `_plan_snapshot_rollback`, `_restore_snapshot_pairs`, `undo_turn`,
+  `redo_turn`, `_commit_staged_undo`).
 - Rerun/edit remains a separate branch/supersede operation; it is not
   silently converted into staged undo.
 - The existing `docs/M2_1_FOLLOWUP_PLAN.md:153-225` undo section remains
