@@ -271,7 +271,111 @@ def scope_decision(
     return all(pattern_in_root(t, unique) for t in texts)
 
 
+def scope_folder_for(
+    patterns: list[str] | None,
+    project_dir: Path | None,
+    permission: str,
+) -> str | None:
+    """Containing folder an always/once grant would cover, if any.
+
+    Folder-granularity ruling (2026-09-15, extended to "allow once"):
+    per-file grants are too trashy, so a grant on a path-keyed
+    ``external_directory`` ask covers the asked path's containing
+    folder and everything under it — bounded by the project subtree
+    (outside-project targets stay exact-path, fail closed). Opencode's
+    checked ids arrive dirname-star shaped (``<dir>\\*``), so the
+    stripped id already IS the folder; exact file paths fall back to
+    their parent. Only ``external_directory`` is path-keyed — every
+    other permission returns None (exact grant). The ask card renders
+    this value (``scope_folder`` metadata) so the grant scope is
+    stated honestly instead of per-file.
+    """
+    if permission != "external_directory" or not patterns:
+        return None
+    if project_dir is None:
+        return None
+    text = str(patterns[0]).replace("*", "").rstrip("\\/").strip()
+    if not text:
+        return None
+    candidate = Path(text)
+    try:
+        folder = candidate if candidate.is_dir() else candidate.parent
+        resolved = folder.resolve()
+        root = Path(project_dir).resolve()
+    except OSError:
+        return None
+    try:
+        if resolved.is_relative_to(root):
+            return str(resolved)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 # ---- endpoint-side resolution (wired in server.py) --------------------
+
+# Memory-only once-folder grants: a human "allow once" blesses the
+# asked folder for the issuing opencode session, so sibling files
+# ride it without a second card (per-file once-entries re-ask every
+# sibling — the complaint that motivated this). Keyed by opencode
+# session id (per-specialist); a restart wipes the map; never
+# persisted anywhere. Scoping note: the ferry path has no turn
+# lifecycle (the plugin POSTs outside any turn boundary), so these
+# are session-scoped — slightly wider than the engine's turn-scoped
+# once-grants (cleared per /run). The distinction from "always" is
+# still real: "always" is stored opencode-side (the binary owns it,
+# potentially project-persistent); "once" lives only here and dies
+# with the server process.
+_ONCE_APPROVALS: dict[str, list[dict[str, str]]] = {}
+
+
+def _folder_covers(folder: str, target: str) -> bool:
+    """True when ``target`` is ``folder`` itself or descends from it
+    (separator- and case-correct per platform — engine parity)."""
+    f = os.path.normcase(os.path.normpath(folder))
+    t = os.path.normcase(os.path.normpath(target))
+    return bool(f and t) and (t == f or t.startswith(f + os.sep))
+
+
+def record_once_approval(
+    session_id: str,
+    permission: str,
+    patterns: list[str],
+    folder_scope: str | None,
+) -> None:
+    """Remember one human "allow once" (folder rule, fail closed)."""
+    entry: dict[str, str] = {"permission": permission}
+    if folder_scope:
+        entry["folder"] = folder_scope
+    elif patterns:
+        entry["pattern"] = patterns[0]
+    else:
+        return
+    bucket = _ONCE_APPROVALS.setdefault(str(session_id), [])
+    if entry not in bucket:
+        bucket.append(entry)
+
+
+def once_matches(
+    session_id: str,
+    permission: str,
+    patterns: list[str],
+) -> bool:
+    """True when a remembered once-grant covers this ask (folder-prefix
+    or exact match on the ask target, mirroring the engine's
+    ``approvalMatches``)."""
+    target = patterns[0] if patterns else ""
+    if not target:
+        return False
+    for entry in _ONCE_APPROVALS.get(str(session_id), []):
+        if entry.get("permission") != permission:
+            continue
+        folder = entry.get("folder")
+        if folder and _folder_covers(folder, target):
+            return True
+        if entry.get("pattern") and entry["pattern"] == target:
+            return True
+    return False
 
 async def resolve_hijack_request(
     payload: dict[str, Any],
@@ -355,10 +459,42 @@ async def resolve_hijack_request(
         response_value = "once"
         status = "auto_allowed"
     else:
+        folder_scope = scope_folder_for(
+            patterns,
+            Path(state["project_dir"]) if state.get("project_dir") else None,
+            permission,
+        )
         summary = (
             f"opencode asks {permission} for {patterns}"
             + (f" (command: {command})" if command else "")
+            + (
+                f". 'Always allow' covers {folder_scope} and everything"
+                f" under it; 'allow once' covers it for this session"
+                if folder_scope
+                else ". 'Allow once' covers this ask only"
+            )
         )
+        # Once-folder memory (see _ONCE_APPROVALS): a human "allow
+        # once" earlier in this session blessed the folder, so sibling
+        # files ride it with no second card. Checked BEFORE the slot
+        # guard — a hit creates no record, so no slot conflict is
+        # possible (a pending human question is left undisturbed).
+        if once_matches(session_id, permission, patterns):
+            if base_url:
+                try:
+                    async with httpx.AsyncClient(timeout=15.0) as client:
+                        await reply_permission_request(
+                            client, base_url, session_id, request_id, "once"
+                        )
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(
+                        "permission_bridge: once-hit reply POST failed: %s", e
+                    )
+            return {
+                "status": "auto_allowed_once",
+                "response": "once",
+                "delegation_id": state["delegation_id"],
+            }
         # Slot guard (hygiene B4, kind-scoped in review): one record
         # per delegation. Refuse when the pending occupant is either
         # (a) NOT a permission ask — a human question / notice owns
@@ -424,6 +560,8 @@ async def resolve_hijack_request(
                     "permission": permission,
                     "patterns": patterns,
                     "command": command,
+                    "scope_folder": folder_scope,
+                    "scope_once": "this session",
                 },
                 reuse_request_id=request_id,
             )
@@ -470,6 +608,12 @@ async def resolve_hijack_request(
                 response_value = "reject"
             else:
                 response_value = "once"
+                # Remember the once-grant (folder rule, fail closed)
+                # so sibling files ride it without re-asking. Skips /
+                # denies never record (fail closed).
+                record_once_approval(
+                    session_id, permission, patterns, folder_scope
+                )
         else:
             response_value = "reject"
         # Ownership verify (hygiene B4): a NON-EMPTY record carrying

@@ -18,15 +18,14 @@
  *    identical to the pre-batch wire contract (legacy callers
  *    untouched). Permission rendering/logic is preserved verbatim.
  *
- * 2. Batched (TOOL_CARDS Step 3): a record with `questions[]` (≤5)
- *    renders stacked per-question sections (question text, options
- *    as buttons, per-question input) plus a single Send-all. Every
- *    answer posts the FULL `answers[]` array via `answerEscalation
- *    Batch(id, answers)`; the server persists partials without
- *    resolving the record until every slot is filled (all-at-once
- *    flip). Per-question option clicks + per-question answer buttons
- *    are both supported and post the full array (the targeted index
- *    set, already-answered slots carried forward).
+ * 2. Batched (TOOL_CARDS Step 3): a record with `questions[]`
+ *    (≤5) renders as stacked per-question sections under one card
+ *    shell. Each section shows its options (single-select: click
+ *    posts the FULL `answers[]` with that index set, the rest
+ *    carried) plus a custom-text input with its own Answer button
+ *    (posts the full `answers[]` with that index set). "Send all"
+ *    posts the full `answers[]` from the filled drafts. Drafts are
+ *    component state only (reload-draft-loss accepted — no autosave).
  *
  * Shared behavior:
  * - Fetches `GET /api/delegations/{turnId}/escalation`; renders
@@ -175,15 +174,28 @@ export function TurnQuestions({ delegationId }: { delegationId: string }) {
                   permission?: string;
                   patterns?: string[];
                   command?: string;
+                  scope_folder?: string | null;
+                  scope_once?: string | null;
                 };
                 const parts = [
                   meta.permission ? `tool check: ${meta.permission}` : "",
                   meta.patterns?.length ? `patterns: ${meta.patterns.join(", ")}` : "",
                   meta.command ? `command: ${meta.command}` : "",
                 ].filter(Boolean);
-                // 'always allow' persists the pattern list opencode-side;
-                // the card labels it so the grant is explicit (audit).
-                parts.push(`'always allow' grants exactly: ${meta.patterns?.join(", ") ?? "the checked paths"}`);
+                // Folder-granularity ruling (2026-09-15, extended to
+                // "allow once"): a grant on a path-keyed ask covers the
+                // containing folder and everything under it — never the
+                // single file. The card states both scopes honestly when
+                // the backend carried them (`scope_folder` + `scope_once`
+                // metadata, both harnesses); without them (legacy
+                // records, exact outside-project grants) the grant is
+                // exactly the checked patterns.
+                if (meta.scope_folder) {
+                  parts.push(`'always allow' covers ${meta.scope_folder} and everything under it`);
+                  parts.push(`'allow once' covers ${meta.scope_folder} and everything under it for ${meta.scope_once ?? "this turn or session"}`);
+                } else {
+                  parts.push(`'always allow' grants exactly: ${meta.patterns?.join(", ") ?? "the checked paths"}`);
+                }
                 return parts.join(" · ");
               })()}
             </p>

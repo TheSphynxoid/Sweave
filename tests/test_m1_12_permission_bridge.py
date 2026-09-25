@@ -371,6 +371,355 @@ def test_resolve_unknown_session_still_asks_human(tmp_path):
     # No serve to reply to: no reply POST, still resolved (logged loud).
 
 
+# ---- folder scope (per-folder always-grants, 2026-09-15 ruling) -----------
+
+
+def test_scope_folder_for_dirname_star_shape(tmp_path):
+    from sweave.runtime.permission_bridge import scope_folder_for
+
+    proj = tmp_path / "proj"
+    (proj / "shared").mkdir(parents=True)
+    out = scope_folder_for(
+        [str(proj / "shared" / "*")], proj, "external_directory"
+    )
+    assert out == str((proj / "shared").resolve())
+
+
+def test_scope_folder_for_exact_file_falls_back_to_parent(tmp_path):
+    from sweave.runtime.permission_bridge import scope_folder_for
+
+    proj = tmp_path / "proj"
+    (proj / "shared").mkdir(parents=True)
+    target = proj / "shared" / "a.txt"
+    target.write_text("A\n", encoding="utf-8")
+    out = scope_folder_for([str(target)], proj, "external_directory")
+    assert out == str((proj / "shared").resolve())
+
+
+def test_scope_folder_for_outside_project_is_none(tmp_path):
+    from sweave.runtime.permission_bridge import scope_folder_for
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    far = tmp_path / "far"
+    far.mkdir()
+    assert (
+        scope_folder_for([str(far / "*")], proj, "external_directory")
+        is None
+    )
+
+
+def test_scope_folder_for_non_path_permission_is_none(tmp_path):
+    from sweave.runtime.permission_bridge import scope_folder_for
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    assert scope_folder_for(["git commit*"], proj, "bash") is None
+    assert scope_folder_for([str(proj / "*")], None, "external_directory") is None
+
+
+def test_resolve_mixed_scope_carries_folder_and_names_it(monkeypatch, tmp_path):
+    """Mixed-scope ask (one pattern in-project, one out): escalation is
+    created, carries ``scope_folder`` for the in-project side, and the
+    question names the folder scope honestly."""
+    from sweave.runtime import permission_bridge as pb
+
+    proj = tmp_path / "proj3"
+    (proj / "shared").mkdir(parents=True)
+    pb.register_session("ses_mix", "http://127.0.0.1:4098", proj, "chat-mix")
+    store = FakeStore({})
+    posted: list = []
+
+    async def fake_reply(client, base_url, session_id, request_id, value):
+        posted.append((base_url, session_id, request_id, value))
+        return 200
+
+    monkeypatch.setattr(
+        "sweave.runtime.permission_watch.reply_permission_request", fake_reply
+    )
+    import asyncio
+
+    out = asyncio.run(
+        pb.resolve_hijack_request(
+            {
+                "session_id": "ses_mix",
+                "request_id": "per_mix",
+                "permission": "external_directory",
+                "patterns": [
+                    str(proj / "shared" / "*"),
+                    str(tmp_path / "far" / "*"),
+                ],
+                "metadata": {},
+            },
+            escalation_store=store,
+            project_manager=FakeProjects(
+                [FakeProject("projC", str(proj), None)]
+            ),
+        )
+    )
+    assert out["response"] == "always"
+    meta = store.created[0]["metadata"]
+    assert meta["scope_folder"] == str((proj / "shared").resolve())
+    assert "and everything under it" in store.created[0]["question"]
+    assert posted[0][3] == "always"
+
+
+def _clear_once_store():
+    from sweave.runtime import permission_bridge as pb
+
+    pb._ONCE_APPROVALS.clear()
+
+
+def test_once_records_folder_and_second_ask_auto_allows(monkeypatch, tmp_path):
+    """A human "allow once" blesses the folder for the session: a later
+    sibling ask auto-allows with no second card."""
+    from sweave.runtime import permission_bridge as pb
+
+    _clear_once_store()
+    try:
+        proj = tmp_path / "proj-once"
+        (proj / "shared").mkdir(parents=True)
+        pb.register_session(
+            "ses_once", "http://127.0.0.1:4099", proj, "chat-once"
+        )
+        store = FakeStore(
+            {"chat-once": {"status": "answered", "response": "allow once"}}
+        )
+        posted: list = []
+
+        async def fake_reply(client, base_url, session_id, request_id, value):
+            posted.append((base_url, session_id, request_id, value))
+            return 200
+
+        monkeypatch.setattr(
+            "sweave.runtime.permission_watch.reply_permission_request",
+            fake_reply,
+        )
+        import asyncio
+
+        projects = FakeProjects([FakeProject("projD", str(proj), None)])
+        out = asyncio.run(
+            pb.resolve_hijack_request(
+                {
+                    "session_id": "ses_once",
+                    "request_id": "per_o1",
+                    "permission": "external_directory",
+                    "patterns": [
+                        str(proj / "shared" / "*"),
+                        str(tmp_path / "far" / "*"),
+                    ],
+                    "metadata": {},
+                },
+                escalation_store=store,
+                project_manager=projects,
+            )
+        )
+        assert out["response"] == "once"
+        assert posted[0][3] == "once"
+        assert store.created[0]["metadata"]["scope_folder"] == str(
+            (proj / "shared").resolve()
+        )
+        assert store.created[0]["metadata"]["scope_once"] == "this session"
+        assert "covers it for this session" in store.created[0]["question"]
+        # Sibling ask, new request id: no second escalation, auto once.
+        out2 = asyncio.run(
+            pb.resolve_hijack_request(
+                {
+                    "session_id": "ses_once",
+                    "request_id": "per_o2",
+                    "permission": "external_directory",
+                    "patterns": [
+                        str(proj / "shared" / "sub" / "*"),
+                        str(tmp_path / "far" / "*"),
+                    ],
+                    "metadata": {},
+                },
+                escalation_store=store,
+                project_manager=projects,
+            )
+        )
+        assert out2 == {
+            "status": "auto_allowed_once",
+            "response": "once",
+            "delegation_id": "chat-once",
+        }
+        assert len(store.created) == 1
+        assert posted[1][3] == "once"
+        assert posted[1][2] == "per_o2"
+    finally:
+        _clear_once_store()
+
+
+def test_once_exact_outside_project_and_deny_records_nothing(
+    monkeypatch, tmp_path
+):
+    from sweave.runtime import permission_bridge as pb
+
+    _clear_once_store()
+    try:
+        proj = tmp_path / "proj-exact"
+        proj.mkdir()
+        far = tmp_path / "far"
+        far.mkdir()
+        pb.register_session(
+            "ses_exact", "http://127.0.0.1:4100", proj, "chat-exact"
+        )
+
+        async def fake_reply(client, base_url, session_id, request_id, value):
+            return 200
+
+        monkeypatch.setattr(
+            "sweave.runtime.permission_watch.reply_permission_request",
+            fake_reply,
+        )
+        import asyncio
+
+        projects = FakeProjects([FakeProject("projE", str(proj), None)])
+
+        def _store(answer: str) -> FakeStore:
+            return FakeStore(
+                {"chat-exact": {"status": "answered", "response": answer}}
+            )
+
+        payload = {
+            "session_id": "ses_exact",
+            "request_id": "per_e1",
+            "permission": "external_directory",
+            "patterns": [str(far / "*")],
+            "metadata": {},
+        }
+        store = _store("allow once")
+        out = asyncio.run(
+            pb.resolve_hijack_request(
+                dict(payload),
+                escalation_store=store,
+                project_manager=projects,
+            )
+        )
+        assert out["response"] == "once"
+        # Outside the project subtree: exact-path entry, fail closed.
+        assert store.created[0]["metadata"]["scope_folder"] is None
+        # Identical repeat rides the exact entry; a stranger's folder
+        # does not.
+        out2 = asyncio.run(
+            pb.resolve_hijack_request(
+                dict(payload, request_id="per_e2"),
+                escalation_store=store,
+                project_manager=projects,
+            )
+        )
+        assert out2["status"] == "auto_allowed_once"
+        assert len(store.created) == 1
+        store3 = _store("allow once")
+        out3 = asyncio.run(
+            pb.resolve_hijack_request(
+                dict(
+                    payload,
+                    request_id="per_e3",
+                    patterns=[str(tmp_path / "elsewhere" / "*")],
+                ),
+                escalation_store=store3,
+                project_manager=projects,
+            )
+        )
+        assert out3["response"] == "once"
+        assert len(store3.created) == 1
+        # Deny records nothing: the next identical ask escalates again.
+        deny_payload = dict(
+            payload,
+            request_id="per_e4",
+            patterns=[str(tmp_path / "far2" / "*")],
+        )
+        store_deny = _store("deny")
+        out_deny = asyncio.run(
+            pb.resolve_hijack_request(
+                deny_payload,
+                escalation_store=store_deny,
+                project_manager=projects,
+            )
+        )
+        assert out_deny["response"] == "reject"
+        assert len(store_deny.created) == 1
+        store_deny2 = _store("deny")
+        out_deny2 = asyncio.run(
+            pb.resolve_hijack_request(
+                dict(deny_payload, request_id="per_e5"),
+                escalation_store=store_deny2,
+                project_manager=projects,
+            )
+        )
+        assert out_deny2["response"] == "reject"
+        assert len(store_deny2.created) == 1
+    finally:
+        _clear_once_store()
+
+
+def test_once_is_per_session(monkeypatch, tmp_path):
+    """One session's once-grant never silences another session's ask."""
+    from sweave.runtime import permission_bridge as pb
+
+    _clear_once_store()
+    try:
+        proj = tmp_path / "proj-iso"
+        (proj / "shared").mkdir(parents=True)
+        pb.register_session("ses_a", "http://127.0.0.1:4101", proj, "chat-a")
+        pb.register_session("ses_b", "http://127.0.0.1:4102", proj, "chat-b")
+        store_a = FakeStore(
+            {"chat-a": {"status": "answered", "response": "allow once"}}
+        )
+
+        async def fake_reply(client, base_url, session_id, request_id, value):
+            return 200
+
+        monkeypatch.setattr(
+            "sweave.runtime.permission_watch.reply_permission_request",
+            fake_reply,
+        )
+        import asyncio
+
+        projects = FakeProjects([FakeProject("projF", str(proj), None)])
+        asyncio.run(
+            pb.resolve_hijack_request(
+                {
+                    "session_id": "ses_a",
+                    "request_id": "per_ia",
+                    "permission": "external_directory",
+                    "patterns": [
+                        str(proj / "shared" / "*"),
+                        str(tmp_path / "far" / "*"),
+                    ],
+                    "metadata": {},
+                },
+                escalation_store=store_a,
+                project_manager=projects,
+            )
+        )
+        store_b = FakeStore(
+            {"chat-b": {"status": "answered", "response": "allow once"}}
+        )
+        out_b = asyncio.run(
+            pb.resolve_hijack_request(
+                {
+                    "session_id": "ses_b",
+                    "request_id": "per_ib",
+                    "permission": "external_directory",
+                    "patterns": [
+                        str(proj / "shared" / "*"),
+                        str(tmp_path / "far" / "*"),
+                    ],
+                    "metadata": {},
+                },
+                escalation_store=store_b,
+                project_manager=projects,
+            )
+        )
+        # Session B still got its own card (escalation created).
+        assert out_b["response"] == "once"
+        assert len(store_b.created) == 1
+    finally:
+        _clear_once_store()
+
+
 # ---- endpoint smoke (token guard) ---------------------------------------------
 
 

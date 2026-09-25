@@ -117,6 +117,29 @@ def test_resolve_records_permission_kind_without_timeout():
     assert store.created[0]["delegation_id"] == "d-1"
 
 
+def test_resolve_preserves_folder_scope_metadata():
+    """The sidecar's folder grant (scope_folder) rides the payload
+    metadata into the escalation record so the ask card states the
+    always-scope honestly (per-folder, never per-file)."""
+    store = FakeStore({"d-1": {"status": "answered", "response": "always allow"}})
+    out = asyncio.run(
+        resolve_engine_permission(
+            _payload(
+                metadata={
+                    "requestID": "eng_folder_1",
+                    "permission": "external_directory",
+                    "patterns": ["C:\\proj\\shared\\a.txt"],
+                    "tool": "read",
+                    "scope_folder": "C:\\proj\\shared",
+                }
+            ),
+            escalation_store=store,
+        )
+    )
+    assert out["response"] == "always"
+    assert store.created[0]["metadata"]["scope_folder"] == "C:\\proj\\shared"
+
+
 def test_resolve_deny_and_skip_fail_closed():
     store = FakeStore({"d-1": {"status": "answered", "response": "deny"}})
     out = asyncio.run(resolve_engine_permission(_payload(), escalation_store=store))

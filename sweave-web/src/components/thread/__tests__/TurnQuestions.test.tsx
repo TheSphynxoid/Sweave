@@ -158,6 +158,38 @@ describe("TurnQuestions", () => {
     await waitFor(() => expect(getMock).toHaveBeenCalledTimes(1));
     expect(await screen.findByTestId("turn-question-card")).toBeTruthy();
   });
+
+  it("permission with folder scope states the folder, never the file", async () => {
+    getMock.mockResolvedValue(
+      rec({
+        kind: "permission",
+        question:
+          "Engine asks external_directory for C:\\proj\\shared\\a.txt. 'Always allow' covers C:\\proj\\shared and everything under it. Answer 'allow once' / 'always allow' / 'deny'.",
+        options: ["allow once", "always allow", "deny"],
+        metadata: {
+          requestID: "eng_01",
+          permission: "external_directory",
+          patterns: ["C:\\proj\\shared\\a.txt"],
+          scope_folder: "C:\\proj\\shared",
+          scope_once: "this turn",
+        },
+      }) as EscalationRecord,
+    );
+    answerMock.mockResolvedValue(rec({ status: "answered", response: "always allow" }));
+    render(<TurnQuestions delegationId="chat-abc" />);
+    await screen.findByTestId("turn-question-card");
+    expect(
+      screen.getByText(/'always allow' covers C:\\proj\\shared and everything under it/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/'allow once' covers C:\\proj\\shared and everything under it for this turn/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/grants exactly/)).toBeNull();
+    fireEvent.click(screen.getByTestId("turn-question-option-always allow"));
+    await waitFor(() =>
+      expect(answerMock).toHaveBeenCalledWith("chat-abc", "always allow"),
+    );
+  });
 });
 
 // ---- TOOL_CARDS Step 3: batched multi-question escalation -----------------
