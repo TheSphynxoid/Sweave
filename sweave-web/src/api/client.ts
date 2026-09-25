@@ -175,7 +175,13 @@ class ApiClient {
    */
   async sendMessage(
     sessionId: string,
-    body: { role: string; content: string },
+    body: {
+      role: string;
+      content: string;
+      mode?: SessionMode;
+      operation_id?: string;
+      expected_revision?: number;
+    },
   ): Promise<{ success: boolean; assistant: SessionMessage }> {
     const r = await this.client.post(
       `/sessions/${encodeURIComponent(sessionId)}/messages`,
@@ -207,12 +213,40 @@ class ApiClient {
    */
   async rerunTurn(
     sessionId: string,
-    body: { from_message_id: string; content?: string },
+    body: {
+      from_message_id: string;
+      content?: string;
+      mode?: SessionMode;
+      operation_id?: string;
+      expected_revision?: number;
+    },
   ): Promise<{ success: boolean; assistant: SessionMessage }> {
     const r = await this.client.post(
       `/sessions/${encodeURIComponent(sessionId)}/rerun`,
       body,
       { timeout: 900_000 },
+    );
+    return r.data;
+  }
+
+  async undoTurn(
+    sessionId: string,
+    body: { message_id: string; operation_id?: string; expected_revision?: number },
+  ): Promise<{ success: boolean; session: SessionDetail; undo_state: Record<string, unknown> }> {
+    const r = await this.client.post(
+      `/sessions/${encodeURIComponent(sessionId)}/undo`,
+      body,
+    );
+    return r.data;
+  }
+
+  async redoTurn(
+    sessionId: string,
+    body: { operation_id?: string; expected_revision?: number } = {},
+  ): Promise<{ success: boolean; session: SessionDetail; undo_state: Record<string, unknown> | null }> {
+    const r = await this.client.post(
+      `/sessions/${encodeURIComponent(sessionId)}/redo`,
+      body,
     );
     return r.data;
   }

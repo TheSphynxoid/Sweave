@@ -57,6 +57,8 @@ export interface SessionSummary {
   updated_at: string;
   /** M1.7 step 1: per-Session orchestrator session id. */
   orchestrator_session_id: string | null;
+  revision?: number;
+  undo_state?: Record<string, unknown> | null;
   mode?: SessionMode;
   direct_worktree_path?: string | null;
   direct_branch?: string | null;
@@ -458,7 +460,9 @@ export interface EscalationRecord {
   answered_at: string | null;
   response: string | null;
   /** M1.12: structured detail for permission questions (requestID,
-   *  patterns, command). */
+   *  patterns, command, scope_folder — the folder a grant covers,
+   *  null/absent = exact-path grant; scope_once — how long an
+   *  "allow once" keeps the folder, e.g. "this turn"). */
   metadata?: Record<string, unknown> | null;
   /**
    * TOOL_CARDS Step 3 (additive): batched questions on ONE record

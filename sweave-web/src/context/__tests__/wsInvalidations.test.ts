@@ -87,6 +87,14 @@ describe("invalidationsForEvent", () => {
     expect(keys).toEqual([["sessions", "p1"], ["session", "s1"]]);
   });
 
+  it("session.undo_changed invalidates the session detail", () => {
+    const keys = invalidationsForEvent({
+      event: "session.undo_changed",
+      data: { id: "s1", status: "staged" },
+    });
+    expect(keys).toEqual([["session", "s1"]]);
+  });
+
   it("active_session.changed invalidates no query keys (the AppProvider refetches its own state)", () => {
     const keys = invalidationsForEvent({
       event: "active_session.changed",

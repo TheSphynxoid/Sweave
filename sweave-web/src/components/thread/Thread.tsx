@@ -41,7 +41,7 @@ import {
   useAui,
 } from "@assistant-ui/react";
 import { useEffect, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDown,
   ArrowUp,
@@ -56,7 +56,9 @@ import {
   OctagonX,
   Pencil,
   RotateCcw,
+  Redo2,
   Sparkles,
+  Undo2,
   User,
   Zap,
 } from "lucide-react";
@@ -66,7 +68,6 @@ import { Skeleton } from "@/components/assistant-ui/elements/skeleton";
 import { EditTool } from "@/components/agent-elements/tools/edit-tool";
 import type { ChatSegment, ChatToolRow, SessionMode } from "@/types";
 import { useWS } from "@/context/WSProvider";
-import { useApp } from "@/context/AppProvider";
 import { api } from "@/api/client";
 import { useChatActions } from "@/lib/chat/actions";
 import { shouldShowLanes } from "@/lib/chat/runtime";
@@ -95,9 +96,11 @@ const SUGGESTED_ICONS = [Sparkles, Zap, Pencil, Bot] as const;
 
 export interface ThreadProps {
   sessionId?: string | null;
+  mode?: SessionMode;
+  onModeChange?: (mode: SessionMode) => void;
 }
 
-export function Thread({ sessionId }: ThreadProps) {
+export function Thread({ sessionId, mode, onModeChange }: ThreadProps) {
   return (
     <ThreadPrimitive.Root
       className="chat-thread-ambient flex h-full min-h-0 flex-col"
@@ -141,7 +144,11 @@ export function Thread({ sessionId }: ThreadProps) {
               <ArrowDown size={15} />
             </button>
           </ThreadPrimitive.ScrollToBottom>
-          <Composer sessionId={sessionId} />
+          <Composer
+            sessionId={sessionId}
+            mode={mode}
+            onModeChange={onModeChange}
+          />
         </ThreadPrimitive.ViewportFooter>
       </ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root>
@@ -452,6 +459,7 @@ function HistorySkeleton() {
 interface SweaveCustom {
   timestamp?: string | null;
   delegationId?: string | null;
+  mode?: SessionMode | null;
   superseded?: boolean;
   /** Live or persisted reasoning text (chat.thinking / metadata.thinking). */
   thinking?: string | null;
@@ -1272,11 +1280,13 @@ function UserPlainText({
 }
 
 function UserMessage() {
+  const aui = useAui();
   const custom = useMessageCustom();
   const message = useAuiState((s) => s.message);
   const messageId = useAuiState((s) => s.message.id);
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const time = formatTimestamp(custom.timestamp);
+  const mode = custom.mode;
   const actions = useChatActions();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -1290,6 +1300,16 @@ function UserMessage() {
     setEditing(false);
     if (!text || !actions) return;
     actions.rerun(messageId, text);
+  };
+
+  const undo = async () => {
+    if (!actions) return;
+    try {
+      const result = await actions.undo(messageId);
+      if (result?.prompt) aui.composer.setText(result.prompt);
+    } catch {
+      return;
+    }
   };
 
   const bubble = editing ? (
@@ -1342,20 +1362,42 @@ function UserMessage() {
             bubble
           )}
           <div className="flex items-center gap-1 pr-1">
+            {mode ? (
+              <span
+                className="rounded-full bg-muted px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-muted-foreground"
+                data-testid="user-message-mode"
+              >
+                {mode === "direct" ? "Direct" : "Orchestrate"}
+              </span>
+            ) : null}
             {time && (
               <time className="text-[11px] tabular-nums text-muted-foreground/70">{time}</time>
             )}
             {!isRunning && !editing && actions && (
-              <button
-                type="button"
-                onClick={startEdit}
-                title="Edit and resend"
-                aria-label="Edit and resend"
-                data-testid="user-message-edit"
-                className="rounded-md p-1 text-muted-foreground/60 opacity-0 transition-all hover:bg-muted hover:text-foreground focus:opacity-100 group-hover/message:opacity-100"
-              >
-                <Pencil size={12} />
-              </button>
+              <>
+                {mode === "direct" ? (
+                  <button
+                    type="button"
+                    onClick={() => void undo()}
+                    title="Undo this turn"
+                    aria-label="Undo this turn"
+                    data-testid="user-message-undo"
+                    className="rounded-md p-1 text-muted-foreground/60 opacity-0 transition-all hover:bg-muted hover:text-foreground focus:opacity-100 group-hover/message:opacity-100"
+                  >
+                    <Undo2 size={12} />
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={startEdit}
+                  title="Edit and resend"
+                  aria-label="Edit and resend"
+                  data-testid="user-message-edit"
+                  className="rounded-md p-1 text-muted-foreground/60 opacity-0 transition-all hover:bg-muted hover:text-foreground focus:opacity-100 group-hover/message:opacity-100"
+                >
+                  <Pencil size={12} />
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -1378,31 +1420,18 @@ function UserMessage() {
 
 function SessionModeToggle({
   sessionId,
-  isRunning,
+  mode,
+  onModeChange,
 }: {
   sessionId: string;
-  isRunning: boolean;
+  mode?: SessionMode;
+  onModeChange?: (mode: SessionMode) => void;
 }) {
-  const queryClient = useQueryClient();
-  const { pushNotification } = useApp();
   const { data: session } = useQuery({
     queryKey: ["session", sessionId],
     queryFn: () => api.getSession(sessionId),
   });
-  const mode: SessionMode = session?.mode ?? "orchestrate";
-  const modeMutation = useMutation({
-    mutationFn: (nextMode: SessionMode) => api.setSessionMode(sessionId, nextMode),
-    onSuccess: ({ session: updated }) => {
-      queryClient.setQueryData(["session", sessionId], updated);
-      void queryClient.invalidateQueries({
-        queryKey: ["sessions", updated.project_name],
-      });
-    },
-    onError: (error) => {
-      pushNotification("error", `Failed to change mode: ${(error as Error).message}`);
-    },
-  });
-  const modeDisabled = isRunning || modeMutation.isPending;
+  const selectedMode = mode ?? "orchestrate";
   const directWorkspace = session?.direct_worktree_path;
 
   return (
@@ -1415,13 +1444,13 @@ function SessionModeToggle({
       >
         <button
           type="button"
-          aria-pressed={mode === "orchestrate"}
+          aria-pressed={selectedMode === "orchestrate"}
           data-testid="chat-mode-orchestrate"
-          disabled={modeDisabled}
-          onClick={() => modeMutation.mutate("orchestrate")}
+          disabled={!onModeChange}
+          onClick={() => onModeChange?.("orchestrate")}
           className={cn(
             "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
-            mode === "orchestrate"
+            selectedMode === "orchestrate"
               ? "bg-primary text-primary-foreground shadow-sm"
               : "text-muted-foreground hover:bg-muted hover:text-foreground",
           )}
@@ -1431,14 +1460,14 @@ function SessionModeToggle({
         </button>
         <button
           type="button"
-          aria-pressed={mode === "direct"}
+          aria-pressed={selectedMode === "direct"}
           data-testid="chat-mode-direct"
-          disabled={modeDisabled}
-          onClick={() => modeMutation.mutate("direct")}
+          disabled={!onModeChange}
+          onClick={() => onModeChange?.("direct")}
           title="Let the orchestrator edit files in a dedicated session worktree"
           className={cn(
             "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
-            mode === "direct"
+            selectedMode === "direct"
               ? "bg-primary text-primary-foreground shadow-sm"
               : "text-muted-foreground hover:bg-muted hover:text-foreground",
           )}
@@ -1447,7 +1476,7 @@ function SessionModeToggle({
           Direct write
         </button>
       </div>
-      {mode === "direct" && (
+      {selectedMode === "direct" && (
         <span
           className="max-w-[55%] truncate text-[10px] text-muted-foreground"
           title={directWorkspace ?? "The dedicated workspace is created on the first direct turn"}
@@ -1460,14 +1489,59 @@ function SessionModeToggle({
   );
 }
 
-function Composer({ sessionId }: { sessionId?: string | null }) {
+function Composer({
+  sessionId,
+  mode,
+  onModeChange,
+}: {
+  sessionId?: string | null;
+  mode?: SessionMode;
+  onModeChange?: (mode: SessionMode) => void;
+}) {
   const isEmpty = useAuiState((s) => s.composer.isEmpty);
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const actions = useChatActions();
+  const { data: session } = useQuery({
+    queryKey: ["session", sessionId],
+    queryFn: () => (sessionId ? api.getSession(sessionId) : Promise.resolve(null)),
+    enabled: !!sessionId,
+  });
+  const stagedUndo = Boolean(session?.undo_state);
+
+  const redo = async () => {
+    try {
+      await actions?.redo();
+    } catch {
+      return;
+    }
+  };
 
   return (
     <div className="bg-gradient-to-t from-background via-background/95 to-transparent px-4 pb-4 pt-2">
-      {sessionId ? <SessionModeToggle sessionId={sessionId} isRunning={isRunning} /> : null}
+      {stagedUndo ? (
+        <div
+          className="mx-auto mb-2 flex w-full max-w-3xl items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+          data-testid="staged-undo-banner"
+        >
+          <span>Undo staged. Send a new message to commit it, or restore the branch.</span>
+          <button
+            type="button"
+            onClick={() => void redo()}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium hover:bg-amber-500/20"
+            data-testid="staged-undo-redo"
+          >
+            <Redo2 size={13} />
+            Redo
+          </button>
+        </div>
+      ) : null}
+      {sessionId ? (
+        <SessionModeToggle
+          sessionId={sessionId}
+          mode={mode}
+          onModeChange={onModeChange}
+        />
+      ) : null}
       <ComposerPrimitive.Root
         className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-2xl border border-border/70 bg-card/95 p-2 pl-3.5 shadow-xl shadow-black/5 backdrop-blur transition-all focus-within:border-primary/60 focus-within:shadow-primary/10 focus-within:ring-2 focus-within:ring-ring/25"
         data-testid="chat-composer"

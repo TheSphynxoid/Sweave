@@ -23,6 +23,8 @@ export interface ChatActions {
    * double-tap 404s server-side and is swallowed here.
    */
   cancel: () => void;
+  undo: (messageId: string) => Promise<{ prompt?: string } | void>;
+  redo: () => Promise<void>;
 }
 
 export const ChatActionsContext = createContext<ChatActions | null>(null);

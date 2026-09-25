@@ -18,6 +18,7 @@
  *   session.deleted        -> ["sessions", <project_name>]
  *   session.renamed        -> ["sessions", <project_name>]
  *   session.mode_changed   -> ["sessions", <project_name>], ["session", <id>]
+ *   session.undo_changed   -> ["session", <id>]
  *   active_session.changed -> [] (the AppProvider refetches
  *                              the active session itself; the
  *                              queries are not affected)
@@ -34,6 +35,7 @@ export type WSEventName =
   | "session.deleted"
   | "session.renamed"
   | "session.mode_changed"
+  | "session.undo_changed"
   | "active_session.changed";
 
 export interface WSEventLike {
@@ -73,6 +75,12 @@ export function invalidationsForEvent(env: WSEventLike): ReadonlyArray<readonly 
         keys.push(["session", sessionId]);
       }
       return keys;
+    }
+    case "session.undo_changed": {
+      const sessionId = env.data?.id;
+      return typeof sessionId === "string" && sessionId
+        ? [["session", sessionId]]
+        : [];
     }
     case "active_session.changed": {
       // No React Query key to invalidate here -- the

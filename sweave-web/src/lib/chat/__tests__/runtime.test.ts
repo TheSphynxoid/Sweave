@@ -98,6 +98,12 @@ describe("projection: state -> ThreadMessageLike[]", () => {
     expect(p).not.toBeNull();
     expect((p as { status?: unknown }).status).toEqual({ type: "running" });
   });
+
+  it("projects the captured per-message mode", () => {
+    const message = { ...userMessage("u1", "write"), metadata: { mode: "direct" } };
+    const p = projectEntry({ message, streaming: false });
+    expect((p?.metadata as { custom?: { mode?: string } }).custom?.mode).toBe("direct");
+  });
 });
 
 describe("submit: optimistic user + queued", () => {

@@ -59,7 +59,7 @@ export function ChatPage() {
     }
   }, [urlSessionId, activeSession?.id, navigate]);
   const viewedSessionId = urlSessionId ?? activeSession?.id ?? null;
-  const { runtime, rerun, cancel } = useSweaveChatRuntime(viewedSessionId);
+  const { runtime, rerun, cancel, undo, redo, mode, setMode } = useSweaveChatRuntime(viewedSessionId);
 
   if (!activeProject) {
     return (
@@ -102,8 +102,8 @@ export function ChatPage() {
       <SessionUsageBar sessionId={viewedSessionId} />
       <div className="min-h-0 flex-1">
         <AssistantRuntimeProvider runtime={runtime}>
-          <ChatActionsContext.Provider value={{ rerun, cancel }}>
-            <Thread sessionId={viewedSessionId} />
+          <ChatActionsContext.Provider value={{ rerun, cancel, undo, redo }}>
+            <Thread sessionId={viewedSessionId} mode={mode} onModeChange={setMode} />
           </ChatActionsContext.Provider>
         </AssistantRuntimeProvider>
       </div>

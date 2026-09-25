@@ -26,7 +26,7 @@ import {
 } from "@assistant-ui/react";
 import { api } from "@/api/client";
 import { useWS } from "@/context/WSProvider";
-import type { SessionMessage, TurnSnapshot } from "@/types";
+import type { SessionMessage, SessionMode, TurnSnapshot } from "@/types";
 import axios from "axios";
 import {
   applyDelta,
@@ -52,6 +52,10 @@ export function extractAppendText(message: AppendMessage): string {
     .join("");
 }
 
+function newOperationId(): string {
+  return `chat-op-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 /**
  * Pull the ACTIVE-turn snapshot out of a turn-send error, when the
  * error IS the double-send guard (HTTP 409 whose body carries the
@@ -74,6 +78,7 @@ export function useSweaveChatRuntime(sessionId: string | null) {
   // snapshot for the current session (2026-09-10 recovery contract).
   const { state: wsState, subscribe } = useWS();
   const [state, setState] = useState<SweaveThreadState>(initialThreadState);
+  const [draftMode, setDraftMode] = useState<SessionMode>("orchestrate");
   const qc = useQueryClient();
   // Which session the local state belongs to. A session switch
   // replaces (never merges): merging would leak the old session's
@@ -111,6 +116,12 @@ export function useSweaveChatRuntime(sessionId: string | null) {
       setState(initialThreadState());
     }
   }, [sessionDetail, sessionId]);
+
+  useEffect(() => {
+    if (sessionDetail?.mode) {
+      setDraftMode(sessionDetail.mode);
+    }
+  }, [sessionDetail?.id, sessionDetail?.mode]);
 
   // Active-turn recovery (2026-09-10 contract): on page load (the
   // first socket "open" after mount), on session activation, and on
@@ -216,12 +227,18 @@ export function useSweaveChatRuntime(sessionId: string | null) {
         return next;
       });
       if (!applied) return;
+      const operationFields = {
+        operation_id: newOperationId(),
+        ...(sessionDetail?.revision !== undefined
+          ? { expected_revision: sessionDetail.revision }
+          : {}),
+      };
       try {
         await api.rerunTurn(
           sessionId,
           content === undefined
-            ? { from_message_id: messageId }
-            : { from_message_id: messageId, content },
+            ? { from_message_id: messageId, ...operationFields }
+            : { from_message_id: messageId, content, mode: draftMode, ...operationFields },
         );
       } catch (err: unknown) {
         // Double-send guard (409 + snapshot): a turn was already
@@ -234,8 +251,41 @@ export function useSweaveChatRuntime(sessionId: string | null) {
         }
       }
     },
-    [sessionId],
+    [sessionId, draftMode, sessionDetail?.revision],
   );
+
+  const undo = useCallback(
+    async (messageId: string) => {
+      if (!sessionId) return;
+      const result = await api.undoTurn(sessionId, {
+        message_id: messageId,
+        operation_id: newOperationId(),
+        ...(sessionDetail?.revision !== undefined
+          ? { expected_revision: sessionDetail.revision }
+          : {}),
+      });
+      qc.setQueryData(["session", sessionId], result.session);
+      setState(stateFromHistory(result.session.messages));
+      const prompt =
+        typeof result.undo_state?.prompt === "string"
+          ? result.undo_state.prompt
+          : undefined;
+      return prompt ? { prompt } : undefined;
+    },
+    [qc, sessionDetail?.revision, sessionId],
+  );
+
+  const redo = useCallback(async () => {
+    if (!sessionId) return;
+    const result = await api.redoTurn(sessionId, {
+      operation_id: newOperationId(),
+      ...(sessionDetail?.revision !== undefined
+        ? { expected_revision: sessionDetail.revision }
+        : {}),
+    });
+    qc.setQueryData(["session", sessionId], result.session);
+    setState(stateFromHistory(result.session.messages));
+  }, [qc, sessionDetail?.revision, sessionId]);
 
   const onNew = useCallback(
     async (message: AppendMessage) => {
@@ -253,7 +303,15 @@ export function useSweaveChatRuntime(sessionId: string | null) {
       // `message.added` (user) reconciles it against the persisted copy
       // (and invalidates the session query via the subscription above).
       try {
-        await api.sendMessage(sessionId, { role: "user", content: text });
+        await api.sendMessage(sessionId, {
+          role: "user",
+          content: text,
+          mode: draftMode,
+          operation_id: newOperationId(),
+          ...(sessionDetail?.revision !== undefined
+            ? { expected_revision: sessionDetail.revision }
+            : {}),
+        });
       } catch (err: unknown) {
         // Double-send guard (HTTP 409 whose body carries the active
         // turn's snapshot): adopt the snapshot as if the turn were
@@ -268,7 +326,7 @@ export function useSweaveChatRuntime(sessionId: string | null) {
         }
       }
     },
-    [sessionId],
+    [sessionId, draftMode, sessionDetail?.revision],
   );
 
   // isRunning is the server-truth-derived composer gate: it reads the
@@ -297,10 +355,14 @@ export function useSweaveChatRuntime(sessionId: string | null) {
     rerun,
     onNew,
     cancel,
+    undo,
+    redo,
     /** Projected thread for tests/telemetry; the Thread renders `runtime`. */
     messages,
     /** Exposed for tests/telemetry only -- the Thread renders `runtime`. */
     turn: state.turn,
     isRunning,
+    mode: draftMode,
+    setMode: setDraftMode,
   };
 }

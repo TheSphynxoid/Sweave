@@ -523,6 +523,12 @@ export function projectEntry(
       custom: {
         timestamp: message.timestamp ?? null,
         delegationId: entry.delegationId ?? delegationIdOf(message),
+        mode:
+          message.metadata?.mode === "direct"
+            ? "direct"
+            : message.metadata?.mode === "orchestrate"
+              ? "orchestrate"
+              : null,
         superseded: isSuperseded(message),
         thinking,
         segments,
