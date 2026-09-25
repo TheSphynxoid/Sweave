@@ -605,12 +605,19 @@ def _transcript_reference(
     # engine binding precisely so the model never sees contradictory
     # history — but this reference counted and quoted them anyway
     # (including picking a superseded user message as "most recent").
-    # Filter to the live thread; the UI still renders the rest
-    # collapsed for the human.
+    # Undo-hidden rows are the same class of thing for a stronger
+    # reason: the user STAGED a rollback of that tail, so its prompts
+    # and replies are exactly the history the plan says must be absent
+    # from the active conversation (ruling 7). They stay on disk and in
+    # recovery, never in the model's context. Filter to the live thread;
+    # the UI still renders the rest collapsed for the human.
     live = [
         m
         for m in transcript_messages
-        if not ((getattr(m, "metadata", None) or {}).get("superseded"))
+        if not (
+            (getattr(m, "metadata", None) or {}).get("superseded")
+            or (getattr(m, "metadata", None) or {}).get("undo_hidden")
+        )
     ]
     if not live:
         return ""
