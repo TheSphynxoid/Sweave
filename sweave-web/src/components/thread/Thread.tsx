@@ -1518,6 +1518,26 @@ function Composer({
 
   return (
     <div className="bg-gradient-to-t from-background via-background/95 to-transparent px-4 pb-4 pt-2">
+      {actions?.notice ? (
+        <div
+          className="mx-auto mb-2 flex w-full max-w-3xl items-start justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-700 dark:text-sky-300"
+          role="status"
+          data-testid="stale-revision-notice"
+        >
+          <span className="flex items-start gap-2">
+            <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+            {actions.notice}
+          </span>
+          <button
+            type="button"
+            onClick={() => actions.dismissNotice()}
+            className="shrink-0 rounded-lg px-2 py-1 font-medium hover:bg-sky-500/20"
+            data-testid="stale-revision-notice-dismiss"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
       {stagedUndo ? (
         <div
           className="mx-auto mb-2 flex w-full max-w-3xl items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"

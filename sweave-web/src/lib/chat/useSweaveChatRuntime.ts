@@ -37,6 +37,7 @@ import {
   applyThinking,
   applyTool,
   applyTurnSnapshot,
+  dropOptimistic,
   initialThreadState,
   mergeHistory,
   projectThread,
@@ -71,6 +72,28 @@ export function turnSnapshotFromSendError(err: unknown): TurnSnapshot | null {
   return turn;
 }
 
+/**
+ * Read the server's session-revision conflict out of a command error.
+ *
+ * The server rejects a command whose ``expected_revision`` is stale
+ * with 409 + ``{"error": "revision_conflict", "expected", "current"}``
+ * (distinct from the 409 + snapshot double-send guard). Callers use it
+ * to refetch authoritative state instead of asserting a local outcome.
+ */
+export function revisionConflictFrom(
+  err: unknown,
+): { expected: number; current: number } | null {
+  if (!axios.isAxiosError(err)) return null;
+  if (err.response?.status !== 409) return null;
+  const detail = (err.response?.data as { detail?: Record<string, unknown> } | undefined)
+    ?.detail;
+  if (!detail || detail.error !== "revision_conflict") return null;
+  const expected = typeof detail.expected === "number" ? detail.expected : null;
+  const current = typeof detail.current === "number" ? detail.current : null;
+  if (expected === null || current === null) return null;
+  return { expected, current };
+}
+
 export function useSweaveChatRuntime(sessionId: string | null) {
   // The connection state doubles as the refresh/reconnect recovery
   // trigger: every transition to "open" (page load after the socket
@@ -79,6 +102,9 @@ export function useSweaveChatRuntime(sessionId: string | null) {
   const { state: wsState, subscribe } = useWS();
   const [state, setState] = useState<SweaveThreadState>(initialThreadState);
   const [draftMode, setDraftMode] = useState<SessionMode>("orchestrate");
+  // One-shot user-facing note about a command the server rejected as
+  // out-of-order (stale revision). Rendered above the composer.
+  const [notice, setNotice] = useState<string | null>(null);
   const qc = useQueryClient();
   // Which session the local state belongs to. A session switch
   // replaces (never merges): merging would leak the old session's
@@ -159,6 +185,33 @@ export function useSweaveChatRuntime(sessionId: string | null) {
     if (!sessionId) return;
     void qc.invalidateQueries({ queryKey: ["session", sessionId] });
   }, [qc, sessionId]);
+
+  /**
+   * Stale-revision recovery (Step 1 ruling): a command the server
+   * rejected as out-of-order never ran, so every optimistic thing this
+   * client drew about it is a lie. Drop it, refetch the authoritative
+   * session, and say so once. Never auto-retry: resending user text or
+   * replaying an undo on our own initiative could duplicate work or
+   * destroy a branch.
+   */
+  const recoverStaleRevision = useCallback(
+    async (conflict: { expected: number; current: number }) => {
+      setNotice(
+        `This session changed elsewhere (revision ${conflict.expected} -> ` +
+          `${conflict.current}). Showing the server's state; resend to continue.`,
+      );
+      if (!sessionId) return;
+      const detail = await qc
+        .fetchQuery({
+          queryKey: ["session", sessionId],
+          queryFn: () => api.getSession(sessionId),
+        })
+        .catch(() => null);
+      if (!detail || detail.id !== sessionId) return;
+      setState((prev) => dropOptimistic(prev, detail.messages));
+    },
+    [qc, sessionId],
+  );
 
   // WS subscriptions, scoped to the active session. `sessionId` is in
   // the dep list but the closures read the current value directly.
@@ -241,6 +294,13 @@ export function useSweaveChatRuntime(sessionId: string | null) {
             : { from_message_id: messageId, content, mode: draftMode, ...operationFields },
         );
       } catch (err: unknown) {
+        // Stale revision (out-of-order command): the server refused it,
+        // so undo the optimistic supersede and show what it believes.
+        const conflict = revisionConflictFrom(err);
+        if (conflict) {
+          await recoverStaleRevision(conflict);
+          return;
+        }
         // Double-send guard (409 + snapshot): a turn was already
         // running for this session -- adopt the snapshot instead of
         // erroring. Other failures: the backend persists an error
@@ -251,19 +311,31 @@ export function useSweaveChatRuntime(sessionId: string | null) {
         }
       }
     },
-    [sessionId, draftMode, sessionDetail?.revision],
+    [sessionId, draftMode, sessionDetail?.revision, recoverStaleRevision],
   );
 
   const undo = useCallback(
     async (messageId: string) => {
       if (!sessionId) return;
-      const result = await api.undoTurn(sessionId, {
-        message_id: messageId,
-        operation_id: newOperationId(),
-        ...(sessionDetail?.revision !== undefined
-          ? { expected_revision: sessionDetail.revision }
-          : {}),
-      });
+      let result;
+      try {
+        result = await api.undoTurn(sessionId, {
+          message_id: messageId,
+          operation_id: newOperationId(),
+          ...(sessionDetail?.revision !== undefined
+            ? { expected_revision: sessionDetail.revision }
+            : {}),
+        });
+      } catch (err: unknown) {
+        // Nothing was staged server-side: refetch the authoritative
+        // staged state rather than leaving a phantom rollback in the UI.
+        const conflict = revisionConflictFrom(err);
+        if (conflict) {
+          await recoverStaleRevision(conflict);
+          return;
+        }
+        throw err;
+      }
       qc.setQueryData(["session", sessionId], result.session);
       setState(stateFromHistory(result.session.messages));
       const prompt =
@@ -272,20 +344,30 @@ export function useSweaveChatRuntime(sessionId: string | null) {
           : undefined;
       return prompt ? { prompt } : undefined;
     },
-    [qc, sessionDetail?.revision, sessionId],
+    [qc, sessionDetail?.revision, sessionId, recoverStaleRevision],
   );
 
   const redo = useCallback(async () => {
     if (!sessionId) return;
-    const result = await api.redoTurn(sessionId, {
-      operation_id: newOperationId(),
-      ...(sessionDetail?.revision !== undefined
-        ? { expected_revision: sessionDetail.revision }
-        : {}),
-    });
+    let result;
+    try {
+      result = await api.redoTurn(sessionId, {
+        operation_id: newOperationId(),
+        ...(sessionDetail?.revision !== undefined
+          ? { expected_revision: sessionDetail.revision }
+          : {}),
+      });
+    } catch (err: unknown) {
+      const conflict = revisionConflictFrom(err);
+      if (conflict) {
+        await recoverStaleRevision(conflict);
+        return;
+      }
+      throw err;
+    }
     qc.setQueryData(["session", sessionId], result.session);
     setState(stateFromHistory(result.session.messages));
-  }, [qc, sessionDetail?.revision, sessionId]);
+  }, [qc, sessionDetail?.revision, sessionId, recoverStaleRevision]);
 
   const onNew = useCallback(
     async (message: AppendMessage) => {
@@ -313,6 +395,13 @@ export function useSweaveChatRuntime(sessionId: string | null) {
             : {}),
         });
       } catch (err: unknown) {
+        // Stale revision: the send never ran, so the optimistic bubble
+        // is a lie -- drop it and show the server's conversation.
+        const conflict = revisionConflictFrom(err);
+        if (conflict) {
+          await recoverStaleRevision(conflict);
+          return;
+        }
         // Double-send guard (HTTP 409 whose body carries the active
         // turn's snapshot): adopt the snapshot as if the turn were
         // locally started -- switch to the waiting/streaming view,
@@ -326,7 +415,7 @@ export function useSweaveChatRuntime(sessionId: string | null) {
         }
       }
     },
-    [sessionId, draftMode, sessionDetail?.revision],
+    [sessionId, draftMode, sessionDetail?.revision, recoverStaleRevision],
   );
 
   // isRunning is the server-truth-derived composer gate: it reads the
@@ -335,14 +424,40 @@ export function useSweaveChatRuntime(sessionId: string | null) {
   // runs. isSendDisabled below is the SAME invariant.
   const isRunning = state.turn === "running" || state.turn === "queued";
 
-  const cancel = useCallback(() => {
+  const cancel = useCallback(async () => {
     if (!sessionId) return;
-    // Fire-and-forget: the server's `message.added` (cancelled
-    // bubble) + `delegation.status_changed` settle the thread back
-    // to idle. A 404 (turn already settled between render and tap)
-    // is not worth surfacing.
-    api.cancelTurn(sessionId).catch(() => {});
-  }, [sessionId]);
+    // One operation id for the whole Stop, so a double tap replays the
+    // recorded bubble server-side instead of killing twice.
+    const operationId = newOperationId();
+    const revisionFields =
+      sessionDetail?.revision !== undefined
+        ? { expected_revision: sessionDetail.revision }
+        : {};
+    try {
+      await api.cancelTurn(sessionId, { operation_id: operationId, ...revisionFields });
+    } catch (err: unknown) {
+      // A stale revision must not strand a live turn: refetch, then
+      // retry the SAME operation without a revision. Exactly one
+      // retry, and only for the revision conflict -- a Stop destroys
+      // no conversation state, so re-issuing it cannot lose work (this
+      // is why a retried undo stays forbidden).
+      const conflict = revisionConflictFrom(err);
+      if (conflict) {
+        touchSessionHistory();
+        try {
+          await api.cancelTurn(sessionId, { operation_id: operationId });
+        } catch {
+          // Give up quietly; the turn's own completion events settle
+          // the thread either way.
+        }
+      }
+    } finally {
+      // A Stop advances the revision even when it found nothing to
+      // kill, so never leave a stale revision cached for the next
+      // command.
+      touchSessionHistory();
+    }
+  }, [sessionId, sessionDetail?.revision, touchSessionHistory]);
 
   return {
     runtime: useExternalStoreRuntime({
@@ -364,5 +479,8 @@ export function useSweaveChatRuntime(sessionId: string | null) {
     isRunning,
     mode: draftMode,
     setMode: setDraftMode,
+    /** Stale-revision notice for the composer area (null = nothing to say). */
+    notice,
+    dismissNotice: useCallback(() => setNotice(null), []),
   };
 }

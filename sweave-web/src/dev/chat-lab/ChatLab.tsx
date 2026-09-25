@@ -27,7 +27,17 @@ import {
   type ThreadMessageLike,
 } from "@assistant-ui/react";
 import { Eraser, ListRestart, Play } from "lucide-react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Thread } from "@/components/thread/Thread";
+
+// The real Composer reads the session query (staged-undo banner, mode
+// toggle workspace), so the lab needs a QueryClient even though it
+// renders no session: `sessionId` is undefined, so the query stays
+// disabled and nothing is fetched. Without the provider the whole
+// thread tree throws "No QueryClient set" (2026-09-25).
+const labQueryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false } },
+});
 
 const MARKDOWN_SAMPLE = [
   "## Markdown inside the real Thread",
@@ -237,9 +247,11 @@ export function ChatLab() {
       </header>
 
       <div className="min-h-0 flex-1">
-        <AssistantRuntimeProvider runtime={runtime}>
-          <Thread />
-        </AssistantRuntimeProvider>
+        <QueryClientProvider client={labQueryClient}>
+          <AssistantRuntimeProvider runtime={runtime}>
+            <Thread />
+          </AssistantRuntimeProvider>
+        </QueryClientProvider>
       </div>
     </div>
   );

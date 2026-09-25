@@ -260,10 +260,11 @@ class ApiClient {
    */
   async cancelTurn(
     sessionId: string,
+    body: { operation_id?: string; expected_revision?: number } = {},
   ): Promise<{ success: boolean; assistant: SessionMessage }> {
     const r = await this.client.post(
       `/sessions/${encodeURIComponent(sessionId)}/turn/cancel`,
-      {},
+      body,
       { timeout: 60_000 },
     );
     return r.data;

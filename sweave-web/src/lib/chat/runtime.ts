@@ -238,6 +238,33 @@ export function mergeHistory(
 }
 
 /**
+ * Server truth for a command the server REJECTED (stale revision).
+ *
+ * ``mergeHistory`` alone is wrong here: it keeps an optimistic entry
+ * whose text the server never persisted, which is exactly the copy a
+ * rejected command leaves behind — nothing will ever reconcile it,
+ * because the command that would have persisted it never ran. So fold
+ * the authoritative history in, drop every optimistic entry, and let
+ * the turn state follow the surviving rows (an optimistic submit is
+ * what flipped it to ``queued``; with no streaming row left there is
+ * no turn to wait for).
+ */
+export function dropOptimistic(
+  prev: SweaveThreadState,
+  messages: SessionMessage[],
+): SweaveThreadState {
+  const merged = mergeHistory(prev, messages);
+  const entries = merged.entries.filter((e) => !e.optimistic);
+  const streaming = entries.some((e) => e.streaming);
+  return {
+    ...merged,
+    entries,
+    turn: streaming ? merged.turn : "idle",
+    activeDelegationId: streaming ? merged.activeDelegationId : null,
+  };
+}
+
+/**
  * Restore the streaming/waiting state from an ACTIVE-turn snapshot
  * (2026-09-10 recovery contract).
  *

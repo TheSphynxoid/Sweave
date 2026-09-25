@@ -25,6 +25,13 @@ export interface ChatActions {
   cancel: () => void;
   undo: (messageId: string) => Promise<{ prompt?: string } | void>;
   redo: () => Promise<void>;
+  /**
+   * Stale-revision notice: the server rejected a command as
+   * out-of-order and the thread was refetched to its authoritative
+   * state. Rendered above the composer; dismissed by the user.
+   */
+  notice: string | null;
+  dismissNotice: () => void;
 }
 
 export const ChatActionsContext = createContext<ChatActions | null>(null);

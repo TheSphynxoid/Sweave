@@ -8,11 +8,19 @@
  * The markdown render is **streaming-safe**: the test for
  * partial markdown (unclosed code fence) pins the contract.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  AssistantRuntimeProvider,
+  useExternalStoreRuntime,
+  type ThreadMessageLike,
+} from "@assistant-ui/react";
 import { Markdown } from "../Markdown";
 import { AssistantTextPart } from "../AssistantTextPart";
 import { ChatLab } from "../../../../dev/chat-lab/ChatLab";
+import { Thread } from "../../Thread";
+import { ChatActionsContext, type ChatActions } from "@/lib/chat/actions";
 
 describe("Markdown", () => {
   it("renders headings, paragraphs, lists, and links", () => {
@@ -165,5 +173,62 @@ describe("ChatLab (real-Thread visual test)", () => {
     expect(bar.textContent).toMatch(/Thinking|Streaming/);
     expect(bar.textContent).toMatch(/\d+s/);
     expect(screen.getByTestId("turn-status-ws")).toBeTruthy();
+  });
+});
+
+describe("Composer stale-revision notice (2026-09-25)", () => {
+  function NoticeThread({
+    notice,
+    onDismiss,
+  }: {
+    notice: string | null;
+    onDismiss: () => void;
+  }) {
+    const runtime = useExternalStoreRuntime({
+      messages: [] as ThreadMessageLike[],
+      isRunning: false,
+      isSendDisabled: false,
+      convertMessage: (m) => m,
+      onNew: async () => {},
+    });
+    const actions: ChatActions = {
+      rerun: async () => {},
+      cancel: async () => {},
+      undo: async () => {},
+      redo: async () => {},
+      notice,
+      dismissNotice: onDismiss,
+    };
+    return (
+      <AssistantRuntimeProvider runtime={runtime}>
+        <ChatActionsContext.Provider value={actions}>
+          <Thread />
+        </ChatActionsContext.Provider>
+      </AssistantRuntimeProvider>
+    );
+  }
+
+  function renderNotice(notice: string | null) {
+    const onDismiss = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <NoticeThread notice={notice} onDismiss={onDismiss} />
+      </QueryClientProvider>,
+    );
+    return onDismiss;
+  }
+
+  it("renders the notice and dismisses on click", () => {
+    const onDismiss = renderNotice("This session changed elsewhere (revision 7 -> 9).");
+    const banner = screen.getByTestId("stale-revision-notice");
+    expect(banner.textContent).toContain("revision 7 -> 9");
+    fireEvent.click(screen.getByTestId("stale-revision-notice-dismiss"));
+    expect(onDismiss).toHaveBeenCalled();
+  });
+
+  it("renders nothing when there is no notice", () => {
+    renderNotice(null);
+    expect(screen.queryByTestId("stale-revision-notice")).toBeNull();
   });
 });
