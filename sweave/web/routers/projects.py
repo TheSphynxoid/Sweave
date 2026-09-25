@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -27,6 +27,7 @@ from sweave.api.projects import (
     rename_session,
     set_active_project,
     set_active_session,
+    set_session_mode,
     update_permission_roots,
 )
 from sweave.chat.loop import TurnActiveError
@@ -51,6 +52,7 @@ router = APIRouter()
 #   project.deleted       {name}
 #   session.created       {id, name, project_name}
 #   session.deleted       {id, project_name}
+#   session.mode_changed  {id, project_name, mode, direct_worktree_path, direct_branch}
 #   active_session.changed {id, project_name}
 #
 # The data payloads are minimal -- the consumer refetches the
@@ -83,6 +85,10 @@ class SessionCreateRequest(BaseModel):
 
 class SessionRenameRequest(BaseModel):
     name: str
+
+
+class SessionModeRequest(BaseModel):
+    mode: Literal["orchestrate", "direct"]
 
 
 # ---------------------------------------------------------------------------
@@ -475,6 +481,36 @@ async def api_rename_session(
             "id": session["id"],
             "name": session["name"],
             "project_name": session["project_name"],
+        },
+    )
+    return {"success": True, "session": session}
+
+
+@router.patch("/api/sessions/{session_id}/mode")
+async def api_set_session_mode(
+    session_id: str,
+    request: SessionModeRequest,
+    state: AppState = Depends(get_state),
+):
+    chat_loop = state.chat_loop
+    if chat_loop is not None:
+        busy = getattr(chat_loop, "is_busy", None)
+        if callable(busy) and busy(session_id):
+            raise HTTPException(409, "Cannot change session mode while a turn is running")
+    try:
+        session = await set_session_mode(session_id, request.mode)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    await state.publish(
+        "session.mode_changed",
+        {
+            "id": session["id"],
+            "project_name": session["project_name"],
+            "mode": session["mode"],
+            "direct_worktree_path": session["direct_worktree_path"],
+            "direct_branch": session["direct_branch"],
         },
     )
     return {"success": True, "session": session}

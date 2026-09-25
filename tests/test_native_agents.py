@@ -37,13 +37,18 @@ def _mock_opencode_env():
 
 def test_agent_map_names_modes_and_markers():
     from sweave.runtime.mcp_config import (
+        DIRECT_ORCHESTRATOR_AGENT_NAME,
         ORCHESTRATOR_AGENT_NAME,
         SPECIALIST_AGENT_NAME,
         _sweave_agent_map,
     )
 
     agents = _sweave_agent_map()
-    assert set(agents) == {ORCHESTRATOR_AGENT_NAME, SPECIALIST_AGENT_NAME}
+    assert set(agents) == {
+        ORCHESTRATOR_AGENT_NAME,
+        DIRECT_ORCHESTRATOR_AGENT_NAME,
+        SPECIALIST_AGENT_NAME,
+    }
     for name, entry in agents.items():
         assert entry["mode"] == "primary"
         # Body-leak fix: no ownership marker inside rendered entries.
@@ -94,6 +99,18 @@ def test_agent_permissions_split_mcp_and_git():
     assert "sweave_escalate" not in spec["permission"]
     assert "sweave_*" not in spec["permission"]
     assert not any("git commit" in pat for pat in (spec["permission"].get("bash") or {}))
+
+
+def test_direct_orchestrator_agent_has_bash_deny_and_direct_charter():
+    from sweave.runtime.mcp_config import (
+        DIRECT_ORCHESTRATOR_AGENT_NAME,
+        _sweave_agent_map,
+    )
+
+    agent = _sweave_agent_map()[DIRECT_ORCHESTRATOR_AGENT_NAME]
+    assert agent["permission"]["bash"] == "deny"
+    assert "session mode=direct" in agent["prompt"]
+    assert "edit" in agent["prompt"]
 
 
 def test_ensure_mcp_config_merges_agents_and_preserves_user_ones(tmp_path: Path):
@@ -206,6 +223,17 @@ async def test_run_pins_agent_per_role(tmp_path: Path):
         trace=trace,
     )
     assert seen.get("agent") == "sweave-orchestrator"
+
+    seen.clear()
+    await runtime.run(
+        specialist=_make_specialist(orchestrator=True),
+        delegation=_make_delegation("orchestrator"),
+        worktree_path=tmp_path,
+        message="hi",
+        trace=trace,
+        orchestrator_mode="direct",
+    )
+    assert seen.get("agent") == "sweave-orchestrator-direct"
 
     seen.clear()
     await runtime.run(

@@ -47,6 +47,8 @@ export interface RoutingRule {
 
 // ---------- Sessions ----------
 
+export type SessionMode = "orchestrate" | "direct";
+
 export interface SessionSummary {
   id: string;
   name: string;
@@ -55,6 +57,9 @@ export interface SessionSummary {
   updated_at: string;
   /** M1.7 step 1: per-Session orchestrator session id. */
   orchestrator_session_id: string | null;
+  mode?: SessionMode;
+  direct_worktree_path?: string | null;
+  direct_branch?: string | null;
   status: "active" | "paused" | "completed";
   message_count: number;
   child_count: number;

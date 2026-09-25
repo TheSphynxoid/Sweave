@@ -2,8 +2,8 @@
 
 M1.7 step 2: POST /api/sessions/{id}/messages (user role) -> persist
 message -> create a chat-turn Delegation (kind=chat, agent=orchestrator,
-depth=0, no worktree) -> run the orchestrator specialist through
-SpecialistRuntime -> persist the assistant reply.
+depth=0; Direct mode uses the session's dedicated worktree) -> run the
+orchestrator specialist through SpecialistRuntime -> persist the assistant reply.
 
 Per-session serial queue: an asyncio.Lock keyed by session_id. A second
 user message arriving while a turn is already active is REJECTED as
@@ -56,6 +56,7 @@ from typing import Any, Callable, Optional
 
 from sweave.projects import ProjectManager, Session
 from sweave.chat import titling as titling_mod
+from sweave.runtime.agent_permission import orchestrator_mode_notice
 from sweave.runtime.delegation_store import (
     CANCELLED_BY_USER_ERROR,
     Delegation,
@@ -257,6 +258,7 @@ class ChatLoop:
         # Two-file config ruling: (project_name) -> effective
         # SweaveConfig (global + project overlay) or None.
         project_config_resolver: Callable[[str | None], Any | None] | None = None,
+        direct_worktree_manager_factory: Callable[[Path, str | None], Any] | None = None,
     ) -> None:
         self.project_manager = project_manager
         self.runtime = specialist_runtime
@@ -276,6 +278,7 @@ class ChatLoop:
         # routing (timeout bound, retry budget) and the project harness
         # tier. None = global singletons (legacy/tests).
         self.project_config_resolver = project_config_resolver
+        self.direct_worktree_manager_factory = direct_worktree_manager_factory
         # M1.7 step 3: synthesis prompt token cap. The synthesis
         # prompt is the per-section budget for the orchestrator's
         # second turn (per-child truncation is oldest-first when
@@ -361,6 +364,74 @@ class ChatLoop:
         snap = entry.snapshot()
         snap["updated_at"] = None
         return snap
+
+    def is_busy(self, session_id: str) -> bool:
+        return session_id in self._turn_inflight
+
+    def _workspace_for_session(
+        self, session: Any, project_dir: Path | None
+    ) -> Path:
+        if getattr(session, "mode", "orchestrate") == "direct":
+            direct = getattr(session, "direct_worktree_path", None)
+            if direct:
+                return Path(direct)
+        return project_dir or Path.home() / ".sweave"
+
+    async def _ensure_direct_workspace(
+        self,
+        *,
+        session: Any,
+        project_dir: Path | None,
+        delegation: Delegation,
+        store: Any,
+        trace: Any,
+    ) -> Path:
+        existing = getattr(session, "direct_worktree_path", None)
+        if existing:
+            path = Path(existing)
+            if path.is_dir():
+                return path
+            raise RuntimeError(
+                f"direct workspace is missing: {path}"
+            )
+        if project_dir is None:
+            raise RuntimeError("direct mode requires a project directory")
+        factory = self.direct_worktree_manager_factory
+        if factory is None:
+            raise RuntimeError("direct mode has no worktree manager")
+        manager = factory(project_dir, session.project_name)
+        task_id = "direct-" + "".join(
+            ch if ch.isalnum() or ch in "-_" else "-"
+            for ch in str(session.id)
+        )
+        creator = getattr(manager, "async_create_worktree", None)
+        if callable(creator):
+            info = await creator(task_id, "orchestrator")
+        else:
+            info = await asyncio.to_thread(
+                manager.create_worktree, task_id, "orchestrator"
+            )
+        path = Path(info.path)
+        branch = str(info.branch)
+        session.direct_worktree_path = str(path)
+        session.direct_branch = branch
+        self.project_manager.save_session(session)
+        delegation.worktree_path = str(path)
+        delegation.branch = branch
+        await store.update(
+            delegation.delegation_id,
+            worktree_path=str(path),
+            branch=branch,
+            worktree_owned=True,
+        )
+        try:
+            trace.append(
+                "direct_workspace_created",
+                {"worktree": str(path), "branch": branch},
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        return path
 
     def _register_active_turn(
         self, session_id: str, delegation_id: str
@@ -1384,8 +1455,9 @@ class ChatLoop:
                 if session.project_name
                 else None
             )
-            worktree = project_dir or Path.home() / ".sweave"
-            store = await self.delegation_stores.for_project(worktree)
+            store_dir = project_dir or Path.home() / ".sweave"
+            worktree = self._workspace_for_session(session, project_dir)
+            store = await self.delegation_stores.for_project(store_dir)
             rec = store.get(delegation_id)
             engine_sid = (
                 getattr(rec, "engine_session_id", None)
@@ -1465,7 +1537,7 @@ class ChatLoop:
             project_dir = self.project_dir_resolver(session.project_name)
         except Exception:  # noqa: BLE001
             project_dir = None
-        worktree = project_dir or Path.home() / ".sweave"
+        worktree = self._workspace_for_session(session, project_dir)
         helper = getattr(self.runtime, "rewrite_history_before", None)
         if helper is None:
             return "preamble_fallback:no_runtime"
@@ -1900,6 +1972,10 @@ class ChatLoop:
                 user_msg = existing_user_msg
 
             project_dir = self.project_dir_resolver(session.project_name)
+            mode = getattr(session, "mode", "orchestrate")
+            if mode not in {"orchestrate", "direct"}:
+                mode = "orchestrate"
+            workspace_path = self._workspace_for_session(session, project_dir)
             specialist = await self._resolve_orchestrator_specialist(
                 project_dir, session.project_name
             )
@@ -1953,6 +2029,31 @@ class ChatLoop:
             trace = TraceLog(delegation_id=delegation.delegation_id)
             if rerun_info is not None:
                 trace.append("rerun", dict(rerun_info))
+            if mode == "direct":
+                try:
+                    workspace_path = await self._ensure_direct_workspace(
+                        session=session,
+                        project_dir=project_dir,
+                        delegation=delegation,
+                        store=store,
+                        trace=trace,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    error = (
+                        "[chat error: direct workspace unavailable: "
+                        f"{type(exc).__name__}: {exc}]"
+                    )
+                    trace.append(
+                        "direct_workspace_failed",
+                        {"error": error},
+                    )
+                    return await self._finalise_turn(
+                        session=session,
+                        session_id=session_id,
+                        user_msg=user_msg,
+                        delegation_id=delegation.delegation_id,
+                        error_text=error,
+                    )
 
             def _get_orch_id() -> str | None:
                 return session.orchestrator_session_id
@@ -1964,7 +2065,7 @@ class ChatLoop:
             composed = await self._compose_prompt(
                 session=session,
                 user_content=user_content,
-                project_dir=project_dir,
+                project_dir=workspace_path,
                 children=None,
             )
             # The caller_delegation_id wrapper is prepended so the
@@ -1973,6 +2074,12 @@ class ChatLoop:
             # user content alone.
             first_turn_body = (
                 f"[sweave: caller_delegation_id={delegation.delegation_id}]\n\n"
+                + orchestrator_mode_notice(
+                    mode,
+                    worktree_path=str(workspace_path),
+                    branch=session.direct_branch,
+                )
+                + "\n\n"
                 + composed.to_body()
             )
             # Preamble fallback (edit-rerun without an id mapping):
@@ -2233,7 +2340,7 @@ class ChatLoop:
             first_turn_text = await self._run_orchestrator_turn(
                 specialist=specialist,
                 delegation=delegation,
-                worktree_path=project_dir or Path.home() / ".sweave",
+                worktree_path=workspace_path,
                 message=first_turn_body,
                 trace=trace,
                 model_str=model_str,
@@ -2245,6 +2352,7 @@ class ChatLoop:
                 timeout=turn_scope["timeout"],
                 max_retries=turn_scope["retries"],
                 project_harness=turn_scope["project_harness"],
+                orchestrator_mode=mode,
             )
 
             # Update the Session's "what's new" anchors for the
@@ -2253,9 +2361,9 @@ class ChatLoop:
             # NEXT turn (the user explicitly chose this behaviour:
             # "what's new" excludes entries seen on THIS turn).
             session.last_memory_recall_ts = datetime.now()
-            if self.git_snapshotter is not None and project_dir is not None:
+            if self.git_snapshotter is not None and workspace_path is not None:
                 session.last_git_snapshot = self.git_snapshotter.snapshot(
-                    project_dir
+                    workspace_path
                 )
             self.project_manager.save_session(session)
             # Trace what was injected and what was dropped (M1.7
@@ -2307,7 +2415,7 @@ class ChatLoop:
                     first_turn_text = await self._run_orchestrator_turn(
                         specialist=specialist,
                         delegation=delegation,
-                        worktree_path=project_dir or Path.home() / ".sweave",
+                        worktree_path=workspace_path,
                         message=(
                             f"[sweave: caller_delegation_id={delegation.delegation_id}]\n\n"
                             "[sweave: continuation — the previous turn "
@@ -2327,6 +2435,7 @@ class ChatLoop:
                         timeout=turn_scope["timeout"],
                         max_retries=turn_scope["retries"],
                         project_harness=turn_scope["project_harness"],
+                        orchestrator_mode=mode,
                     )
                     trace.append(
                         "turn_ceiling_keep_rerun",
@@ -2576,7 +2685,7 @@ class ChatLoop:
             composed_synth = await self._compose_prompt(
                 session=session,
                 user_content=user_content,
-                project_dir=project_dir,
+                project_dir=workspace_path,
                 children=children,
             )
             # M1.11: append resolved Q&A + child escalation notices
@@ -2633,12 +2742,18 @@ class ChatLoop:
                 )
             synthesis_message = (
                 f"[sweave: caller_delegation_id={delegation.delegation_id}]\n\n"
+                + orchestrator_mode_notice(
+                    mode,
+                    worktree_path=str(workspace_path),
+                    branch=session.direct_branch,
+                )
+                + "\n\n"
                 + synthesis_body
             )
             synthesis_turn_text = await self._run_orchestrator_turn(
                 specialist=specialist,
                 delegation=delegation,
-                worktree_path=project_dir or Path.home() / ".sweave",
+                worktree_path=workspace_path,
                 message=synthesis_message,
                 trace=trace,
                 model_str=model_str,
@@ -2650,6 +2765,7 @@ class ChatLoop:
                 timeout=turn_scope["timeout"],
                 max_retries=turn_scope["retries"],
                 project_harness=turn_scope["project_harness"],
+                orchestrator_mode=mode,
             )
             if synthesis_turn_text.startswith("[chat error:"):
                 # Soft cap (2026-09-16): same keep/stop conversion
@@ -2664,7 +2780,7 @@ class ChatLoop:
                     synthesis_turn_text = await self._run_orchestrator_turn(
                         specialist=specialist,
                         delegation=delegation,
-                        worktree_path=project_dir or Path.home() / ".sweave",
+                        worktree_path=workspace_path,
                         message=synthesis_message,
                         trace=trace,
                         model_str=model_str,
@@ -2676,6 +2792,7 @@ class ChatLoop:
                         timeout=turn_scope["timeout"],
                         max_retries=turn_scope["retries"],
                         project_harness=turn_scope["project_harness"],
+                        orchestrator_mode=mode,
                     )
                     trace.append("turn_ceiling_keep_rerun", {})
             if synthesis_turn_text.startswith("[chat error:"):
@@ -2801,6 +2918,7 @@ class ChatLoop:
         timeout: float | None = None,
         max_retries: int | None = None,
         project_harness: str | None = None,
+        orchestrator_mode: str = "orchestrate",
     ) -> str:
         """Run one orchestrator turn via SpecialistRuntime.
 
@@ -2815,8 +2933,9 @@ class ChatLoop:
         if model_str:
             model_ref = parse_model_ref(model_str)
         # Step 4: engine-turn context for the permission map. The
-        # chat turn runs in the project dir; user roots come from
-        # the project record (fail-safe None when unresolvable).
+        # chat turn runs in the project dir or its Direct session
+        # workspace; user roots come from the project record (fail-safe
+        # None when unresolvable).
         permission_roots = None
         try:
             proj = (
@@ -2836,9 +2955,12 @@ class ChatLoop:
             # persist as the JobRunner path — _kill_parent_turn
             # reads the chat record mid-run.
             try:
-                bound_store = await self.delegation_stores.for_project(
-                    worktree_path
-                )
+                binding_dir = (
+                    self.project_dir_resolver(delegation.project_name)
+                    if delegation.project_name
+                    else None
+                ) or Path.home() / ".sweave"
+                bound_store = await self.delegation_stores.for_project(binding_dir)
                 await bound_store.update(
                     delegation.delegation_id,
                     engine_session_id=sid,
@@ -2875,6 +2997,7 @@ class ChatLoop:
             on_tool=on_tool,
             project_dir=worktree_path,
             permission_roots=permission_roots,
+            orchestrator_mode=orchestrator_mode,
             max_retries=turn_retries,
             project_harness_default=project_harness,
             # One clock owner (supervisor step 1, chat path): the

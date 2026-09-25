@@ -103,7 +103,7 @@ export function ChatPage() {
       <div className="min-h-0 flex-1">
         <AssistantRuntimeProvider runtime={runtime}>
           <ChatActionsContext.Provider value={{ rerun, cancel }}>
-            <Thread />
+            <Thread sessionId={viewedSessionId} />
           </ChatActionsContext.Provider>
         </AssistantRuntimeProvider>
       </div>

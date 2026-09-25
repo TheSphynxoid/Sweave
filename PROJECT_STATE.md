@@ -23,7 +23,8 @@
 > **Agent guide**: `AGENTS.md`. UI v2 plan is folded into DESIGN.md §6 R4.
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
-### What Works (Verified - 40/40 Tests Pass)
+### What Works (Verified - focused gates)
+- ✅ **Session Orchestrate/Direct mode (2026-09-24)**: user-controlled session toggle; Direct creates/reuses one isolated session worktree, widens only edit/write, keeps bash/merge/push denied, and pins the direct OpenCode agent on the legacy harness. The mode is server-controlled and cannot change during a turn. Focused gates: 141 backend tests, 12 WS/UI tests, and the frontend build.
 - ✅ **App is VISIBLE** after loading (critical fix: `app.classList.remove('hidden')`)
 - ✅ **Sidebar navigation WORKS** (5 tabs: Chat, Children, Agents, Memory, Settings)
 - ✅ Full-screen layout (CSS: `height: 100vh; width: 100vw` on body and app)
@@ -190,7 +191,8 @@
   fold. 13 new tests; pins moved to v13.
 - ✅ **Orchestrator `.md` + `todo` (2026-09-15, user ruling)** —
   engine offers edit/write (gated `*.md`-only, structural) + todo;
-  charter narrowed + todo doctrine; opencode charter-only
+  charter narrowed + todo doctrine; Direct mode is the explicit
+  user-selected exception for code edits; opencode charter-only
   (documented asymmetry); todo durability verified (journal +
   reload test). Same change repairs the broken orchestrator seed
   YAML (loader skipped it — charters fossilized; 4-role test

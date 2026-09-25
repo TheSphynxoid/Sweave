@@ -1,7 +1,7 @@
 /**
  * R4.1 step 2: WS-event -> query-key invalidation contract.
  *
- * The AppProvider subscribes to six WS events and invalidates
+ * The AppProvider subscribes to seven WS events and invalidates
  * the smallest set of React Query keys that need to refresh.
  * The mapping is extracted to ``wsInvalidations.ts`` (a pure
  * function) so the contract is testable without React or a
@@ -77,6 +77,14 @@ describe("invalidationsForEvent", () => {
       data: { id: "s1", name: "x" },
     });
     expect(keys).toEqual([]);
+  });
+
+  it("session.mode_changed invalidates the session detail and list", () => {
+    const keys = invalidationsForEvent({
+      event: "session.mode_changed",
+      data: { id: "s1", project_name: "p1", mode: "direct" },
+    });
+    expect(keys).toEqual([["sessions", "p1"], ["session", "s1"]]);
   });
 
   it("active_session.changed invalidates no query keys (the AppProvider refetches its own state)", () => {

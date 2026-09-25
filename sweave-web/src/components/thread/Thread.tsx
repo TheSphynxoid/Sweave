@@ -41,6 +41,7 @@ import {
   useAui,
 } from "@assistant-ui/react";
 import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
   ArrowUp,
@@ -63,8 +64,9 @@ import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-ic
 import { Avatar } from "@/components/assistant-ui/elements/avatar";
 import { Skeleton } from "@/components/assistant-ui/elements/skeleton";
 import { EditTool } from "@/components/agent-elements/tools/edit-tool";
-import type { ChatSegment, ChatToolRow } from "@/types";
+import type { ChatSegment, ChatToolRow, SessionMode } from "@/types";
 import { useWS } from "@/context/WSProvider";
+import { useApp } from "@/context/AppProvider";
 import { api } from "@/api/client";
 import { useChatActions } from "@/lib/chat/actions";
 import { shouldShowLanes } from "@/lib/chat/runtime";
@@ -91,7 +93,11 @@ const SUGGESTED_PROMPTS = [
 
 const SUGGESTED_ICONS = [Sparkles, Zap, Pencil, Bot] as const;
 
-export function Thread() {
+export interface ThreadProps {
+  sessionId?: string | null;
+}
+
+export function Thread({ sessionId }: ThreadProps) {
   return (
     <ThreadPrimitive.Root
       className="chat-thread-ambient flex h-full min-h-0 flex-col"
@@ -135,7 +141,7 @@ export function Thread() {
               <ArrowDown size={15} />
             </button>
           </ThreadPrimitive.ScrollToBottom>
-          <Composer />
+          <Composer sessionId={sessionId} />
         </ThreadPrimitive.ViewportFooter>
       </ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root>
@@ -1370,13 +1376,98 @@ function UserMessage() {
 // `cancelled` bubble, so stopping never loses the thread).
 // ---------------------------------------------------------------------------
 
-function Composer() {
+function SessionModeToggle({
+  sessionId,
+  isRunning,
+}: {
+  sessionId: string;
+  isRunning: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const { pushNotification } = useApp();
+  const { data: session } = useQuery({
+    queryKey: ["session", sessionId],
+    queryFn: () => api.getSession(sessionId),
+  });
+  const mode: SessionMode = session?.mode ?? "orchestrate";
+  const modeMutation = useMutation({
+    mutationFn: (nextMode: SessionMode) => api.setSessionMode(sessionId, nextMode),
+    onSuccess: ({ session: updated }) => {
+      queryClient.setQueryData(["session", sessionId], updated);
+      void queryClient.invalidateQueries({
+        queryKey: ["sessions", updated.project_name],
+      });
+    },
+    onError: (error) => {
+      pushNotification("error", `Failed to change mode: ${(error as Error).message}`);
+    },
+  });
+  const modeDisabled = isRunning || modeMutation.isPending;
+  const directWorkspace = session?.direct_worktree_path;
+
+  return (
+    <div className="mx-auto mb-2 flex w-full max-w-3xl items-center justify-between gap-3">
+      <div
+        role="group"
+        aria-label="Orchestrator mode"
+        data-testid="chat-mode-toggle"
+        className="inline-flex items-center rounded-xl border border-border/70 bg-card/85 p-1 shadow-sm"
+      >
+        <button
+          type="button"
+          aria-pressed={mode === "orchestrate"}
+          data-testid="chat-mode-orchestrate"
+          disabled={modeDisabled}
+          onClick={() => modeMutation.mutate("orchestrate")}
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+            mode === "orchestrate"
+              ? "bg-primary text-primary-foreground shadow-sm"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground",
+          )}
+        >
+          <Bot size={13} />
+          Orchestrate
+        </button>
+        <button
+          type="button"
+          aria-pressed={mode === "direct"}
+          data-testid="chat-mode-direct"
+          disabled={modeDisabled}
+          onClick={() => modeMutation.mutate("direct")}
+          title="Let the orchestrator edit files in a dedicated session worktree"
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+            mode === "direct"
+              ? "bg-primary text-primary-foreground shadow-sm"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground",
+          )}
+        >
+          <Pencil size={13} />
+          Direct write
+        </button>
+      </div>
+      {mode === "direct" && (
+        <span
+          className="max-w-[55%] truncate text-[10px] text-muted-foreground"
+          title={directWorkspace ?? "The dedicated workspace is created on the first direct turn"}
+          data-testid="chat-mode-workspace"
+        >
+          {directWorkspace ?? "Workspace created on first direct turn"}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Composer({ sessionId }: { sessionId?: string | null }) {
   const isEmpty = useAuiState((s) => s.composer.isEmpty);
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const actions = useChatActions();
 
   return (
     <div className="bg-gradient-to-t from-background via-background/95 to-transparent px-4 pb-4 pt-2">
+      {sessionId ? <SessionModeToggle sessionId={sessionId} isRunning={isRunning} /> : null}
       <ComposerPrimitive.Root
         className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-2xl border border-border/70 bg-card/95 p-2 pl-3.5 shadow-xl shadow-black/5 backdrop-blur transition-all focus-within:border-primary/60 focus-within:shadow-primary/10 focus-within:ring-2 focus-within:ring-ring/25"
         data-testid="chat-composer"

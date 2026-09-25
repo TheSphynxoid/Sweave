@@ -471,6 +471,13 @@ gotchas land here — grouped by branch, not appended as a numbered list.
    (never fault a transcript to check a name — the titling pre-check
    did exactly that on every turn).
 
+4. **Direct-mode workspace and delegation store are different roots (2026-09-24).**
+   A Direct session executes in its per-session worktree, but its delegation
+   records and bind-time engine-session updates still live in the project store.
+   Use the project path for store reads/writes and the session workspace only for
+   runtime cwd, abort, and history rewrite; mixing them makes Stop or synthesis
+   miss the live record even though the turn appears active.
+
 ## Lifecycle & engine contracts
 
 1. **Chat-loop auto-done is the chat path's job, not JobRunner's** (M1.7 step 3).

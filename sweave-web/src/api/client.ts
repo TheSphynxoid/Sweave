@@ -29,6 +29,7 @@ import type {
   ProviderAvailability,
   SessionCreate,
   SessionDetail,
+  SessionMode,
   SessionMessage,
   SessionSummary,
   SessionUsage,
@@ -137,6 +138,17 @@ class ApiClient {
     const r = await this.client.post<{ success: boolean; active_session: string }>(
       `/sessions/${encodeURIComponent(sessionId)}/active`,
       {},
+    );
+    return r.data;
+  }
+
+  async setSessionMode(
+    sessionId: string,
+    mode: SessionMode,
+  ): Promise<{ success: boolean; session: SessionDetail }> {
+    const r = await this.client.patch<{ success: boolean; session: SessionDetail }>(
+      `/sessions/${encodeURIComponent(sessionId)}/mode`,
+      { mode },
     );
     return r.data;
   }

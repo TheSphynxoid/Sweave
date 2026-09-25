@@ -347,6 +347,11 @@ def test_offered_tools_line_orchestrator_keeps_all_sweave_tools():
         line = offered_tools_line(harness_name=harness, is_orchestrator=True)
         for present in ("defer", "list_specialists", "ask_human", "escalate"):
             assert present in line.split(", ")
+    direct_line = offered_tools_line(
+        harness_name="opencode", is_orchestrator=True, orchestrator_mode="direct"
+    )
+    assert "bash" not in direct_line.split(", ")
+    assert "edit" in direct_line.split(", ")
 
 
 def test_seeds_use_tools_template_not_hardcoded_list():

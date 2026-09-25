@@ -27,6 +27,7 @@ change the meaning of the ones below):
   status wins per callID)
 * ``message.added``               -- ``{session_id, message}`` (persisted message;
   the assistant copy carries ``metadata.delegation_id`` + ``metadata.thinking``)
+* ``session.mode_changed``        -- ``{id, project_name, mode, direct_worktree_path, direct_branch}``
 * ``specialist.delta``            -- ``{delegation_id, text}`` (view step
   4c emits; coalesced child-turn text increments, keyed by the CHILD
   delegation id — no session_id, a child turn belongs to its parent

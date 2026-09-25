@@ -189,6 +189,29 @@ def _create_session(
     return name, r.json()["session"]["id"]
 
 
+def test_session_mode_toggle_persists_and_rejects_unknown_mode(client: TestClient, tmp_path: Path):
+    project_name, session_id = _create_session(client, tmp_path, "mode")
+    direct = client.patch(
+        f"/api/sessions/{session_id}/mode", json={"mode": "direct"}
+    )
+    assert direct.status_code == 200
+    assert direct.json()["session"]["mode"] == "direct"
+    config = json.loads(
+        (tmp_path / project_name / "opencode.json").read_text(encoding="utf-8")
+    )
+    assert "sweave-orchestrator-direct" in config["agent"]
+    assert client.get(f"/api/sessions/{session_id}").json()["mode"] == "direct"
+    invalid = client.patch(
+        f"/api/sessions/{session_id}/mode", json={"mode": "unknown"}
+    )
+    assert invalid.status_code == 422
+    back = client.patch(
+        f"/api/sessions/{session_id}/mode", json={"mode": "orchestrate"}
+    )
+    assert back.status_code == 200
+    assert back.json()["session"]["mode"] == "orchestrate"
+
+
 def test_list_filter_by_project_name(client: TestClient, tmp_path: Path):
     p1_name, p2_name = _make_two_projects(client, tmp_path)
     # p1 active

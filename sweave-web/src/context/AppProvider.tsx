@@ -104,7 +104,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const unsubs: Array<() => void> = [];
 
-    // Subscribe to the six known events. The invalidation
+    // Subscribe to the seven known events. The invalidation
     // mapping lives in ``wsInvalidations.ts`` so it's a pure,
     // testable function; the AppProvider is just the wiring.
     for (const eventName of [
@@ -113,6 +113,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       "session.created",
       "session.deleted",
       "session.renamed",
+      "session.mode_changed",
       "active_session.changed",
     ] as const) {
       unsubs.push(

@@ -1,6 +1,6 @@
 """Opencode-native permission profiles for Sweave's two roles.
 
-Two roles, two agents (rendered into the per-project opencode.json
+Two roles, three managed agents (rendered into the per-project opencode.json
 ``agent`` map by ``runtime/mcp_config.py``; pinned per message by
 ``SpecialistRuntime``):
 
@@ -11,7 +11,10 @@ Two roles, two agents (rendered into the per-project opencode.json
   serve with no Sweave interception), and git-mutation bash on the
   user's checkout. Keeps the sweave MCP tools (defer /
   list_specialists / ask_human / escalate): the orchestrator is
-  their primary consumer.
+     their primary consumer.
+* **sweave-orchestrator-direct** -- the user-selected Direct mode
+  variant. It keeps the orchestrator delegation surface but denies
+  bash, allowing implementation edits only inside the session worktree.
 * **sweave-specialist** -- implementation workers in disposable
   worktrees. Denies ``task`` (no native sub-subagents outside the
   DelegationManager), ``question`` (same M1.11 replacement), and
@@ -66,6 +69,36 @@ SWEAVE_MCP_TOOL_PATTERN = "sweave_*"
 # Sweave-owned replacements are ``ask_human`` (blocking human
 # question) and ``escalate`` (specialist -> orchestrator notice).
 NATIVE_QUESTION_TOOL = "question"
+DIRECT_ORCHESTRATOR_AGENT_NAME = "sweave-orchestrator-direct"
+
+
+def orchestrator_mode_notice(
+    mode: str,
+    *,
+    worktree_path: str | None = None,
+    branch: str | None = None,
+) -> str:
+    location = ""
+    if worktree_path:
+        location = f" Dedicated session workspace: {worktree_path}."
+        if branch:
+            location += f" Branch: {branch}."
+    if mode == "direct":
+        return (
+            "[sweave: session mode=direct. The user explicitly enabled "
+            "direct implementation for this session. Implement the "
+            "requested code changes yourself with edit/write in the "
+            "dedicated session workspace; do not defer implementation "
+            "to a specialist. Bash remains denied. Do not merge or "
+            f"push.{location}]"
+        )
+    return (
+        "[sweave: session mode=orchestrate. Do not edit or write "
+        "implementation files and do not run commands yourself; "
+        "delegate implementation work to a specialist. Read-only "
+        "inspection remains available.]"
+    )
+
 
 # Specialist-explicit denies (M1.11). Replaces the old ``sweave_*``
 # wildcard: defer / list / ask_human stay denied (orchestration
@@ -78,7 +111,9 @@ SPECIALIST_SWEAVE_DENIES: tuple[str, ...] = (
 )
 
 
-def render_agent_permission_profile(*, is_orchestrator: bool) -> dict[str, Any]:
+def render_agent_permission_profile(
+    *, is_orchestrator: bool, direct: bool = False
+) -> dict[str, Any]:
     """Render the opencode per-agent ``permission`` block.
 
     Orchestrator:
@@ -109,7 +144,11 @@ def render_agent_permission_profile(*, is_orchestrator: bool) -> dict[str, Any]:
         NATIVE_QUESTION_TOOL: "deny",
     }
     if is_orchestrator:
-        profile["bash"] = {pat: "deny" for pat in ORCHESTRATOR_BASH_DENY}
+        profile["bash"] = (
+            "deny" if direct else {pat: "deny" for pat in ORCHESTRATOR_BASH_DENY}
+        )
+        if direct:
+            profile["edit"] = {"*": "allow"}
     else:
         for tool_name in SPECIALIST_SWEAVE_DENIES:
             profile[tool_name] = "deny"

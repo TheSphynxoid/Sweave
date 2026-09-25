@@ -62,8 +62,10 @@ from sweave.harness.base import (
     resolve_harness_name,
 )
 from sweave.runtime.agent_permission import (
+    DIRECT_ORCHESTRATOR_AGENT_NAME,
     NATIVE_QUESTION_TOOL,
     SPECIALIST_SWEAVE_DENIES,
+    orchestrator_mode_notice,
 )
 from sweave.runtime.delegation_store import Delegation
 from sweave.runtime.prompt_template import (
@@ -146,9 +148,12 @@ ORCHESTRATOR_TOOLS: tuple[str, ...] = (
 # orchestrator turn — an offered edit without a map entry would be
 # allow-everything.
 ORCHESTRATOR_MD_WRITE_MAP: dict[str, str] = {"*": "deny", "*.md": "allow"}
+ORCHESTRATOR_DIRECT_WRITE_MAP: dict[str, str] = {"*": "allow"}
 
 
-def offered_exec_tools(*, harness_name: str, is_orchestrator: bool) -> list[str]:
+def offered_exec_tools(
+    *, harness_name: str, is_orchestrator: bool, orchestrator_mode: str = "orchestrate"
+) -> list[str]:
     """Exec tools actually offered on a turn (before permission-map gating).
 
     Single source of truth for the ``{{tools}}`` template variable —
@@ -168,6 +173,8 @@ def offered_exec_tools(*, harness_name: str, is_orchestrator: bool) -> list[str]
 
         harness_obj = OpenCodeHarness()
     denied = {"task", NATIVE_QUESTION_TOOL}
+    if is_orchestrator and orchestrator_mode == "direct":
+        denied.add("bash")
     return [t for t in harness_obj.get_default_tools() if t not in denied]
 
 
@@ -188,12 +195,16 @@ def offered_sweave_tools(*, is_orchestrator: bool) -> list[str]:
     ]
 
 
-def offered_tools_line(*, harness_name: str, is_orchestrator: bool) -> str:
+def offered_tools_line(
+    *, harness_name: str, is_orchestrator: bool, orchestrator_mode: str = "orchestrate"
+) -> str:
     """Comma-separated ``{{tools}}`` value for one turn."""
     return ", ".join(
         [
             *offered_exec_tools(
-                harness_name=harness_name, is_orchestrator=is_orchestrator
+                harness_name=harness_name,
+                is_orchestrator=is_orchestrator,
+                orchestrator_mode=orchestrator_mode,
             ),
             *offered_sweave_tools(is_orchestrator=is_orchestrator),
         ]
@@ -624,6 +635,7 @@ class SpecialistRuntime:
         # project overlay ``harness.default``, between the specialist
         # record and the operator default. None = no overlay.
         project_harness_default: str | None = None,
+        orchestrator_mode: str = "orchestrate",
         # Per-turn time budget, seconds (supervisor step 1, one-clock
         # owner): forwarded into the engine message metadata so the
         # harness + sidecar enforce the SAME budget the outer wait
@@ -657,6 +669,10 @@ class SpecialistRuntime:
         fails LOUD with that harness's error. Fail loud across
         harnesses; fail over only within one.
         """
+        mode = orchestrator_mode if specialist.is_orchestrator else "orchestrate"
+        if mode not in {"orchestrate", "direct"}:
+            mode = "orchestrate"
+        trace.append("orchestrator_mode", {"mode": mode})
         selected, source = resolve_harness_name(
             harness, specialist.harness, self.harness_default,
             project_default=project_harness_default,
@@ -705,6 +721,7 @@ class SpecialistRuntime:
                 on_tool=on_tool,
                 project_dir=project_dir,
                 permission_roots=permission_roots,
+                orchestrator_mode=mode,
                 max_retries=max_retries,
                 turn_timeout=turn_timeout,
                 on_session_bound=on_session_bound,
@@ -738,6 +755,7 @@ class SpecialistRuntime:
                 on_tool=on_tool,
                 on_session_bound=on_session_bound,
                 turn_timeout=turn_timeout,
+                orchestrator_mode=mode,
             )
         # Unreachable: the registry check above accepts only registered
         # names, and the two adapters are the only ones registered.
@@ -926,6 +944,7 @@ class SpecialistRuntime:
         on_tool: Callable[[dict[str, Any]], Any] | None = None,
         project_dir: Path | None = None,
         permission_roots: Any = None,
+        orchestrator_mode: str = "orchestrate",
         # Retry budget (turn_retries setting): retries AFTER the first
         # provider attempt. None = sidecar default (3); rides the
         # message metadata so the harness owns the wire shape.
@@ -950,6 +969,9 @@ class SpecialistRuntime:
         fallback — the outer bound owns that decision).
         """
         probe = _ToolActivityProbe(trace)
+        mode = orchestrator_mode if specialist.is_orchestrator else "orchestrate"
+        if mode not in {"orchestrate", "direct"}:
+            mode = "orchestrate"
         try:
             harness_obj = harness_registry.get(ENGINE_HARNESS_NAME)
             if harness_obj is None:
@@ -1009,6 +1031,7 @@ class SpecialistRuntime:
                         tools=offered_tools_line(
                             harness_name=ENGINE_HARNESS_NAME,
                             is_orchestrator=specialist.is_orchestrator,
+                            orchestrator_mode=mode,
                         ),
                     )
                     charter = render_prompt_template(charter, context)
@@ -1021,6 +1044,16 @@ class SpecialistRuntime:
                             ),
                         },
                     )
+                if specialist.is_orchestrator and mode == "direct":
+                    charter = (
+                        charter.strip()
+                        + "\n\n"
+                        + orchestrator_mode_notice(
+                            "direct",
+                            worktree_path=str(worktree_path),
+                            branch=delegation.branch,
+                        )
+                    )
                 if charter.strip():
                     prompt_text = charter.strip() + "\n\n" + message
 
@@ -1031,11 +1064,13 @@ class SpecialistRuntime:
                 )
             }
             if specialist.is_orchestrator:
-                # `.md`-only writes (2026-09-15 ruling): the same
-                # dict object must not be shared across turns (the
-                # loop never mutates it, but cheap insurance).
-                permission_map["edit"] = dict(ORCHESTRATOR_MD_WRITE_MAP)
-                permission_map["write"] = dict(ORCHESTRATOR_MD_WRITE_MAP)
+                write_map = (
+                    ORCHESTRATOR_DIRECT_WRITE_MAP
+                    if mode == "direct"
+                    else ORCHESTRATOR_MD_WRITE_MAP
+                )
+                permission_map["edit"] = dict(write_map)
+                permission_map["write"] = dict(write_map)
             spec = EngineAgentSpec(
                 name=specialist.name,
                 role=(
@@ -1353,6 +1388,7 @@ class SpecialistRuntime:
         # down to the stream call as budget+30 so httpx never wins the
         # race with a bare ReadTimeout. None = client default (legacy).
         turn_timeout: float | None = None,
+        orchestrator_mode: str = "orchestrate",
     ) -> str:
         """Run one delegation on the opencode harness. Returns the
         agent's text output.
@@ -1377,6 +1413,9 @@ class SpecialistRuntime:
         # hardening, incident Sweave-20260911-213619-096e65): passed
         # as ``t0`` so "stalled after Ns" also names the total age.
         t_start = asyncio.get_running_loop().time()
+        mode = orchestrator_mode if specialist.is_orchestrator else "orchestrate"
+        if mode not in {"orchestrate", "direct"}:
+            mode = "orchestrate"
         # Trace + log + worktree_set event
         trace.append("worktree_set", {"worktree": str(worktree_path)})
         await self._emit(
@@ -1571,7 +1610,11 @@ class SpecialistRuntime:
             # turns keep the sweave MCP tools; specialist turns
             # cannot see them (``sweave_*: deny`` on the agent).
             body["agent"] = (
-                ORCHESTRATOR_AGENT_NAME
+                (
+                    DIRECT_ORCHESTRATOR_AGENT_NAME
+                    if mode == "direct"
+                    else ORCHESTRATOR_AGENT_NAME
+                )
                 if specialist.is_orchestrator
                 else SPECIALIST_AGENT_NAME
             )

@@ -42,6 +42,25 @@ def test_boot_faults_no_bodies(tmp_project_manager: ProjectManager, tmp_path: Pa
     assert s.id not in pm._bodies
 
 
+def test_session_mode_survives_meta_reload(tmp_project_manager: ProjectManager, tmp_path: Path):
+    pm = tmp_project_manager
+    _make_project(pm, tmp_path)
+    session = pm.create_session("p-lazy", "S1")
+    pm.set_session_mode(session.id, "direct")
+    session.direct_worktree_path = str(tmp_path / "direct-tree")
+    session.direct_branch = "sweave/direct/orchestrator"
+    pm.save_session(session)
+
+    pm._projects.clear()
+    pm._sessions.clear()
+    pm.load()
+
+    loaded = pm.get_session_meta(session.id)
+    assert loaded.mode == "direct"
+    assert loaded.direct_worktree_path.endswith("direct-tree")
+    assert loaded.direct_branch == "sweave/direct/orchestrator"
+
+
 def test_get_session_faults_one_transcript(
     tmp_project_manager: ProjectManager, tmp_path: Path
 ):

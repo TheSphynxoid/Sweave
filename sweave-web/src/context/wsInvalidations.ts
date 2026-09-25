@@ -17,6 +17,7 @@
  *   session.created        -> ["sessions", <project_name>]
  *   session.deleted        -> ["sessions", <project_name>]
  *   session.renamed        -> ["sessions", <project_name>]
+ *   session.mode_changed   -> ["sessions", <project_name>], ["session", <id>]
  *   active_session.changed -> [] (the AppProvider refetches
  *                              the active session itself; the
  *                              queries are not affected)
@@ -32,6 +33,7 @@ export type WSEventName =
   | "session.created"
   | "session.deleted"
   | "session.renamed"
+  | "session.mode_changed"
   | "active_session.changed";
 
 export interface WSEventLike {
@@ -60,6 +62,18 @@ export function invalidationsForEvent(env: WSEventLike): ReadonlyArray<readonly 
       }
       return [];
     }
+    case "session.mode_changed": {
+      const projectName = env.data?.project_name;
+      const sessionId = env.data?.id;
+      const keys: Array<readonly unknown[]> = [];
+      if (typeof projectName === "string" && projectName) {
+        keys.push(["sessions", projectName]);
+      }
+      if (typeof sessionId === "string" && sessionId) {
+        keys.push(["session", sessionId]);
+      }
+      return keys;
+    }
     case "active_session.changed": {
       // No React Query key to invalidate here -- the
       // AppProvider refetches /sessions/active itself and
@@ -70,7 +84,7 @@ export function invalidationsForEvent(env: WSEventLike): ReadonlyArray<readonly 
     }
     default: {
       // Unknown events are ignored (the AppProvider only
-      // subscribes to the six known names, but defensiveness
+      // subscribes to the seven known names, but defensiveness
       // is cheap and the test covers it).
       return [];
     }

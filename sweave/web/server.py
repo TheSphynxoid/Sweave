@@ -432,6 +432,7 @@ async def lifespan(app: FastAPI):
         # Stop button (2026-09-14): subtree cancel routes through the
         # runner that owns the child tasks (built above, before us).
         job_runner=state.job_runner,
+        direct_worktree_manager_factory=state.job_runner._worktree_manager_for,
         # M1.7 step 4: transcript system hooks
         memory_recall=state.memory_tool.memory,
         memory_bank_id_resolver=lambda name: (

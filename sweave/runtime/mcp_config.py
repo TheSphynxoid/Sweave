@@ -8,7 +8,8 @@ with an ``mcp.sweave = {type: "local", command: [...], ...}`` entry
 makes the MCP server visible to the orchestrator's session.
 
 The same write also renders the managed opencode-native ``agent``
-map (``sweave-orchestrator`` / ``sweave-specialist``): custom
+map (``sweave-orchestrator`` / ``sweave-orchestrator-direct`` /
+``sweave-specialist``): custom
 prompts (sourced from ``sweave/agents/*/config.yaml``) plus the
 per-role permission profiles. SpecialistRuntime pins every message
 to the matching agent (``body["agent"]``), so tool gating is
@@ -156,6 +157,7 @@ def _sweave_package_root() -> Path:
 # Opencode-native agent names managed by Sweave. Pinned per message
 # by SpecialistRuntime (``body["agent"]``); never user-facing.
 ORCHESTRATOR_AGENT_NAME = "sweave-orchestrator"
+DIRECT_ORCHESTRATOR_AGENT_NAME = "sweave-orchestrator-direct"
 SPECIALIST_AGENT_NAME = "sweave-specialist"
 
 # Headless hang classes closed at the top level (2026-09-10
@@ -363,7 +365,10 @@ def _sweave_agent_map() -> dict[str, Any]:
     """
     from sweave.agents.loader import load_seed_agents
     from sweave.engine.protocol import OPENCODE_HARNESS_NAME
-    from sweave.runtime.agent_permission import render_agent_permission_profile
+    from sweave.runtime.agent_permission import (
+        orchestrator_mode_notice,
+        render_agent_permission_profile,
+    )
     from sweave.runtime.prompt_template import render_prompt_template
     from sweave.runtime.specialist_runtime import offered_tools_line
 
@@ -385,12 +390,37 @@ def _sweave_agent_map() -> dict[str, Any]:
                 )
             },
         )
+    direct_base_prompt = (orch.prompt if orch else "") or ""
+    if "{{" in direct_base_prompt:
+        direct_base_prompt = render_prompt_template(
+            direct_base_prompt,
+            {
+                "tools": offered_tools_line(
+                    harness_name=OPENCODE_HARNESS_NAME,
+                    is_orchestrator=True,
+                    orchestrator_mode="direct",
+                )
+            },
+        )
+    direct_prompt = (
+        direct_base_prompt + "\n\n" + orchestrator_mode_notice("direct")
+        if direct_base_prompt
+        else orchestrator_mode_notice("direct")
+    )
     return {
         ORCHESTRATOR_AGENT_NAME: {
             "description": (orch.description if orch else "") or "Sweave orchestrator: decomposes work and delegates to specialists.",
             "mode": "primary",
             "prompt": orch_prompt,
             "permission": render_agent_permission_profile(is_orchestrator=True),
+        },
+        DIRECT_ORCHESTRATOR_AGENT_NAME: {
+            "description": "Sweave orchestrator: direct implementation in a session worktree.",
+            "mode": "primary",
+            "prompt": direct_prompt,
+            "permission": render_agent_permission_profile(
+                is_orchestrator=True, direct=True
+            ),
         },
         SPECIALIST_AGENT_NAME: {
             "description": "Sweave specialist: implements delegated work in its worktree.",

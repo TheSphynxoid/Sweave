@@ -22,6 +22,9 @@ from sweave.runtime.locking import (
 #: in on ``get_session``. v1 files (embedded ``"messages"`` array)
 #: migrate once on load.
 SESSION_SCHEMA_VERSION = 2
+SESSION_MODE_ORCHESTRATE = "orchestrate"
+SESSION_MODE_DIRECT = "direct"
+SESSION_MODES = (SESSION_MODE_ORCHESTRATE, SESSION_MODE_DIRECT)
 
 #: Suffix for the per-session message log beside ``{id}.json``.
 MESSAGES_SUFFIX = ".messages.jsonl"
@@ -155,6 +158,9 @@ class Session:
     # Session state
     status: str = "active"  # "active", "paused", "completed"
     current_agent: str | None = None
+    mode: str = SESSION_MODE_ORCHESTRATE
+    direct_worktree_path: str | None = None
+    direct_branch: str | None = None
     context: dict[str, Any] = field(default_factory=dict)
 
     # Messages and children
@@ -232,6 +238,9 @@ class Session:
             "updated_at": self.updated_at.isoformat(),
             "status": self.status,
             "current_agent": self.current_agent,
+            "mode": self.mode,
+            "direct_worktree_path": self.direct_worktree_path,
+            "direct_branch": self.direct_branch,
             "context": self.context,
             **({"messages": messages} if messages is not None else {}),
             "children": [c.to_dict() for c in self.children],
@@ -265,6 +274,9 @@ class Session:
             if isinstance(last_recall_raw, str)
             else last_recall_raw
         )
+        mode = data.get("mode", SESSION_MODE_ORCHESTRATE)
+        if mode not in SESSION_MODES:
+            mode = SESSION_MODE_ORCHESTRATE
         embedded = data.get("messages") or []
         session = cls(
             id=data["id"],
@@ -274,6 +286,9 @@ class Session:
             updated_at=datetime.fromisoformat(data["updated_at"]),
             status=data.get("status", "active"),
             current_agent=data.get("current_agent"),
+            mode=mode,
+            direct_worktree_path=data.get("direct_worktree_path"),
+            direct_branch=data.get("direct_branch"),
             context=data.get("context", {}),
             memory_bank=data.get("memory_bank", ""),
             schema_version=data.get("schema_version", 1),
@@ -789,6 +804,16 @@ class ProjectManager:
         if not cleaned:
             raise ValueError("Session name must be non-empty")
         session.name = cleaned[:120]
+        self.save_session(session)
+        return session
+
+    def set_session_mode(self, session_id: str, mode: str) -> Session:
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise LookupError(f"Session '{session_id}' not found")
+        if mode not in SESSION_MODES:
+            raise ValueError(f"Unknown session mode: {mode!r}")
+        session.mode = mode
         self.save_session(session)
         return session
 

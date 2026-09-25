@@ -48,6 +48,7 @@ from sweave.runtime.delegation_store import (
 from sweave.runtime.serve_runner import ServeRunnerRegistry
 from sweave.runtime.specialist_runtime import SpecialistRuntime
 from sweave.runtime.specialist_store import Specialist
+from tests.conftest import fake_worktree_manager_factory
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -1220,3 +1221,42 @@ def test_stale_session_error_markers():
     assert _is_stale_session_error("[chat error: opencode serve: incomplete turn (x)]")
     assert not _is_stale_session_error(AUTH_TEXT)
     assert not _is_stale_session_error("a fine answer")
+
+
+@pytest.mark.asyncio
+async def test_direct_mode_uses_session_workspace_and_direct_agent(tmp_path: Path):
+    pm = ProjectManager(base_path=tmp_path / "projects")
+    session = _new_session(pm, tmp_path)
+    chat = _build_chat_loop(pm=pm, send_responses=["done"])
+    factory, calls = fake_worktree_manager_factory()
+    chat.direct_worktree_manager_factory = lambda project_dir, project_name: factory(
+        str(project_dir / ".worktrees"), project_dir
+    )
+    sent: list[dict[str, Any]] = []
+
+    async def capture_send(self, body=None, trace=None, on_chunk=None, on_reasoning=None, **kwargs):
+        sent.append(dict(body or {}))
+        if on_chunk is not None:
+            on_chunk("done")
+        return "done"
+
+    chat.runtime._send_message = capture_send  # type: ignore[assignment]
+    pm.set_session_mode(session.id, "direct")
+
+    result = await chat.run_turn(session_id=session.id, user_content="make the change")
+
+    assert result["content"] == "done"
+    assert len(calls["created"]) == 1
+    loaded = pm.get_session(session.id)
+    assert loaded.direct_worktree_path
+    assert loaded.direct_branch
+    assert sent[0]["agent"] == "sweave-orchestrator-direct"
+    assert loaded.direct_worktree_path in sent[0]["parts"][0]["text"]
+    store = await chat.delegation_stores.for_project(tmp_path)
+    record = next(r for r in store.list() if r.kind == "chat")
+    assert record.worktree_path == loaded.direct_worktree_path
+    assert record.branch == loaded.direct_branch
+
+    await chat.run_turn(session_id=session.id, user_content="continue")
+    assert len(calls["created"]) == 1
+    assert sent[1]["agent"] == "sweave-orchestrator-direct"

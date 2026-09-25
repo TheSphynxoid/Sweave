@@ -67,3 +67,6 @@ def test_opencode_orchestrator_profile_still_allows_files():
     profile = render_agent_permission_profile(is_orchestrator=True)
     assert "edit" not in profile and "write" not in profile
     assert profile["bash"]  # git-mutation denies intact
+    direct = render_agent_permission_profile(is_orchestrator=True, direct=True)
+    assert direct["bash"] == "deny"
+    assert direct["edit"] == {"*": "allow"}

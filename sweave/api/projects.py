@@ -189,6 +189,9 @@ def _session_summary(s) -> dict:
         "name": s.name,
         "project_name": s.project_name,
         "status": s.status,
+        "mode": getattr(s, "mode", "orchestrate"),
+        "direct_worktree_path": getattr(s, "direct_worktree_path", None),
+        "direct_branch": getattr(s, "direct_branch", None),
         "created_at": s.created_at.isoformat(),
         "updated_at": s.updated_at.isoformat(),
         "message_count": s.message_count,
@@ -238,6 +241,23 @@ async def delete_session(session_id: str) -> dict:
 async def rename_session(session_id: str, name: str) -> dict:
     """Rename a session (manual rename + auto-titling share it)."""
     session = project_manager.rename_session(session_id, name)
+    return session.to_dict()
+
+
+async def set_session_mode(session_id: str, mode: str) -> dict:
+    session = project_manager.set_session_mode(session_id, mode)
+    if mode == "direct":
+        project = project_manager.get_project(session.project_name)
+        if project is not None:
+            try:
+                from sweave.runtime.mcp_config import ensure_mcp_config
+
+                ensure_mcp_config(
+                    Path(project.path),
+                    permission_roots=list(project.permission_roots or []),
+                )
+            except Exception:  # noqa: BLE001
+                pass
     return session.to_dict()
 
 

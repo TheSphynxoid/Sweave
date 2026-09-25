@@ -288,6 +288,36 @@ async def test_engine_attempt_orchestrator_tools_charter_and_md_map(monkeypatch,
 
 
 @pytest.mark.asyncio
+async def test_engine_attempt_direct_mode_allows_workspace_writes(monkeypatch, tmp_path: Path):
+    seen: list = []
+
+    async def script(message, trace):
+        return AgentResult(success=True, output="ok")
+
+    _register_fake(monkeypatch, script, seen)
+    runtime = _runtime()
+    out, fallback = await runtime._run_engine_attempt(
+        specialist=_specialist(
+            name="orchestrator",
+            is_orchestrator=True,
+            system_prompt="ORCHESTRATOR CHARTER",
+        ),
+        delegation=_delegation(agent="orchestrator"),
+        worktree_path=tmp_path,
+        message="hello",
+        trace=_Trace(),  # type: ignore[arg-type]
+        project_dir=tmp_path,
+        permission_roots=[],
+        orchestrator_mode="direct",
+    )
+    assert (out, fallback) == ("ok", None)
+    direct_map = seen[0].metadata["permission_map"]
+    assert direct_map["edit"] == {"*": "allow"}
+    assert direct_map["write"] == {"*": "allow"}
+    assert "session mode=direct" in seen[0].content
+
+
+@pytest.mark.asyncio
 async def test_engine_attempt_spawn_failure_falls_back(monkeypatch, tmp_path: Path):
     _register_fake(
         monkeypatch, None, [], fail_spawn=RuntimeError("node gone")
