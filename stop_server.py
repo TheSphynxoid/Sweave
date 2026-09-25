@@ -23,7 +23,11 @@ def main():
             # serves (and their MCP children) must not survive the
             # server -- orphaned serves were a 4GB leak (2026-09-10:
             # 13 stale serves across restarts).
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], check=False)
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         else:
             os.kill(pid, signal.SIGTERM)
             # Wait for graceful shutdown

@@ -74,6 +74,7 @@ async def _tree_kill(pid: int) -> None:
                 "taskkill", "/F", "/T", "/PID", str(pid),
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                creationflags=creationflags_no_window(),
             )
             await proc.wait()
         else:
@@ -562,6 +563,7 @@ def _pid_alive(pid: int) -> bool:
             out = subprocess.run(
                 ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                 capture_output=True, text=True, timeout=10,
+                creationflags=creationflags_no_window(),
             )
             return f'"{pid}"' in (out.stdout or "")
         os.kill(pid, 0)
@@ -594,6 +596,7 @@ def _kill_pid(pids: int) -> None:
         subprocess.run(
             ["taskkill", "/F", "/T", "/PID", str(pids)],
             capture_output=True, timeout=30, check=True,
+            creationflags=creationflags_no_window(),
         )
     else:
         os.kill(pids, signal.SIGTERM)

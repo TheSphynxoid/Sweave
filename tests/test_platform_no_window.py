@@ -119,6 +119,73 @@ def test_check_output_no_window_injects_creationflags(monkeypatch):
     assert seen.get("creationflags") == plat.creationflags_no_window()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="tasklist/taskkill probes are Windows-only")
+def test_engine_boot_sweep_helpers_are_windowless(monkeypatch):
+    """The server-start sweeps (reclaim_tracked_serves +
+    sweep_stale_sidecar) shell out to tasklist/powershell/wmic/
+    taskkill on every boot — each flashed a CMD window (2026-09-18)."""
+    import sweave.harness.engine as eng
+    import sweave.platform as plat
+
+    seen: list = []
+
+    def fake_run(*args, **kwargs):
+        seen.append(kwargs)
+        return subprocess.CompletedProcess(args[0], 0, stdout="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert eng._pid_alive(12345) is False
+    assert eng._sidecar_cmdline(12345) is None
+    eng._kill_sidecar_pid(12345)
+    assert seen, "expected tasklist/wmic/taskkill calls"
+    for kwargs in seen:
+        assert kwargs.get("creationflags") == plat.creationflags_no_window()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="tasklist/taskkill probes are Windows-only")
+def test_serve_runner_boot_sweep_helpers_are_windowless(monkeypatch):
+    """Same boot-flash discipline for the opencode reclaim path."""
+    import sweave.platform as plat
+    import sweave.runtime.serve_runner as sr
+
+    seen: list = []
+
+    def fake_run(*args, **kwargs):
+        seen.append(kwargs)
+        return subprocess.CompletedProcess(args[0], 0, stdout="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert sr._pid_alive(12345) is False
+    sr._kill_pid(12345)
+    assert seen, "expected tasklist/taskkill calls"
+    for kwargs in seen:
+        assert kwargs.get("creationflags") == plat.creationflags_no_window()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="taskkill tree-kill is Windows-only")
+@pytest.mark.asyncio
+async def test_serve_runner_tree_kill_is_windowless(monkeypatch):
+    """The async taskkill reaper flashes too without the flag."""
+    import asyncio
+
+    import sweave.platform as plat
+    import sweave.runtime.serve_runner as sr
+
+    seen: dict = {}
+
+    class _FakeProc:
+        async def wait(self):
+            return 0
+
+    async def fake_exec(*args, **kwargs):
+        seen.update(kwargs)
+        return _FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    await sr._tree_kill(12345)
+    assert seen.get("creationflags") == plat.creationflags_no_window()
+
+
 def test_pythonw_executable_prefers_windowless_on_windows(monkeypatch):
     import sweave.platform as plat
 
