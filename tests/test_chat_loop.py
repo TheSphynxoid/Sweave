@@ -1251,7 +1251,11 @@ async def test_direct_mode_uses_session_workspace_and_direct_agent(tmp_path: Pat
     assert loaded.direct_worktree_path
     assert loaded.direct_branch
     assert sent[0]["agent"] == "sweave-orchestrator-direct"
-    assert loaded.direct_worktree_path in sent[0]["parts"][0]["text"]
+    notice = sent[0]["parts"][0]["text"]
+    assert loaded.direct_worktree_path in notice
+    assert "tool working directory" in notice
+    assert "Resolve relative tool paths from this directory" in notice
+    assert "Do not prefix" in notice
     store = await chat.delegation_stores.for_project(tmp_path)
     record = next(r for r in store.list() if r.kind == "chat")
     assert record.worktree_path == loaded.direct_worktree_path
@@ -1260,3 +1264,30 @@ async def test_direct_mode_uses_session_workspace_and_direct_agent(tmp_path: Pat
     await chat.run_turn(session_id=session.id, user_content="continue")
     assert len(calls["created"]) == 1
     assert sent[1]["agent"] == "sweave-orchestrator-direct"
+
+
+@pytest.mark.asyncio
+async def test_direct_mode_passes_project_root_to_runtime_permission_scope(tmp_path: Path):
+    pm = ProjectManager(base_path=tmp_path / "projects")
+    session = _new_session(pm, tmp_path)
+    chat = _build_chat_loop(pm=pm, send_responses=["unused"])
+    factory, calls = fake_worktree_manager_factory()
+    chat.direct_worktree_manager_factory = lambda project_dir, project_name: factory(
+        str(project_dir / ".worktrees"), project_dir
+    )
+    seen: list[dict[str, Any]] = []
+
+    async def fake_run(**kwargs):
+        seen.append(kwargs)
+        return "done"
+
+    chat.runtime.run = fake_run
+    pm.set_session_mode(session.id, "direct")
+
+    result = await chat.run_turn(session_id=session.id, user_content="make the change")
+
+    assert result["content"] == "done"
+    assert len(calls["created"]) == 1
+    loaded = pm.get_session(session.id)
+    assert seen[0]["worktree_path"] == Path(loaded.direct_worktree_path)
+    assert seen[0]["project_dir"] == tmp_path

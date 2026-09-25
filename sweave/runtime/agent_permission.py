@@ -80,7 +80,12 @@ def orchestrator_mode_notice(
 ) -> str:
     location = ""
     if worktree_path:
-        location = f" Dedicated session workspace: {worktree_path}."
+        location = (
+            f" Dedicated session workspace (tool working directory): {worktree_path}."
+            " Resolve relative tool paths from this directory; use paths such as "
+            "`sweave-web/src/...` or the exact absolute workspace path. "
+            "Do not prefix tool paths with `.worktrees` or the project root."
+        )
         if branch:
             location += f" Branch: {branch}."
     if mode == "direct":

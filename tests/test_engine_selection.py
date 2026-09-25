@@ -318,6 +318,46 @@ async def test_engine_attempt_direct_mode_allows_workspace_writes(monkeypatch, t
 
 
 @pytest.mark.asyncio
+async def test_engine_attempt_direct_mode_scopes_permissions_to_project_root(
+    monkeypatch, tmp_path: Path
+):
+    project = tmp_path / "project"
+    worktree = project / ".worktrees" / "direct-session"
+    worktree.mkdir(parents=True)
+    seen: list = []
+
+    async def script(message, trace):
+        return AgentResult(success=True, output="ok")
+
+    _register_fake(monkeypatch, script, seen)
+    runtime = _runtime()
+    out, fallback = await runtime._run_engine_attempt(
+        specialist=_specialist(
+            name="orchestrator",
+            is_orchestrator=True,
+            system_prompt="ORCHESTRATOR CHARTER",
+        ),
+        delegation=_delegation(agent="orchestrator"),
+        worktree_path=worktree,
+        project_dir=project,
+        message="hello",
+        trace=_Trace(),
+        permission_roots=[],
+        orchestrator_mode="direct",
+    )
+
+    assert (out, fallback) == ("ok", None)
+    message = seen[0]
+    assert message.metadata["project_dir"] == str(project)
+    assert message.metadata["write_scope"] == str(worktree)
+    external = message.metadata["permission_map"]["external_directory"]
+    base = str(project / ".worktrees")
+    assert external[base] == "allow"
+    assert external[base + os.sep + "**"] == "allow"
+    assert "Resolve relative tool paths from this directory" in message.content
+
+
+@pytest.mark.asyncio
 async def test_engine_attempt_spawn_failure_falls_back(monkeypatch, tmp_path: Path):
     _register_fake(
         monkeypatch, None, [], fail_spawn=RuntimeError("node gone")

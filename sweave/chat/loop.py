@@ -2341,6 +2341,7 @@ class ChatLoop:
                 specialist=specialist,
                 delegation=delegation,
                 worktree_path=workspace_path,
+                project_dir=project_dir,
                 message=first_turn_body,
                 trace=trace,
                 model_str=model_str,
@@ -2416,6 +2417,7 @@ class ChatLoop:
                         specialist=specialist,
                         delegation=delegation,
                         worktree_path=workspace_path,
+                        project_dir=project_dir,
                         message=(
                             f"[sweave: caller_delegation_id={delegation.delegation_id}]\n\n"
                             "[sweave: continuation — the previous turn "
@@ -2754,6 +2756,7 @@ class ChatLoop:
                 specialist=specialist,
                 delegation=delegation,
                 worktree_path=workspace_path,
+                project_dir=project_dir,
                 message=synthesis_message,
                 trace=trace,
                 model_str=model_str,
@@ -2781,6 +2784,7 @@ class ChatLoop:
                         specialist=specialist,
                         delegation=delegation,
                         worktree_path=workspace_path,
+                        project_dir=project_dir,
                         message=synthesis_message,
                         trace=trace,
                         model_str=model_str,
@@ -2893,6 +2897,7 @@ class ChatLoop:
         specialist: Specialist,
         delegation: Delegation,
         worktree_path: Path,
+        project_dir: Path | None = None,
         message: str,
         trace: Any,
         model_str: str | None,
@@ -2995,7 +3000,7 @@ class ChatLoop:
             on_chunk=on_chunk,
             on_reasoning=on_reasoning,
             on_tool=on_tool,
-            project_dir=worktree_path,
+            project_dir=project_dir or worktree_path,
             permission_roots=permission_roots,
             orchestrator_mode=orchestrator_mode,
             max_retries=turn_retries,

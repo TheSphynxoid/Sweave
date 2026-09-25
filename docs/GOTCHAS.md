@@ -477,6 +477,12 @@ gotchas land here — grouped by branch, not appended as a numbered list.
    Use the project path for store reads/writes and the session workspace only for
    runtime cwd, abort, and history rewrite; mixing them makes Stop or synthesis
    miss the live record even though the turn appears active.
+5. **Direct permission scope has two roots (2026-09-25).** The engine turn's
+   `cwd` is the session worktree, but its `project_dir` is the project root so
+   the rendered external-directory map includes the real `.worktrees` base.
+   Passing the worktree as `project_dir` drops that root and asks permission for
+   the agent's own workspace. Direct `edit`/`write` also carries an explicit
+   `write_scope`; widening the read scope must not widen writes to the main checkout.
 
 ## Lifecycle & engine contracts
 

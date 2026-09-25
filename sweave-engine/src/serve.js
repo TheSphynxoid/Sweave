@@ -129,6 +129,9 @@ function validateRun(body) {
   if (body.project_dir !== undefined && typeof body.project_dir !== "string") {
     return "bad:project_dir (must be a string when present)";
   }
+  if (body.write_scope !== undefined && typeof body.write_scope !== "string") {
+    return "bad:write_scope (must be a string when present)";
+  }
   if (body.role !== undefined && body.role !== "orchestrator" && body.role !== "specialist") {
     return "bad:role (must be orchestrator|specialist when present)";
   }

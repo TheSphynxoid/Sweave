@@ -137,10 +137,31 @@ function isOutsideCwd(cwd, absPath) {
  * Path tools additionally consult external_directory when the
  * resolved path escapes the turn cwd.
  */
-export function gateToolCall(map, tool, target, { isPath = false, cwd = null, absPath = null, pathTarget = null } = {}) {
+export function gateToolCall(
+  map,
+  tool,
+  target,
+  { isPath = false, cwd = null, absPath = null, pathTarget = null, writeScope = null } = {},
+) {
   const verdict = evaluatePermission(map, tool, target, isPath);
   const pathIsRelevant = isPath || Boolean(pathTarget);
   const outside = Boolean(pathIsRelevant && cwd && absPath && isOutsideCwd(cwd, absPath));
+  const outsideWriteScope = Boolean(
+    (tool === "edit" || tool === "write") &&
+      writeScope &&
+      cwd &&
+      absPath &&
+      isOutsideCwd(writeScope, absPath)
+  );
+  if (outsideWriteScope) {
+    return {
+      verdict: "deny",
+      permission: "write_scope",
+      patterns: [target],
+      externalVerdict: "deny",
+      externalAllowed: false,
+    };
+  }
   const externalVerdict = outside
     ? evaluatePermission(map, "external_directory", absPath, true)
     : "allow";

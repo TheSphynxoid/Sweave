@@ -47,6 +47,34 @@ test("grep path participates in external-directory permission checks", () => {
   assert.equal(both.externalAllowed, true);
 });
 
+test("direct write scope blocks paths outside the session workspace", () => {
+  const cwd = resolve("sweave-test-root");
+  const inside = resolve(cwd, "src", "file.txt");
+  const outside = resolve(cwd, "..", "main", "file.txt");
+  const options = (path) => ({
+    isPath: true,
+    pathTarget: path,
+    cwd,
+    absPath: path,
+    writeScope: cwd,
+  });
+  const denied = gateToolCall(
+    { edit: "allow", external_directory: "allow" },
+    "edit",
+    outside,
+    options(outside),
+  );
+  assert.equal(denied.verdict, "deny");
+  assert.equal(denied.permission, "write_scope");
+  const allowed = gateToolCall(
+    { edit: "allow", external_directory: "allow" },
+    "edit",
+    inside,
+    options(inside),
+  );
+  assert.equal(allowed.verdict, "allow");
+});
+
 test("grep and glob expose structured search state", async () => {
   await withTree(async (root) => {
     await fs.writeFile(join(root, "a.txt"), "needle\n");

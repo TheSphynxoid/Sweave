@@ -787,7 +787,13 @@ export async function runLoop(loopCtx) {
       const { target, isPath, pathTarget } = matchTarget(call.name, call.args);
       const effectivePath = pathTarget || (isPath ? target : null);
       const absPath = effectivePath ? resolvePath(cwd, effectivePath) : null;
-      const gate = gateToolCall(body.permission_map || {}, key, target, { isPath, cwd, absPath, pathTarget });
+      const gate = gateToolCall(body.permission_map || {}, key, target, {
+        isPath,
+        cwd,
+        absPath,
+        pathTarget,
+        writeScope: body.write_scope || null,
+      });
       let allowExternal = gate.externalAllowed;
       emit({ event: "tool.started", callID: callId, tool: call.name, state: { status: "pending", input: call.args } });
       if (gate.verdict === "deny") {

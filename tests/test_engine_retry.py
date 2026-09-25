@@ -466,10 +466,18 @@ async def test_harness_sends_max_retries_when_set(tmp_path: Path):
     proc._client = _FakeClient()  # type: ignore[assignment]
     from sweave.harness.base import Message
 
-    await proc.send(Message(type="user", content="hi", metadata={"max_retries": 2}))
+    await proc.send(
+        Message(
+            type="user",
+            content="hi",
+            metadata={"max_retries": 2, "write_scope": str(tmp_path)},
+        )
+    )
     assert seen and seen[0]["max_retries"] == 2
+    assert seen[0]["write_scope"] == str(tmp_path)
     await proc.send(Message(type="user", content="hi", metadata={}))
     assert "max_retries" not in seen[1]
+    assert "write_scope" not in seen[1]
 
 
 @pytest.mark.asyncio

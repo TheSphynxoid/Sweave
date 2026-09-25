@@ -1146,6 +1146,11 @@ class SpecialistRuntime:
                     # Project root for bounding always-grants
                     # (2026-09-15 ruling; absent = exact-path grants).
                     **({"project_dir": str(scope_dir)} if scope_dir else {}),
+                    **(
+                        {"write_scope": str(worktree_path)}
+                        if specialist.is_orchestrator and mode == "direct"
+                        else {}
+                    ),
                     "role": (
                         ROLE_ORCHESTRATOR
                         if specialist.is_orchestrator

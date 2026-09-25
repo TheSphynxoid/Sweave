@@ -16,6 +16,7 @@ from sweave.engine.protocol import (
     PROTOCOL_VERSION,
     PROTOCOL_VERSION_HEADER,
     RUN_REQUEST_REQUIRED,
+    RUN_REQUEST_OPTIONAL,
     SWEAVE_NATIVE_TOOLS,
     TOOL_BASELINE,
     TRACE_EVENT_NAMES,
@@ -81,6 +82,14 @@ def test_each_missing_required_field_is_named(field):
 def test_unknown_keys_ignored_forward_compat():
     body = _valid_run_body(future_field="whatever")
     assert validate_run_request(body) is body
+
+
+def test_write_scope_is_optional_but_must_be_a_string():
+    body = _valid_run_body(write_scope="C:/work/tree")
+    assert validate_run_request(body) is body
+    assert "write_scope" in RUN_REQUEST_OPTIONAL
+    with pytest.raises(ValueError, match="bad:write_scope"):
+        validate_run_request(_valid_run_body(write_scope=42))
 
 
 def test_unknown_tool_name_rejected_loudly():

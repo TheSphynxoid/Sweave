@@ -118,7 +118,12 @@ RUN_REQUEST_REQUIRED: tuple[str, ...] = (
 #: ``max_retries`` (v3, retry ruling) is the provider-call retry budget
 #: for the turn — retries AFTER the first attempt (default 3 when
 #: absent; the sidecar default covers turns that carry nothing).
-RUN_REQUEST_OPTIONAL: tuple[str, ...] = ("delegation_id", "role", "max_retries")
+RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
+    "delegation_id",
+    "role",
+    "max_retries",
+    "write_scope",
+)
 ROLE_ORCHESTRATOR = "orchestrator"
 ROLE_SPECIALIST = "specialist"
 
@@ -178,6 +183,8 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("bad:turn_timeout (must be > 0 seconds)")
     if "delegation_id" in body and not isinstance(body["delegation_id"], str):
         raise ValueError("bad:delegation_id (must be a string when present)")
+    if "write_scope" in body and not isinstance(body["write_scope"], str):
+        raise ValueError("bad:write_scope (must be a string when present)")
     if "role" in body and body["role"] not in (ROLE_ORCHESTRATOR, ROLE_SPECIALIST):
         raise ValueError("bad:role (must be orchestrator|specialist when present)")
     if "max_retries" in body and (

@@ -541,6 +541,9 @@ class SweaveEngineProcess:
             project_dir = message.metadata.get("project_dir")
             if isinstance(project_dir, str) and project_dir:
                 body["project_dir"] = project_dir
+            write_scope = message.metadata.get("write_scope")
+            if isinstance(write_scope, str) and write_scope:
+                body["write_scope"] = write_scope
             role = message.metadata.get("role")
             if role in ("orchestrator", "specialist"):
                 body["role"] = role
