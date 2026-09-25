@@ -24,7 +24,7 @@ import {
 } from "./messages.js";
 import { extractReasoningDelta, historyToProviderMessages, needsLoop, runLoop } from "./loop.js";
 
-const PROTOCOL_VERSION = process.env.SWEAVE_ENGINE_PROTOCOL_VERSION || "3";
+const PROTOCOL_VERSION = process.env.SWEAVE_ENGINE_PROTOCOL_VERSION || "4";
 const VERSION_HEADER = "X-Sweave-Engine-Protocol";
 
 // Sidecar part version (versioning ruling 2026-09-20): read once at
@@ -128,6 +128,12 @@ function validateRun(body) {
   }
   if (body.project_dir !== undefined && typeof body.project_dir !== "string") {
     return "bad:project_dir (must be a string when present)";
+  }
+  if (body.turn_id !== undefined && typeof body.turn_id !== "string") {
+    return "bad:turn_id (must be a string when present)";
+  }
+  if (body.mode !== undefined && body.mode !== "orchestrate" && body.mode !== "direct") {
+    return "bad:mode (must be orchestrate|direct when present)";
   }
   if (body.write_scope !== undefined && typeof body.write_scope !== "string") {
     return "bad:write_scope (must be a string when present)";
@@ -261,6 +267,9 @@ async function runTurn(sessionId, body, res) {
     role: "user",
     content: body.composed_prompt,
     at: Date.now(),
+    ...(body.turn_id ? { turn_id: body.turn_id } : {}),
+    ...(body.mode ? { mode: body.mode } : {}),
+    ...(body.role ? { envelope_role: body.role } : {}),
   };
   store.append(session, userMsg);
 

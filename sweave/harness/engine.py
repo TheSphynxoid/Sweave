@@ -547,6 +547,12 @@ class SweaveEngineProcess:
             role = message.metadata.get("role")
             if role in ("orchestrator", "specialist"):
                 body["role"] = role
+            turn_id = message.metadata.get("turn_id")
+            if isinstance(turn_id, str) and turn_id:
+                body["turn_id"] = turn_id
+            mode = message.metadata.get("mode")
+            if mode in ("orchestrate", "direct"):
+                body["mode"] = mode
             try:
                 validate_run_request(body)
             except ValueError as e:

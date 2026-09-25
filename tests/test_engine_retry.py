@@ -426,6 +426,7 @@ def test_protocol_max_retries_validation():
 
 @pytest.mark.asyncio
 async def test_harness_sends_max_retries_when_set(tmp_path: Path):
+    from sweave.engine.protocol import PROTOCOL_VERSION
     from sweave.harness.base import AgentSpec
     from sweave.harness.engine import SweaveEngineProcess
 
@@ -433,7 +434,7 @@ async def test_harness_sends_max_retries_when_set(tmp_path: Path):
 
     class _FakeResp:
         status_code = 200
-        headers = {"X-Sweave-Engine-Protocol": "3"}
+        headers = {"X-Sweave-Engine-Protocol": PROTOCOL_VERSION}
 
         def raise_for_status(self) -> None:
             pass

@@ -92,6 +92,20 @@ def test_write_scope_is_optional_but_must_be_a_string():
         validate_run_request(_valid_run_body(write_scope=42))
 
 
+def test_turn_envelope_fields_are_optional_but_typed():
+    body = _valid_run_body(
+        project_dir="C:/project",
+        turn_id="chat-1",
+        mode="direct",
+    )
+    assert validate_run_request(body) is body
+    assert {"project_dir", "turn_id", "mode"} <= set(RUN_REQUEST_OPTIONAL)
+    with pytest.raises(ValueError, match="bad:turn_id"):
+        validate_run_request(_valid_run_body(turn_id=42))
+    with pytest.raises(ValueError, match="bad:mode"):
+        validate_run_request(_valid_run_body(mode="other"))
+
+
 def test_unknown_tool_name_rejected_loudly():
     with pytest.raises(ValueError, match="bad:tools"):
         validate_run_request(_valid_run_body(tools=["read", "teleport"]))

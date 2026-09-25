@@ -21,11 +21,11 @@ from typing import Any
 #: ``X-Sweave-Engine-Protocol`` header on every request/response.
 #: v2 (2026-09-14, thinking-inclusion ruling): adds the ``reasoning``
 #: SSE event (engine thinking text, vercel/ai-pattern baseline).
-#: v3 (no-rotation ruling): ``done`` carries ``user_message_id`` (the
-#: turn's prompt id, naming the unit a later ``/revert`` rewrites)
-#: and ``/revert`` accepts ``before_message`` (drop the named message
-#: itself too — edit is history rewrite, never session rotation).
-PROTOCOL_VERSION = "3"
+#: v4 (2026-09-25, per-message execution envelope): ``turn_id`` and
+#: ``mode`` identify the submitted turn; ``project_dir`` and
+#: ``write_scope`` scope the execution location. The engine still resumes
+#: the same durable session; these fields never rotate it.
+PROTOCOL_VERSION = "4"
 
 #: Header carrying :data:`PROTOCOL_VERSION` on every protocol message.
 PROTOCOL_VERSION_HEADER = "X-Sweave-Engine-Protocol"
@@ -122,7 +122,10 @@ RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "delegation_id",
     "role",
     "max_retries",
+    "project_dir",
     "write_scope",
+    "turn_id",
+    "mode",
 )
 ROLE_ORCHESTRATOR = "orchestrator"
 ROLE_SPECIALIST = "specialist"
@@ -183,6 +186,12 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("bad:turn_timeout (must be > 0 seconds)")
     if "delegation_id" in body and not isinstance(body["delegation_id"], str):
         raise ValueError("bad:delegation_id (must be a string when present)")
+    if "project_dir" in body and not isinstance(body["project_dir"], str):
+        raise ValueError("bad:project_dir (must be a string when present)")
+    if "turn_id" in body and not isinstance(body["turn_id"], str):
+        raise ValueError("bad:turn_id (must be a string when present)")
+    if "mode" in body and body["mode"] not in ("orchestrate", "direct"):
+        raise ValueError("bad:mode (must be orchestrate|direct when present)")
     if "write_scope" in body and not isinstance(body["write_scope"], str):
         raise ValueError("bad:write_scope (must be a string when present)")
     if "role" in body and body["role"] not in (ROLE_ORCHESTRATOR, ROLE_SPECIALIST):

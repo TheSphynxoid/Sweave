@@ -1143,6 +1143,8 @@ class SpecialistRuntime:
                 metadata={
                     "permission_map": permission_map,
                     "delegation_id": delegation.delegation_id,
+                    "turn_id": delegation.delegation_id,
+                    "mode": mode,
                     # Project root for bounding always-grants
                     # (2026-09-15 ruling; absent = exact-path grants).
                     **({"project_dir": str(scope_dir)} if scope_dir else {}),
