@@ -58,6 +58,39 @@ makes waves real instead.
 - No lanes change beyond spawn-round attribution (the duplicate
   dies as a consequence).
 
+## Rulings round 2 (user-locked 2026-09-18 — Q5–Q8)
+
+- **Q5 — Fuse trip = escalation, never fail-loud.** Blowing the
+  ping-pong fuse files the turn to the human (the ceiling
+  keep/stop precedent), never a hard failure, never a silent
+  loop. Escalation over interruption.
+- **Q6 — Wave trigger + sponsorship (locked).** Only
+  **blocking** synthesis defers trigger a wave — fire-and-forget
+  children never do. Sponsorship is verified from records: a
+  follow-up wave is a *fix* round iff a `request_changes`
+  verdict sits on the target's record; the loop reads the
+  verdict, never the orchestrator's claim. No verdict → work
+  wave → spends the 2-margin (or a clear rejection when the
+  margin is gone).
+- **Q7 — Attribution field (locked).** New `Delegation.spawn_round`
+  (int, schema v13→v14 + `_migrate_v13_to_v14` per the store
+  gate), stamped from the loop's live round registry at defer
+  time (never the model). The round-0 lanes approximation dies;
+  lanes render under the spawn round.
+- **Q8 — Order: review feature first, waves as own milestone.**
+  Orchestrator owns execution order from here; waves formalize
+  after the user-visible review slice lands.
+
+## Wave/backstop ordering (locked 2026-09-18)
+
+The backstop runs at turn end; under waves "turn end" moves to
+after the FINAL wave. The backstop therefore runs after the
+loop, never after round 0 — intermediate waves must not trigger
+it (their `review` children are wave inputs, not uncovered
+leftovers). Timer scope: `turn_timeout` bounds the whole turn
+across waves (fuse rides unchanged); per-wave waits stay bounded
+by the same scope.
+
 ## Open points for the planning session
 
 - Field fossil (2026-09-18, session
@@ -66,10 +99,20 @@ makes waves real instead.
   01:01:27 without joining it — the accepted-but-never-joined
   middle in the wild. The loop must join synthesis-round defers
   or reject them; silent orphaning ends here.
-- Exact wave-cap number (2 locked as margin; fuse threshold open).
-- Fix-round fuse mechanics (per-turn count vs per-chain; escalate
-  vs fail-loud on trip).
-- Sponsorship lookup details (verdict → target scope matching).
+- Fuse threshold number (generous; escalate on trip per Q5).
+- Sponsorship scope matching details (verdict → target matching
+  is record-id direct: the verdict sits ON the target).
 - Prompt deltas beyond the defer contract.
 - Test matrix shape (wave loop, cap, sponsorship positive +
   negative, attribution, stop mid-wave-N).
+
+## Handoff note (2026-09-19)
+
+Untouched by design — Q8 keeps waves behind the review feature,
+which is itself stalled (see REVIEW_FEATURE_PLAN "Execution status
+(handoff, 2026-09-19)"). No execution, no commits, no branches from
+this plan. The formalization session (planning, not execution)
+still owes: step/gate detail from the locked budget model, the four
+open points above, and a decision on whether the synthesis-round
+join-or-reject fix (field fossil) ships as part of this milestone
+or as a stopgap ahead of it.
