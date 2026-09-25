@@ -1,6 +1,6 @@
 # Native engine grep/glob replacement — plan of record
 
-Status: planned 2026-09-24. Pure-JavaScript replacement for the complete native search surface; no ripgrep, WASM, native binding, or new npm runtime dependency.
+Status: implemented 2026-09-24; focused gates green. Full repository gates retain six unrelated pre-existing failures. Pure-JavaScript replacement for the complete native search surface; no ripgrep, WASM, native binding, or new npm runtime dependency.
 
 ## Decision
 
@@ -205,6 +205,24 @@ Done-gate: all required gates green, no secret/runtime matches, no orphaned work
 - A shared walker can accidentally change glob ordering or hidden-file behavior; parity tests are required before the feature is accepted.
 - Large output can still inflate model context; output and preview caps remain independent of the larger search budget.
 
+## Execution summary
+
+Implemented the shared pure-JS search core and wired both native engine search tools to it. The walker now applies deterministic ignore, hidden, hard-exclusion, symlink, encoding, depth, file, byte, and output policies. Regex modes, literal matching, strict invalid-encoding skips, true pre-output match counts, bounded worker timeout/abort, structured search state, and Python tool-detail projection are covered by hermetic tests. Engine permission tests cover grep and glob path denial before filesystem work, outside authorization, and primary-plus-external ask handling.
+
+Execution amendments:
+- Counts continue scanning after the 500-row presentation cap so `matchCount` reflects discovered matching lines rather than formatted output.
+- Invalid UTF-8 is skipped and counted as `invalidEncoding`; UTF-8/BOM, UTF-16/BOM, CRLF, and binary behavior remain explicit.
+- Tool execution restricts followed symlinks to the authorized target boundary; direct core callers can explicitly opt into a broader boundary.
+- The loop now evaluates a secondary `external_directory` decision when the primary tool decision is `ask`.
+
+Gates:
+- Direct Node search/core tests: 17 passed.
+- Focused Python engine/tool-card tests: 60 passed.
+- `python run.py --check`: 14/14 passed.
+- Tool-card Vitest: 17 passed; frontend production build passed.
+- Full Python suite: 1,447 passed, 6 unrelated failures (provider stubs returning 501 and existing frontend theme/diff-test failures).
+- Ruff reports existing violations in touched Python files; mypy is not installed in the environment.
+
 ## Plan status
 
-Planning audit completed 2026-09-24. No production grep/glob code has been changed under this plan. Execution begins only after this plan-of-record is confirmed.
+Planning audit completed 2026-09-24. Execution completed 2026-09-24 with the focused search gates green; repository-wide unrelated failures remain recorded above.

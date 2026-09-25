@@ -4,7 +4,15 @@ Each group below is one branch of work. When a group's trigger fires (the trigge
 table in `AGENTS.md` points here), read the whole group before you start. New
 gotchas land here — grouped by branch, not appended as a numbered list.
 
+## Session lifecycle and worktree snapshots
+
+1. **Envelope metadata must never overwrite a journal message's reserved `role`** (2026-09-25). The v4 sidecar journal stores the agent role as `envelope_role`; writing it to `role` turns the user entry into an assistant/specialist entry, history sanitization drops it, and the provider receives an empty `messages` array (`400 Input required`).
+2. **The snapshot ledger must exclude its own root from Git status and file inventory** (2026-09-25). Otherwise every capture adds the previous snapshot files to the next capture, fingerprints drift, and the external-change guard rejects valid restores. Keep the atomic-write import lazy as well: importing `sweave.runtime` from `sweave.workspace.snapshots` at module load creates an order-dependent cycle.
+3. **Undo groups by conversation order, not one `turn_id`** (2026-09-25). Child delegations inherit the chat turn's `chain_root_id`, but a later Direct turn has its own id; the planner must aggregate all active Direct turn ids in the tail, keep the first `before` and last `after` per worktree, and use the `created` manifest flag to remove-and-branch-rewind worktrees created in the range.
+4. **The undo guard compares against the last ledger `after` snapshot, never a fresh pre-undo capture** (2026-09-25). Recapturing the current tree first makes the comparison tautological and silently discards human edits. Missing worktrees are an explicit state (`allow_missing`), and live `queued`/`running` descendants reject the transaction instead of resetting a tree under an active writer.
+
 ## Opencode harness & wire protocol
+
 
 1. **An engine `permission.asked` is answerable ONLY via the escalation JSON its round-trip keys to — and that JSON is invisible to every UI surface** (2026-09-18, fix child `42a848a03cf0`). Two transports exist and they are NOT symmetric:
    - opencode serves → in-band plugin ferries `permission.asked` to `POST /api/permission/hijack` → `resolve_hijack_request` creates the blocking escalation (kind=permission) and waits/polls on it;
@@ -13,6 +21,8 @@ gotchas land here — grouped by branch, not appended as a numbered list.
 3. **Keying: engine asks key the escalation under the delegation id string only** (`resolve_engine_permission` takes `payload.delegation_id`), while the opencode bridge keys through `lookup_session` and resolves project + roots for scope. A bare-keyed record is invisible to surfaces that scan project stores for `kind=permission` pending asks.
 4. **Verify by effect, never by trace presence**: a `permission.asked` trace event proves the ask was MADE, never that it is ANSWERABLE. Check `~/.sweave/escalations/{id}.json` (status `pending` + `response` null) + `GET /api/delegations/{id}/escalation` before assuming the ask is live for the human — and remember the GET is flat-keyed too: it finds the record, the UI's per-project scan does not.
 5. **Recovery meanwhile (manual):** `POST /api/delegations/{id}/answer` (or `/skip` with confirmed) against the escalation the engine created; the child is still running underneath (engine-side approval map holds the turn open — nothing died) and proceeds on the answer. A deny/skip forces the tool call to fail, which is the honest path for an out-of-scope scratch write (`C:\tmp\...`): the fixer writes in its own worktree or fails, never escapes.
+6. **Engine-side provider 400s cluster on `+variant` model pins** (2026-09-18/19, fix rounds r3/r4 — two pre-work delegation deaths, plus r2's mid-work `fetch failed` on a `+max` pin). The Go gateway intermittently rejects request shapes for variant-suffixed models on the responses flavor: `opencode-go/muse-spark-1.3-contributor+xhigh` and `opencode-go/deepseek-v4.1-flash+max` both 400'd `invalid_request_error` within seconds of dispatch, zero tool calls. The same base models ran full sessions BARE the same days (the 37-min reviewer ran bare `muse-spark-1.3-contributor` clean). The variant rides the structured ModelRef (`sweave/harness/base.py` `model_to_wire`) through the engine `/run` body to the gateway — the suffix is where the rejection lands. Symptom signature: 5–10 line trace — `worktree_created` → `model_used` → `wire_death_recorded` + `engine_failed_before_work` → `failed`, worktree WIP-committed + branch kept, nothing else. Never retry-blind into the same pin: re-dispatch on a specialist whose persisted `current_model` is bare, or have the human re-pin from the UI. Distinguish from r2's transient (`fetch failed` mid-work on a warm session): that one means stop-and-report the last good commit, not thrash.
+7. **WIP-commit-on-failure keeps a death's work on the branch, and it is UNREVIEWED dead weight** (2026-09-19 observation across the review-feature fix rounds). Any delegation that fails mid-work gets `worktree_wip_committed` + `branch_kept` in its trace tail — e.g. `sweave/8e9c62de/backend-specialist` carries a WIP commit of a fix attempt that never finished. When resuming a stranded branch, check its tip for WIP commits (commit message + diff shape: large uncommitted-content dumps, no step name) and decide keep/revert BEFORE building on top; otherwise the fix round inherits unknown state. Related: a `review`-settled delegation (075008f7179c pattern) KEEPS its worktree — it is NOT cleaned up on failure and the tree keeps living at `.worktrees/{task_prefix}-{agent}` until promoted or explicitly retired; a "where did the work go" hunt should look there before assuming loss.
 
 ## Server ops — start/stop/restart, ports, config reload
 
@@ -486,6 +496,7 @@ gotchas land here — grouped by branch, not appended as a numbered list.
 
 ## Lifecycle & engine contracts
 
+
 1. **Chat-loop auto-done is the chat path's job, not JobRunner's** (M1.7 step 3).
    `JobRunner._run` sets `final_status = "review"` on success for implementation
    delegations (M1.4+M1.5 ruling). ChatLoop overrides the chat delegation to `"done"`
@@ -831,7 +842,7 @@ gotchas land here — grouped by branch, not appended as a numbered list.
     prefer the server `detail` over `(err as Error).message`
     (axios names only the status). Pinned by
     `tests/test_models_sync_overlay.py` + `ModelsSync.test.tsx`.
-
+24. **Search path authorization is separate from tool authorization** (2026-09-24). `grep`/`glob` evaluate the tool key against the pattern, then the resolved `path` against `external_directory`; a primary `ask` can be followed by a second external ask. The worker receives only the resulting outside authorization and restricts followed symlinks to the authorized target boundary. Do not pass a blanket `allowOutside` through a new caller without that boundary, or a symlink can escape an approved directory. Hard exclusions are checked against the resolved real path, not only the display alias. Match counts continue past the 500-row presentation cap; never derive them from formatted output.
 
 ## Paths & config
 

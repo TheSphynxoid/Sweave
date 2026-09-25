@@ -17,14 +17,16 @@
 
 ---
 
-## Current State (Latest Build - All Working)
+## Current State (Latest Build - Focused Gates)
 
 > **Design**: `DESIGN.md` (architecture, component status, roadmap R0–R7).
 > **Agent guide**: `AGENTS.md`. UI v2 plan is folded into DESIGN.md §6 R4.
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
 ### What Works (Verified - focused gates)
-- ✅ **Session Orchestrate/Direct mode (2026-09-24)**: user-controlled session toggle; Direct creates/reuses one isolated session worktree, widens only edit/write, keeps bash/merge/push denied, and pins the direct OpenCode agent on the legacy harness. The mode is server-controlled and cannot change during a turn. Focused gates: 141 backend tests, 12 WS/UI tests, and the frontend build.
+- ✅ **Native engine search replacement (2026-09-24)**: `sweave-engine` grep and glob share a bounded pure-JS walker with safe source scope, ignore/hidden policy, hard exclusions, symlink authorization, strict encodings, regex modes, worker timeout/abort, true pre-output counts, and structured tool state. Focused gates: 17 Node search tests, 60 Python engine/tool-card tests, 14/14 `run.py --check`, 17 ToolCards Vitest tests, and the frontend build.
+- ✅ **Session Orchestrate/Direct mode (2026-09-25)**: the composer selection is captured per submitted user message while the Sweave session and durable engine history stay continuous; Direct uses the isolated session worktree and its edit/write scope, while Orchestrate remains delegation-first. The legacy session-level mode endpoint remains for compatibility. Focused gates include per-message mode, revision/idempotency, engine protocol, and frontend tests.
+- ⚠️ **Session lifecycle worktree undo/redo (2026-09-25, partial)**: the lossless Git snapshot ledger, snapshot-before-remove child lifecycle, staged undo/redo, descendant-turn aggregation, created-worktree removal/branch rewind, external-edit conflict guard, and live-descendant rejection are implemented and covered by real-Git tests. Atomic crash-resume across multiple worktrees, retention/GC, ignored-file policy, and live v4/UI verification remain open; see `docs/SESSION_LIFECYCLE_PLAN.md`.
 - ✅ **App is VISIBLE** after loading (critical fix: `app.classList.remove('hidden')`)
 - ✅ **Sidebar navigation WORKS** (5 tabs: Chat, Children, Agents, Memory, Settings)
 - ✅ Full-screen layout (CSS: `height: 100vh; width: 100vw` on body and app)
@@ -2034,6 +2036,63 @@ The user wants:
   2026-09-18: backend track 19c7253f321b + frontend track
   075008f7179c (locked endpoint shapes in REVIEW plan).
 
+### Session 2026-09-18/19: review-feature execution — stalled, handoff state (verified 2026-09-19)
+
+Execution status against `docs/REVIEW_FEATURE_PLAN.md` after the
+first delegated round + four fix attempts. NOTHING has landed for
+this plan beyond what the 09-17/18 session built. Do not trust
+"backend done" claims from the 09-18 dispatches — verified against
+branches/traces, not the board:
+
+- **Executed and on master** (from the earlier session, not the
+  delegation round): fix-round lineage commit `bb0bd26` + backstop
+  `12656bb` + `tests/test_review_backstop.py` +
+  `tests/test_fix_lineage.py`. Step 0's live-verify probe turn and
+  Steps 1–3 remain open.
+- **Backend track (19c7253f321b → re-dispatched b4bd827b7207,
+  branch `sweave/be46b2af/backend-specialist`)**: the worktree
+  holds substantial uncommitted work for the four locked
+  endpoints (list-row verdict summary / review-bundle read /
+  assignee-only PATCH / request-review spawn), but the BRANCH has
+  zero unique commits. Reviewer verdict `request_changes`
+  (a75a73cc9dbc): (1) endpoint tests missing —
+  `tests/test_review_feature_endpoints.py` never written, four
+  fix attempts died trying (below); (2) resolver bug —
+  `_project_dir_for_delegation` in the worktree copy still reads
+  nonexistent `state.project_manager`, and the fix-round-2
+  scratch copy (`C:\tmp\review_feature_ep.py`) reads equally
+  nonexistent `state.project_dir_resolver` — NEITHER copy carries
+  the correct singleton body; the recovery is `_effective_review_fix`'s
+  inner pattern (`from sweave.projects import project_manager` →
+  `get_project(rec.project_name)` → `.path`), ~6 lines, before
+  anything is committed. Handoff rescue path: fix the resolver in
+  the worktree, commit the worktree content onto the branch, run
+  one fix round for the tests, then re-verdict. (Full detail in
+  REVIEW_FEATURE_PLAN "Execution status (handoff)".)
+- **Engine-ask keying gotcha**: fix round 1 wedged invisibly —
+  `resolve_engine_permission` keys escalations to the bare
+  delegation id, so no UI surface could see the pending ask
+  (GOTCHAS §"Opencode harness & wire protocol", items 1–5; a
+  deny/skip via `POST /api/delegations/{id}/answer` is the
+  interim recovery).
+- **Provider-400 pattern**: fix rounds 3 (muse-spark + xhigh) and
+  4 (deepseek-v4.1-flash + max) died pre-work on Console Go 400s —
+  GOTCHAS item 6. Bare-model pins ran full sessions the same days;
+  `+variant` pins are the recurring death shape. Re-dispatch on a
+  bare-model specialist or have the human re-pin first.
+- **Frontend track (075008f7179c, branch
+  `sweave/ab1bcc4b/reviewer-frontend`)**: zero unique commits
+  (branch == master), corroborating the reviewer-frontend verdict
+  "delivers none of the claimed work". The actual frontend work —
+  if it exists — is uncommitted in the main tree (180+ dirty
+  sweave-web/ files). Handoff rescue path: verify the dirt
+  contains the feature (badge / Review tab / affordance / diff
+  embed), commit to the branch, re-verdict; else re-run the track.
+- **Waves (`docs/WAVE_LOOP_PLAN.md`)**: untouched by design (Q8:
+  review-first). Still "decided + ruled, not yet planned"; open
+  points (fuse threshold, sponsorship matching, test matrix)
+  unchanged from the 09-18 record.
+
 The current implementation is clean, working, and reliable. All reported bugs
 have been fixed and verified.
 
@@ -2044,6 +2103,8 @@ have been fixed and verified.
   yet, so this is free today and impossible tomorrow.
 
 ### Known issues (transient - watch before trusting the gates)
+- **Repository-wide gate blockers outside the search change (2026-09-24)**: the full Python run reports 1,447 passed and 6 failures in provider-stub tests returning 501 plus existing theme/diff Vitest failures. Search-focused suites are green; do not attribute these to grep/glob without a clean-tree comparison.
+- **Tooling**: `ruff check` reports existing violations in touched Python files, and `mypy` is not installed in the current environment.
 - **Flaky test**: `tests/test_m1_3_step3_job_runner_integration.py::
   test_job_runner_runtime_path_legacy_model_string` fails ~1-in-N full-suite
   runs, passes in isolation (order-dependent, shared-state leakage suspected).

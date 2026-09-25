@@ -78,3 +78,14 @@ in-project read (8 asks in 7 min: project root, a doc, `.worktrees`,
 - No permission-model redesign; no blanket `"*": "allow"`.
 - No reviewer-prompt changes (the `../../` worktree-escape habit is
   noted, not fixed here — with A it stops hurting).
+
+## Amendment 2 — "allow once" is folder-scoped too (user ruling)
+"Allow once" bought exactly one call, so every sibling file re-asked —
+the per-file interrogation the folder ruling was meant to kill. Now a
+once-grant covers the same folder (same project-subtree bound, same
+exact-path fail-closed outside it), but it EXPIRES: turn-scoped on the
+engine (`turnApprovals`, cleared per `/run`), session-scoped memory-only
+on the opencode bridge (`_ONCE_APPROVALS` — the ferry path has no turn
+lifecycle; "always" stays opencode-stored, so the buttons still differ).
+Ask text + card state both scopes (`scope_folder` + `scope_once`
+metadata); denies/skips never record.
