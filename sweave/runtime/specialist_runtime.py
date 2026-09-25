@@ -150,6 +150,27 @@ ORCHESTRATOR_TOOLS: tuple[str, ...] = (
 ORCHESTRATOR_MD_WRITE_MAP: dict[str, str] = {"*": "deny", "*.md": "allow"}
 ORCHESTRATOR_DIRECT_WRITE_MAP: dict[str, str] = {"*": "allow"}
 
+#: Mode -> the write map that mode runs under. Keyed by mode (not
+#: branched at the call site) so the turn envelope can NAME the policy
+#: that actually applied without importing a second, drift-prone copy of
+#: the rule. Unknown modes fall back to the strictest map.
+ORCHESTRATOR_WRITE_POLICIES: dict[str, dict[str, str]] = {
+    "direct": ORCHESTRATOR_DIRECT_WRITE_MAP,
+    "orchestrate": ORCHESTRATOR_MD_WRITE_MAP,
+}
+
+
+def write_policy_for_mode(mode: str) -> str:
+    """Observable name of the orchestrator write policy for *mode*.
+
+    The envelope records this name (not the map) so a reader can tell
+    which policy ran; ``direct_full`` means edit/write anywhere in the
+    Direct worktree, ``md_only`` means ``*.md`` only. Same input, same
+    policy as :data:`ORCHESTRATOR_WRITE_POLICIES` -- one rule, two
+    readers.
+    """
+    return "direct_full" if mode == "direct" else "md_only"
+
 
 def offered_exec_tools(
     *, harness_name: str, is_orchestrator: bool, orchestrator_mode: str = "orchestrate"
@@ -1064,10 +1085,11 @@ class SpecialistRuntime:
                 )
             }
             if specialist.is_orchestrator:
-                write_map = (
-                    ORCHESTRATOR_DIRECT_WRITE_MAP
-                    if mode == "direct"
-                    else ORCHESTRATOR_MD_WRITE_MAP
+                # Same table the turn envelope names its policy from
+                # (write_policy_for_mode) — one rule, so the recorded
+                # policy can never disagree with the applied map.
+                write_map = ORCHESTRATOR_WRITE_POLICIES.get(
+                    mode, ORCHESTRATOR_MD_WRITE_MAP
                 )
                 permission_map["edit"] = dict(write_map)
                 permission_map["write"] = dict(write_map)

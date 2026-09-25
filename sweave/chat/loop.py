@@ -56,6 +56,7 @@ from typing import Any, Callable, Optional
 
 from sweave.projects import ProjectManager, SESSION_MODES, Session
 from sweave.chat import titling as titling_mod
+from sweave.chat.envelope import build_turn_envelope, envelope_facts
 from sweave.runtime.agent_permission import orchestrator_mode_notice
 from sweave.runtime.delegation_store import (
     CANCELLED_BY_USER_ERROR,
@@ -65,7 +66,7 @@ from sweave.runtime.delegation_store import (
     is_join_settled,
     read_handoff,
 )
-from sweave.runtime.specialist_runtime import SpecialistRuntime
+from sweave.runtime.specialist_runtime import SpecialistRuntime, write_policy_for_mode
 from sweave.runtime.specialist_store import Specialist
 from sweave.workspace.snapshots import SnapshotRestoreConflict, WorktreeSnapshotStore
 
@@ -859,7 +860,15 @@ class ChatLoop:
         phase: str,
         trace: Any,
         mode: str,
-    ) -> bool:
+    ) -> dict[str, Any] | bool:
+        """Capture the turn's worktree state. Returns the manifest.
+
+        Truthiness is unchanged for existing callers: the manifest dict
+        on capture, ``True`` when there is nothing to capture
+        (Orchestrate turn, or Direct without a worktree yet), ``False``
+        on a real failure. The manifest is returned so the turn envelope
+        can name the base commit this turn started from.
+        """
         if mode != "direct":
             return True
         worktree = getattr(session, "direct_worktree_path", None)
@@ -896,7 +905,7 @@ class ChatLoop:
             )
         except Exception:  # noqa: BLE001
             pass
-        return True
+        return manifest
 
     def _register_active_turn(
         self, session_id: str, delegation_id: str
@@ -2692,6 +2701,7 @@ class ChatLoop:
             trace = TraceLog(delegation_id=delegation.delegation_id)
             if rerun_info is not None:
                 trace.append("rerun", dict(rerun_info))
+            before_manifest: dict[str, Any] | bool = True
             if mode == "direct":
                 try:
                     workspace_path = await self._ensure_direct_workspace(
@@ -2717,14 +2727,15 @@ class ChatLoop:
                         delegation_id=delegation.delegation_id,
                         error_text=error,
                     )
-                if not await self._capture_chat_snapshot(
+                before_manifest = await self._capture_chat_snapshot(
                     session=session,
                     project_dir=project_dir,
                     turn_id=delegation.delegation_id,
                     phase="before",
                     trace=trace,
                     mode=mode,
-                ):
+                )
+                if not before_manifest:
                     error = "[chat error: worktree snapshot unavailable]"
                     return await self._finalise_turn(
                         session=session,
@@ -2733,6 +2744,65 @@ class ChatLoop:
                         delegation_id=delegation.delegation_id,
                         error_text=error,
                     )
+
+            # The resolved envelope (plan §2): ONE place that knows what
+            # this turn actually runs as — mode, profile, model, the cwd
+            # it executes in, the base commit it starts from, the write
+            # policy + permission roots, and the ids/revision that made
+            # it durable. Recorded three ways so the server's truth is
+            # readable: a `turn_envelope` trace event, the turn's own
+            # user-message row (the record the UI and the transcript
+            # read), and the session's `last_turn_envelope` (the
+            # currently-authoritative envelope, ruling 3).
+            project = self.project_manager.get_project(session.project_name)
+            is_direct = mode == "direct"
+            envelope = build_turn_envelope(
+                turn_id=delegation.delegation_id,
+                session_id=session_id,
+                mode=mode,
+                profile=getattr(specialist, "name", "orchestrator") or "orchestrator",
+                harness=getattr(specialist, "harness", None),
+                model=model_str or None,
+                cwd=str(workspace_path),
+                worktree=(
+                    str(getattr(session, "direct_worktree_path", "") or "") or None
+                    if is_direct
+                    else None
+                ),
+                branch=(
+                    getattr(session, "direct_branch", None) if is_direct else None
+                ),
+                base_commit=(
+                    str(before_manifest.get("base_commit") or "")
+                    if isinstance(before_manifest, dict)
+                    else None
+                ) or None,
+                # Direct-only by construction: an Orchestrate turn runs
+                # in the main checkout, which is not a rollback target
+                # (ruling 9), so it carries no write scope.
+                write_scope=(
+                    str(getattr(session, "direct_worktree_path", "") or "") or None
+                    if is_direct
+                    else None
+                ),
+                write_policy=write_policy_for_mode(mode),
+                permission_roots=list(
+                    getattr(project, "permission_roots", None) or []
+                ),
+                session_revision=int(getattr(session, "revision", 0) or 0),
+                engine_session_id=getattr(session, "orchestrator_session_id", None),
+            )
+            try:
+                trace.append("turn_envelope", dict(envelope))
+            except Exception:  # noqa: BLE001
+                pass
+            # The message row is the per-turn record: persist it with
+            # save_messages (save_session writes meta only, never
+            # bodies) so the facts survive a restart.
+            user_msg.metadata.update(envelope_facts(envelope))
+            self.project_manager.save_messages(session)
+            session.last_turn_envelope = envelope
+            self.project_manager.save_session(session)
 
             def _get_orch_id() -> str | None:
                 return session.orchestrator_session_id

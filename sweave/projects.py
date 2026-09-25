@@ -219,6 +219,11 @@ class Session:
     revision: int = 0
     operation_receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
     undo_state: dict[str, Any] | None = None
+    # The resolved envelope of the most recent turn (plan §2/§7: the
+    # CURRENT envelope is authoritative, old context stays history).
+    # Additive meta field, no schema bump: legacy files load with None
+    # and the UI reads it as "no turn has run under this shape yet".
+    last_turn_envelope: dict[str, Any] | None = None
 
     def __post_init__(self):
         if not self.memory_bank:
@@ -279,6 +284,7 @@ class Session:
             "message_count": count,
             "revision": self.revision,
             "undo_state": self.undo_state,
+            "last_turn_envelope": self.last_turn_envelope,
             "orchestrator_session_id": self.orchestrator_session_id,
             "last_memory_recall_ts": (
                 self.last_memory_recall_ts.isoformat()
@@ -330,6 +336,7 @@ class Session:
             revision=int(data.get("revision", 0)),
             operation_receipts=dict(data.get("operation_receipts", {})),
             undo_state=data.get("undo_state"),
+            last_turn_envelope=data.get("last_turn_envelope"),
             orchestrator_session_id=data.get("orchestrator_session_id"),
             last_memory_recall_ts=last_recall,
             last_git_snapshot=data.get("last_git_snapshot"),
