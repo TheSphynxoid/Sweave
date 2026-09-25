@@ -353,9 +353,19 @@ async def api_get_session_usage(
     )
 
 
+class CancelTurnRequest(BaseModel):
+    # Both fields are optional so legacy clients can keep POSTing an
+    # empty body. The revision is optional by ruling (a Stop is
+    # reactive, see ChatLoop.cancel_turn); the operation id is what
+    # makes a double tap idempotent.
+    operation_id: Optional[str] = None
+    expected_revision: Optional[int] = None
+
+
 @router.post("/api/sessions/{session_id}/turn/cancel")
 async def api_cancel_session_turn(
     session_id: str,
+    request: Optional[CancelTurnRequest] = None,
     state: AppState = Depends(get_state),
 ):
     """Stop the live turn for a session (Stop button).
@@ -363,13 +373,35 @@ async def api_cancel_session_turn(
     Cancels the whole subtree (live children first, then the parent
     turn) and persists the already-streamed partial text as a
     ``cancelled`` assistant bubble — the thread shows the stop
-    instead of losing the turn. 404 when no turn is running.
+    instead of losing the turn. 404 when no turn is running; 409 with
+    ``{"error": "revision_conflict", "expected", "current"}`` when the
+    caller's revision is stale (the UI refetches and retries without
+    one — a Stop destroys no conversation state).
     """
     if state.chat_loop is None:
         raise HTTPException(500, "chat loop unavailable")
+    cancel_kwargs: dict = {"session_id": session_id}
+    if request is not None:
+        if request.operation_id is not None:
+            cancel_kwargs["operation_id"] = request.operation_id
+        if request.expected_revision is not None:
+            cancel_kwargs["expected_revision"] = request.expected_revision
     try:
-        assistant_msg = await state.chat_loop.cancel_turn(session_id=session_id)
+        assistant_msg = await state.chat_loop.cancel_turn(**cancel_kwargs)
         return {"success": True, "assistant": assistant_msg}
+    except SessionRevisionConflict as e:
+        # A ValueError subclass — must be caught before the 404 arm.
+        raise HTTPException(
+            409,
+            detail={
+                "error": "revision_conflict",
+                "message": str(e),
+                "expected": e.expected,
+                "current": e.actual,
+            },
+        ) from e
+    except TurnActiveError as e:
+        raise _turn_active_409_err(e) from e
     except ValueError as e:
         raise HTTPException(404, str(e)) from e
     except Exception as e:  # noqa: BLE001

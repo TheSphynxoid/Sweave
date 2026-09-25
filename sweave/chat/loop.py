@@ -2249,7 +2249,12 @@ class ChatLoop:
                 delegation_id, backstop_err,
             )
 
-    async def cancel_turn(self, session_id: str) -> dict[str, Any]:
+    async def cancel_turn(
+        self,
+        session_id: str,
+        operation_id: str | None = None,
+        expected_revision: int | None = None,
+    ) -> dict[str, Any]:
         """Stop the live turn for *session_id* (Stop button).
 
         Cancels the whole subtree: live child delegations first
@@ -2262,7 +2267,22 @@ class ChatLoop:
         skipped (the human stopped instead of answering).
 
         Raises ``ValueError`` when no turn is running for the
-        session (the router maps it to 404).
+        session (the router maps it to 404), and
+        ``SessionRevisionConflict`` when ``expected_revision`` is
+        stale (the router maps it to a 409 the UI can refetch).
+
+        Session state machine (Step 1): a Stop is a mutating
+        command, so it takes an ``operation_id`` and an OPTIONAL
+        ``expected_revision``. The check runs before the kill, so
+        a double tap replays the recorded bubble instead of
+        killing twice, and a stale client gets a conflict rather
+        than an out-of-order stop. The revision is optional because
+        a Stop is reactive — the live turn's own send already
+        advanced it, so a client that always sent a revision could
+        deadlock itself out of stopping a turn. The UI resolves
+        that by refetching and retrying the same operation without a
+        revision: a Stop destroys no conversation state, so the
+        retry cannot lose work (unlike a retried undo).
         """
         entry = self._active_turns.get(session_id)
         task = self._turn_tasks.get(session_id)
@@ -2282,6 +2302,71 @@ class ChatLoop:
         if delegation_id is None:
             raise ValueError(f"No active turn for session '{session_id}'")
 
+        operation_id = operation_id or f"cancel-op-{uuid.uuid4().hex}"
+        operation = self.project_manager.begin_session_operation(
+            session_id,
+            operation_id,
+            expected_revision=expected_revision,
+            kind="chat.cancel",
+        )
+        if operation.duplicate:
+            return self._resolve_duplicate_cancel(session_id, operation)
+        try:
+            result = await self._cancel_live_turn(
+                session_id=session_id,
+                delegation_id=delegation_id,
+                task=task,
+            )
+        except Exception as exc:
+            self.project_manager.complete_session_operation(
+                session_id, operation_id, error=str(exc)
+            )
+            raise
+        self.project_manager.complete_session_operation(
+            session_id,
+            operation_id,
+            result_id=result.get("id") if isinstance(result, dict) else None,
+        )
+        return result
+
+    def _resolve_duplicate_cancel(
+        self, session_id: str, operation: Any
+    ) -> dict[str, Any]:
+        """Replay a recorded Stop instead of killing a second time.
+
+        The receipt keeps only the stopped bubble's id (the bubble
+        itself is persisted on the session), so a duplicate resolves
+        it from the transcript. An ``accepted`` receipt means a Stop
+        with this id is still in flight — never run the kill twice.
+        """
+        if operation.status == "completed" and operation.result:
+            return operation.result
+        if operation.status == "completed" and operation.result_id:
+            session = self.project_manager.get_session(session_id)
+            if session is not None:
+                for message in session.messages:
+                    if message.id == operation.result_id:
+                        return message.to_dict()
+        if operation.status == "failed":
+            raise RuntimeError(operation.error or "The Stop already failed")
+        raise TurnActiveError(
+            f"Operation '{operation.operation_id}' is already running",
+            snapshot=self.active_turn_snapshot(session_id) or {},
+        )
+
+    async def _cancel_live_turn(
+        self,
+        *,
+        session_id: str,
+        delegation_id: str,
+        task: asyncio.Task,
+    ) -> dict[str, Any]:
+        """The kill half of :meth:`cancel_turn` (no operation state).
+
+        Cancels the live subtree, skips its pending questions, kills
+        the provider-side work, then awaits the turn task and returns
+        the persisted ``cancelled`` bubble.
+        """
         cancelled_ids: list[str] = []
         if self.job_runner is not None:
             try:

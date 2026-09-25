@@ -494,3 +494,211 @@ async def test_cancel_with_no_bubble_still_raises(tmp_path: Path):
 
     with pytest.raises(RuntimeError, match="stopped bubble was not persisted"):
         await chat.cancel_turn(session_id=session.id)
+
+
+# ---------------------------------------------------------------------------
+# Session state machine (Step 1): a Stop is a mutating command
+# ---------------------------------------------------------------------------
+
+
+async def _seeded_settled_turn(pm, chat, session_name: str):
+    """A turn that already persisted its bubble, still registered live.
+
+    The 2026-09-17 settle race seam: the turn task is done, the active
+    turn is registered, and the latest assistant message belongs to it
+    (so the cancel handshake returns that bubble).
+    """
+    project = pm.get_project("demo")
+    assert project is not None
+    store = await chat.delegation_stores.for_project(project.path)
+    session = pm.create_session("demo", session_name=session_name)
+    session.add_message(role="user", content="q")
+    await store.add(
+        Delegation(
+            agent="orchestrator", task="q", project_name="demo",
+            status="failed", error="boom",
+        )
+    )
+    rec = next(r for r in store.list() if r.status == "failed")
+    session.add_message(
+        role="assistant",
+        content="already replied",
+        agent="orchestrator",
+        metadata={"delegation_id": rec.delegation_id, "turn_final": True},
+    )
+    pm.save_messages(session)
+
+    async def _done():
+        return None
+
+    task = asyncio.ensure_future(_done())
+    await task
+    chat._turn_tasks[session.id] = task
+    chat._register_active_turn(session.id, rec.delegation_id)
+    return session
+
+
+@pytest.mark.asyncio
+async def test_cancel_is_idempotent_by_operation_id(tmp_path: Path):
+    """A double tap replays the recorded bubble: one revision bump, no
+    second kill, and the same stopped bubble back to the client."""
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    chat = _chat_loop(pm, stores, _stub_runtime(), tmp_path)
+    session = await _seeded_settled_turn(pm, chat, "s-dup")
+
+    first = await chat.cancel_turn(
+        session_id=session.id, operation_id="cancel-1", expected_revision=0,
+    )
+    assert first["content"] == "already replied"
+    meta = pm.get_session(session.id)
+    assert meta.revision == 1
+    assert meta.operation_receipts["cancel-1"]["status"] == "completed"
+    assert meta.operation_receipts["cancel-1"]["result_id"] == first["id"]
+
+    # Same operation id again (double tap / retried POST): the receipt
+    # replays the recorded bubble instead of killing twice.
+    second = await chat.cancel_turn(
+        session_id=session.id, operation_id="cancel-1", expected_revision=0,
+    )
+    assert second == first
+    assert pm.get_session(session.id).revision == 1
+
+
+@pytest.mark.asyncio
+async def test_cancel_rejects_a_stale_revision_then_retries_without_one(
+    tmp_path: Path, monkeypatch
+):
+    """A stale Stop is a conflict that changes nothing; the same
+    operation then succeeds without a revision (the UI's bounded
+    refetch-retry, which is safe because a Stop destroys no state)."""
+    from sweave.engine.protocol import ENGINE_HARNESS_NAME
+    from sweave.harness.base import harness_registry
+    from sweave.projects import SessionRevisionConflict
+
+    class _FakeEngineHarness:
+        name = ENGINE_HARNESS_NAME
+
+        async def abort_turn(self, session_id: str) -> bool:
+            return True
+
+    monkeypatch.setitem(
+        harness_registry._harnesses, ENGINE_HARNESS_NAME, _FakeEngineHarness()
+    )
+
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    store = await stores.for_project(tmp_path)
+    chat = _chat_loop(pm, stores, _stub_runtime(), tmp_path)
+    session = pm.create_session("demo", session_name="s-stale")
+
+    turn_task = asyncio.create_task(
+        chat.run_turn(session_id=session.id, user_content="keep going")
+    )
+    chat_rec = await _wait_for_chat_delegation(store)
+    start = asyncio.get_running_loop().time()
+    while True:
+        snap = chat.active_turn_snapshot(session.id)
+        if snap is not None and snap.get("stream_text"):
+            break
+        assert asyncio.get_running_loop().time() - start < 10.0, "turn never started"
+        await asyncio.sleep(0.05)
+
+    before = pm.get_session(session.id).revision
+    with pytest.raises(SessionRevisionConflict):
+        await chat.cancel_turn(
+            session_id=session.id,
+            operation_id="cancel-1",
+            expected_revision=before + 5,
+        )
+    # The conflict is inert: no bump, no receipt, the turn still lives.
+    assert pm.get_session(session.id).revision == before
+    assert "cancel-1" not in pm.get_session(session.id).operation_receipts
+    assert chat.active_turn_snapshot(session.id) is not None
+    assert store.get(chat_rec.delegation_id).status == "running"
+
+    bubble = await chat.cancel_turn(
+        session_id=session.id, operation_id="cancel-1",
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await turn_task
+    assert bubble["metadata"]["cancelled"] is True
+    assert pm.get_session(session.id).revision == before + 1
+
+
+@pytest.mark.asyncio
+async def test_cancel_receipt_survives_a_reload(tmp_path: Path):
+    """The recorded Stop is durable: a duplicate after a restart still
+    replays the bubble instead of killing again."""
+    from sweave.projects import ProjectManager
+
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    chat = _chat_loop(pm, stores, _stub_runtime(), tmp_path)
+    session = await _seeded_settled_turn(pm, chat, "s-restart")
+
+    first = await chat.cancel_turn(
+        session_id=session.id, operation_id="cancel-restart",
+    )
+    reloaded = ProjectManager(base_path=tmp_path / "sweave-home")
+    reloaded.load()
+    receipt = reloaded.get_session_meta(session.id).operation_receipts["cancel-restart"]
+    assert receipt["status"] == "completed"
+    assert receipt["result_id"] == first["id"]
+
+    replay = await chat.cancel_turn(
+        session_id=session.id, operation_id="cancel-restart",
+    )
+    assert replay == first
+    assert pm.get_session(session.id).revision == 1
+
+
+# ---------------------------------------------------------------------------
+# API surface: the cancel route carries the operation protocol
+# ---------------------------------------------------------------------------
+
+
+def test_cancel_route_forwards_operation_and_maps_revision_conflict():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from sweave.projects import SessionRevisionConflict
+    from sweave.web.routers.projects import CancelTurnRequest, api_cancel_session_turn
+
+    bubble = {"id": "a1", "content": "stopped"}
+    loop = SimpleNamespace(cancel_turn=AsyncMock(return_value=bubble))
+    state = SimpleNamespace(chat_loop=loop)
+
+    result = asyncio.run(
+        api_cancel_session_turn(
+            "s1",
+            CancelTurnRequest(operation_id="cancel-1", expected_revision=3),
+            state,
+        )
+    )
+    assert result == {"success": True, "assistant": bubble}
+    loop.cancel_turn.assert_awaited_once_with(
+        session_id="s1", operation_id="cancel-1", expected_revision=3,
+    )
+
+    # Legacy client: no body at all still works (both fields optional).
+    loop.cancel_turn.reset_mock()
+    asyncio.run(api_cancel_session_turn("s1", None, state))
+    loop.cancel_turn.assert_awaited_once_with(session_id="s1")
+
+    # A stale revision answers 409 with a machine-readable shape the UI
+    # keys its bounded retry on (revision_conflict, not turn_active).
+    loop.cancel_turn.side_effect = SessionRevisionConflict(3, 5)
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(
+            api_cancel_session_turn(
+                "s1", CancelTurnRequest(operation_id="cancel-2"), state,
+            )
+        )
+    assert excinfo.value.status_code == 409
+    assert excinfo.value.detail["error"] == "revision_conflict"
+    assert excinfo.value.detail["expected"] == 3
+    assert excinfo.value.detail["current"] == 5
+
