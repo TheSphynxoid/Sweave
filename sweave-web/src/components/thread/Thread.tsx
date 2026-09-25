@@ -460,6 +460,13 @@ interface SweaveCustom {
   timestamp?: string | null;
   delegationId?: string | null;
   mode?: SessionMode | null;
+  /** Envelope facts (plan §2): the turn's context fingerprint, the
+      location it ran in, its write policy, and the base commit it
+      started from. Absent on turns from before per-message capture. */
+  contextEpoch?: string | null;
+  location?: string | null;
+  writePolicy?: string | null;
+  baseCommit?: string | null;
   superseded?: boolean;
   /** Live or persisted reasoning text (chat.thinking / metadata.thinking). */
   thinking?: string | null;
@@ -1291,6 +1298,24 @@ function UserMessage() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
 
+  // The turn's resolved execution envelope, stated in the mode badge's
+  // tooltip: which mode ran it, where, under which write policy, from
+  // which base commit, and the system-context epoch it shares with
+  // other turns of the same context. A pre-capture turn records none of
+  // this, so its tooltip stays the bare mode name.
+  const envelopeFacts = [
+    mode === "direct" ? "Direct" : "Orchestrate",
+    custom.location,
+    custom.writePolicy === "direct_full"
+      ? "writes allowed in the worktree"
+      : custom.writePolicy === "md_only"
+        ? "writes limited to .md docs"
+        : null,
+    custom.baseCommit ? `from ${custom.baseCommit.slice(0, 8)}` : null,
+    custom.contextEpoch ? `epoch ${custom.contextEpoch}` : null,
+  ].filter((part): part is string => typeof part === "string" && part.length > 0);
+  const modeTitle = envelopeFacts.join(" · ");
+
   const startEdit = () => {
     setDraft(threadTextOf(message));
     setEditing(true);
@@ -1365,6 +1390,7 @@ function UserMessage() {
             {mode ? (
               <span
                 className="rounded-full bg-muted px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-muted-foreground"
+                title={modeTitle}
                 data-testid="user-message-mode"
               >
                 {mode === "direct" ? "Direct" : "Orchestrate"}

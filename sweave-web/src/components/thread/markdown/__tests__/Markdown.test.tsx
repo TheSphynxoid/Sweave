@@ -117,6 +117,74 @@ describe("AssistantTextPart", () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// Real-Thread harness for the composer's chrome (notice + turn envelope)
+// ---------------------------------------------------------------------------
+
+/**
+ * The REAL Thread with a fixture runtime and a fixture actions context.
+ *
+ * `useExternalStoreRuntime` is a hook, so the runtime lives in a
+ * component -- calling it from a render helper is the classic
+ * "Invalid hook call" trap. The Composer needs both a QueryClient
+ * (session query) and the actions context, or the tree throws.
+ */
+function ThreadHarness({
+  messages,
+  notice,
+  onDismiss,
+}: {
+  messages: ThreadMessageLike[];
+  notice: string | null;
+  onDismiss: () => void;
+}) {
+  const runtime = useExternalStoreRuntime({
+    messages,
+    isRunning: false,
+    isSendDisabled: false,
+    convertMessage: (m) => m,
+    onNew: async () => {},
+  });
+  const actions: ChatActions = {
+    rerun: async () => {},
+    cancel: async () => {},
+    undo: async () => {},
+    redo: async () => {},
+    notice,
+    dismissNotice: onDismiss,
+  };
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <ChatActionsContext.Provider value={actions}>
+        <Thread />
+      </ChatActionsContext.Provider>
+    </AssistantRuntimeProvider>
+  );
+}
+
+function renderThread(
+  messages: ThreadMessageLike[] = [],
+  notice: string | null = null,
+  onDismiss: () => void = () => {},
+) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <ThreadHarness messages={messages} notice={notice} onDismiss={onDismiss} />
+    </QueryClientProvider>,
+  );
+}
+
+/** A projected user turn, shaped as `projectEntry` hands it over. */
+function turn(id: string, custom: Record<string, unknown>): ThreadMessageLike {
+  return {
+    id,
+    role: "user",
+    content: [{ type: "text", text: `turn ${id}` }],
+    metadata: { custom },
+  } as unknown as ThreadMessageLike;
+}
+
 describe("ChatLab (real-Thread visual test)", () => {
   it("renders the seeded thread inside the real Thread (markdown + code blocks survive)", () => {
     render(<ChatLab />);
@@ -177,50 +245,9 @@ describe("ChatLab (real-Thread visual test)", () => {
 });
 
 describe("Composer stale-revision notice (2026-09-25)", () => {
-  function NoticeThread({
-    notice,
-    onDismiss,
-  }: {
-    notice: string | null;
-    onDismiss: () => void;
-  }) {
-    const runtime = useExternalStoreRuntime({
-      messages: [] as ThreadMessageLike[],
-      isRunning: false,
-      isSendDisabled: false,
-      convertMessage: (m) => m,
-      onNew: async () => {},
-    });
-    const actions: ChatActions = {
-      rerun: async () => {},
-      cancel: async () => {},
-      undo: async () => {},
-      redo: async () => {},
-      notice,
-      dismissNotice: onDismiss,
-    };
-    return (
-      <AssistantRuntimeProvider runtime={runtime}>
-        <ChatActionsContext.Provider value={actions}>
-          <Thread />
-        </ChatActionsContext.Provider>
-      </AssistantRuntimeProvider>
-    );
-  }
-
-  function renderNotice(notice: string | null) {
-    const onDismiss = vi.fn();
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={client}>
-        <NoticeThread notice={notice} onDismiss={onDismiss} />
-      </QueryClientProvider>,
-    );
-    return onDismiss;
-  }
-
   it("renders the notice and dismisses on click", () => {
-    const onDismiss = renderNotice("This session changed elsewhere (revision 7 -> 9).");
+    const onDismiss = vi.fn();
+    renderThread([], "This session changed elsewhere (revision 7 -> 9).", onDismiss);
     const banner = screen.getByTestId("stale-revision-notice");
     expect(banner.textContent).toContain("revision 7 -> 9");
     fireEvent.click(screen.getByTestId("stale-revision-notice-dismiss"));
@@ -228,7 +255,65 @@ describe("Composer stale-revision notice (2026-09-25)", () => {
   });
 
   it("renders nothing when there is no notice", () => {
-    renderNotice(null);
+    renderThread([]);
     expect(screen.queryByTestId("stale-revision-notice")).toBeNull();
+  });
+});
+
+describe("Turn envelope in the thread (2026-09-25)", () => {
+  it("the mode badge states where the turn ran and under which policy", () => {
+    renderThread([
+      turn("t1", {
+        timestamp: null,
+        delegationId: "chat-1",
+        mode: "direct",
+        superseded: false,
+        location: "C:/repo/.worktrees/direct",
+        writePolicy: "direct_full",
+        baseCommit: "abcdef1234567890",
+        contextEpoch: "ep_2429e69a1586",
+      }),
+    ]);
+    const badge = screen.getByTestId("user-message-mode");
+    expect(badge.textContent).toBe("Direct");
+    const title = badge.getAttribute("title") ?? "";
+    expect(title).toContain("C:/repo/.worktrees/direct");
+    expect(title).toContain("writes allowed in the worktree");
+    expect(title).toContain("from abcdef12");
+    expect(title).toContain("epoch ep_2429e69a1586");
+    // A Direct turn is a rollback target, so it offers undo.
+    expect(screen.getByTestId("user-message-undo")).toBeTruthy();
+  });
+
+  it("an Orchestrate turn states the .md-only policy and offers no undo", () => {
+    renderThread([
+      turn("t2", {
+        timestamp: null,
+        delegationId: "chat-2",
+        mode: "orchestrate",
+        superseded: false,
+        location: "C:/repo",
+        writePolicy: "md_only",
+        baseCommit: null,
+        contextEpoch: "ep_111111111111",
+      }),
+    ]);
+    const badge = screen.getByTestId("user-message-mode");
+    const title = badge.getAttribute("title") ?? "";
+    expect(title).toContain("Orchestrate");
+    expect(title).toContain("writes limited to .md docs");
+    expect(title).not.toContain("from ");
+    // The main checkout is not a rollback target (ruling 9).
+    expect(screen.queryByTestId("user-message-undo")).toBeNull();
+  });
+
+  it("a legacy turn (no captured mode) shows neither badge nor undo", () => {
+    renderThread([
+      turn("legacy", { timestamp: null, delegationId: null, superseded: false }),
+    ]);
+    expect(screen.queryByTestId("user-message-mode")).toBeNull();
+    expect(screen.queryByTestId("user-message-undo")).toBeNull();
+    // Editing it is still available: rerun is not gated on undo.
+    expect(screen.getByTestId("user-message-edit")).toBeTruthy();
   });
 });

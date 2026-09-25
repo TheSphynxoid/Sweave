@@ -460,6 +460,17 @@ export function isSuperseded(message: SessionMessage): boolean {
 }
 
 /**
+ * A string field off message metadata, or null.
+ *
+ * Envelope facts are additive and absent on turns from before
+ * per-message capture, so every reader treats null as "not recorded"
+ * rather than failing — same tolerance the projection gives `mode`.
+ */
+export function strOrNull(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+/**
  * Compact tool rows persisted on a message (assistant
  * ``metadata.tools[]``, chat transparency). Validated: entries with
  * a missing/empty callID are dropped; unknown shapes degrade to a
@@ -556,6 +567,13 @@ export function projectEntry(
             : message.metadata?.mode === "orchestrate"
               ? "orchestrate"
               : null,
+        // Envelope facts (plan §2: the turn record carries where it ran
+        // and under which write policy). Absent on turns from before
+        // per-message capture -- the badge then states the mode alone.
+        contextEpoch: strOrNull(message.metadata?.context_epoch),
+        location: strOrNull(message.metadata?.location),
+        writePolicy: strOrNull(message.metadata?.write_policy),
+        baseCommit: strOrNull(message.metadata?.base_commit),
         superseded: isSuperseded(message),
         thinking,
         segments,

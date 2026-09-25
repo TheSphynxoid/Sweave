@@ -12,10 +12,11 @@ Execution progress (2026-09-25):
 - Child worktrees are snapshotted before retirement, and the undo planner now aggregates every active Direct turn in the range, restores pre-turn state, removes trees created in the range, rewinds their kept branches, and rejects external edits or live descendants.
 - Staged undo/redo, replacement-message commit, live-child 409 behavior, and the initial UI affordances are implemented.
 - Step 1 closed 2026-09-25: cancel is a revisioned, `operation_id`-idempotent command with durable receipts, and the UI recovers from a stale-revision conflict by dropping optimistic state, refetching, and notifying (rulings 14-15).
+- Step 2 closed 2026-09-25: the resolved envelope is built once per turn (`sweave/chat/envelope.py`), named by a write policy that shares one table with the runtime's permission map, and recorded as a `turn_envelope` trace event, the turn's user-message facts, and `Session.last_turn_envelope`; the epoch is a fingerprint (rulings 16-17). Legacy pre-capture turns are covered: un-undoable with an explicit reason, migrated in place by a rerun, hidden from the badge/undo affordances, and — new — excluded from the transcript reference together with any staged-undo tail.
 
-Remaining gates: a durable apply cursor for crash-resumable multi-worktree transactions, snapshot retention/GC and an explicit ignored-file policy, engine-history/profile coverage for legacy turns, and broader UI/live verification with a restarted v4 sidecar. No claim of full milestone completion is made yet.
+Remaining gates: a durable apply cursor for crash-resumable multi-worktree transactions, snapshot retention/GC and an explicit ignored-file policy, and broader UI/live verification with a restarted v4 sidecar. No claim of full milestone completion is made yet.
 
-Focused evidence (2026-09-25, refreshed after Step 1): 15 turn-cancel tests (of which 4 cover the operation/revision protocol), 41 state/mode/undo tests, 11 real-Git snapshot tests, 496 frontend Vitest (1 pre-existing theme-token failure, 495 passed), `tsc --noEmit` clean, 14/14 `run.py --check`, and a successful frontend production build. The full Python run is 1,466 passed / 7 unrelated baseline failures.
+Focused evidence (2026-09-25, refreshed after Step 2): 7 envelope tests, 4 legacy-history tests, 15 turn-cancel tests, 41 state/mode/undo tests, 11 real-Git snapshot tests, 85 in the combined lifecycle/transcript run, 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed), `tsc --noEmit` clean, 14/14 `run.py --check`, and a successful frontend production build. The full Python run is 1,481 passed / 7 failures — the same set as the pre-change baseline (2 provider stubs, 4 design/vitest gates, 1 order-dependent flake that passes in isolation), verified by stashing the change and re-running them.
 
 ## Current starting point (verified 2026-09-25)
 
@@ -88,6 +89,22 @@ reference, not a Sweave harness assumption.
     drop the optimistic state it drew for it, refetch the authoritative
     session, and say so once. It never auto-resends user text and never
     replays undo/redo (user ruling 2026-09-25).
+16. The system-context epoch is a FINGERPRINT, not a counter (user ruling
+    2026-09-25): a short stable hash of the envelope's mode, cwd, worktree,
+    write scope, profile and harness. Same epoch = same effective system
+    context; a different epoch = the instructions or the location moved. No
+    durable counter, so nothing drifts across restarts or two clients, and
+    turn order already supplies the ordering a counter would have given.
+    Model and session revision are deliberately NOT epoch inputs: a new turn
+    is not a new system context.
+17. The resolved envelope is recorded in exactly two places: a `turn_envelope`
+    trace event (per turn, on disk) and `Session.last_turn_envelope` (the
+    currently-authoritative envelope, exposed on the session detail). The
+    Delegation schema is NOT bumped — its records stay as they are, and the
+    per-turn facts the UI reads ride the user-message row
+    (`context_epoch`/`profile`/`harness`/`location`/`write_policy`/
+    `base_commit`). A pre-capture session simply has no envelope and no facts;
+    migration is lazy, and nothing rewrites old rows.
 
 ## Goal state
 
@@ -269,13 +286,22 @@ Step 0 findings (baseline recorded 2026-09-25):
   compatibility endpoint superseded by per-message mode capture (Step 2),
   not a conversation transition.
 
-### Step 2: Per-message mode and turn envelope (1 session) — partial
+### Step 2: Per-message mode and turn envelope (1 session) — complete
 
 - Move mode capture to the submitted user turn.
 - Build one envelope per turn and render it in records/traces/UI.
 - Re-resolve current profile, cwd, and permissions on every provider turn.
 - Done gate: Orchestrate -> Direct -> Orchestrate retains one session/history
   and uses the correct location/profile on each next turn.
+- Closed 2026-09-25 (rulings 16-17): `sweave/chat/envelope.py` resolves the
+  envelope once per turn in `_run_turn_body`; the `write_policy` it names
+  comes from the same table the runtime applies (`ORCHESTRATOR_WRITE_POLICIES`),
+  so the recorded name cannot describe a map that was not used. Recorded on
+  the `turn_envelope` trace event, the turn's user-message facts, and
+  `Session.last_turn_envelope`. Legacy coverage: a pre-capture turn is
+  honestly un-undoable, gets migrated in place by a rerun, shows no mode
+  badge/undo affordance, and — with staged-undo tails — is excluded from the
+  prompt's transcript reference.
 
 ### Step 3: Worktree snapshot ledger (1.5 sessions) — partial
 
@@ -318,9 +344,12 @@ Current status against the code (2026-09-25):
   receipts are durable across a reload, a stale command is inert (no bump, no
   receipt), and the UI drops optimistic state + refetches + says so on a
   revision conflict (ruling 15).
-- Step 2 is partial: per-message mode and the v4 `turn_id`/`mode`/
-  `project_dir`/`write_scope` envelope are wired; full profile/epoch
-  observability and legacy-history coverage remain open.
+- Step 2 is complete: per-message mode, the v4 `turn_id`/`mode`/
+  `project_dir`/`write_scope` wire envelope, and the resolved envelope's
+  observability (trace + session detail + per-turn facts, fingerprint epoch)
+  are all wired, and legacy pre-capture history is covered on both sides
+  (server: un-undoable, rerun-migrated, never leaked into the prompt
+  reference; UI: no mode badge, no undo affordance).
 - Step 3 is partial: the ledger, restore/remove, created-worktree metadata,
   external-change guard, and main-checkout protection are implemented;
   retention/GC and the explicit ignored-file policy remain open.
@@ -334,8 +363,8 @@ Current status against the code (2026-09-25):
   authoritative staged rendering, and stale-revision recovery are wired;
   migration and a live v4 mode-switch/undo/redo scenario remain open.
 
-Next step in order: Step 2's remaining observability/legacy-history gate, or
-Step 3's retention/GC + ignored-file policy — whichever the user picks.
+Next step in order: Step 3's retention/GC + explicit ignored-file policy (the
+only items Step 3 still lacks), or Step 4's crash-resumable apply cursor.
 
 ## Explicit non-goals
 
@@ -371,10 +400,15 @@ Resolved during execution:
   sidecar tests.
 - The snapshot manifest/restore format is implemented for Direct and child
   worktrees.
+- Migration behavior for sessions created before per-message mode capture:
+  LAZY, and that is the ruling. Nothing rewrites old rows; a pre-capture turn
+  stays readable and rerunnable, a rerun migrates the row it touches in
+  place, undo refuses it with an explicit reason (no ledger exists), and the
+  UI shows no mode badge or undo affordance for it. The envelope/facts
+  columns are simply absent, so every reader treats null as "not recorded".
 
 Still open:
 
 - Retention/GC and hidden-ref policy for snapshots.
-- Migration behavior for sessions created before per-message mode capture.
 - Server-side commit-range detection when a turn changes the branch.
 - Crash-resumable application of a multi-worktree rollback.

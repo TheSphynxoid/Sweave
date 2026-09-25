@@ -59,6 +59,12 @@ export interface SessionSummary {
   orchestrator_session_id: string | null;
   revision?: number;
   undo_state?: Record<string, unknown> | null;
+  /** The resolved execution envelope of the most recent turn (plan §2):
+   * mode, profile, harness, model, cwd/worktree/branch, base commit,
+   * write scope + policy, permission roots, session revision, engine
+   * binding, and the system-context epoch fingerprint. Null for a
+   * session that has not run a turn since this shape existed. */
+  last_turn_envelope?: Record<string, unknown> | null;
   mode?: SessionMode;
   direct_worktree_path?: string | null;
   direct_branch?: string | null;
