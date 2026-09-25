@@ -14,9 +14,46 @@ Execution progress (2026-09-25):
 - Step 1 closed 2026-09-25: cancel is a revisioned, `operation_id`-idempotent command with durable receipts, and the UI recovers from a stale-revision conflict by dropping optimistic state, refetching, and notifying (rulings 14-15).
 - Step 2 closed 2026-09-25: the resolved envelope is built once per turn (`sweave/chat/envelope.py`), named by a write policy that shares one table with the runtime's permission map, and recorded as a `turn_envelope` trace event, the turn's user-message facts, and `Session.last_turn_envelope`; the epoch is a fingerprint (rulings 16-17). Legacy pre-capture turns are covered: un-undoable with an explicit reason, migrated in place by a rerun, hidden from the badge/undo affordances, and — new — excluded from the transcript reference together with any staged-undo tail.
 
-Remaining gates: a durable apply cursor for crash-resumable multi-worktree transactions, snapshot retention/GC and an explicit ignored-file policy, and broader UI/live verification with a restarted v4 sidecar. No claim of full milestone completion is made yet.
+Remaining gates: a durable apply cursor for crash-resumable multi-worktree transactions, snapshot retention/GC and an explicit ignored-file policy, and the two live findings below. No claim of full milestone completion is made yet.
 
-Focused evidence (2026-09-25, refreshed after Step 2): 7 envelope tests, 4 legacy-history tests, 15 turn-cancel tests, 41 state/mode/undo tests, 11 real-Git snapshot tests, 85 in the combined lifecycle/transcript run, 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed), `tsc --noEmit` clean, 14/14 `run.py --check`, and a successful frontend production build. The full Python run is 1,481 passed / 7 failures — the same set as the pre-change baseline (2 provider stubs, 4 design/vitest gates, 1 order-dependent flake that passes in isolation), verified by stashing the change and re-running them.
+Live gate (2026-09-25, scratch git repo in temp as the blast zone; real provider
+turns, server restarted on the new code):
+
+- PASS: a Direct turn spawns a **v4** sidecar, resolves the envelope
+  (worktree cwd, `base_commit` = the pre-turn head, `direct_full`, epoch), writes
+  only inside the session worktree, and leaves the main checkout untouched.
+- PASS: staged undo hides the tail, restores the tree, carries the prompt for
+  the composer, and creates no revert commit; redo restores exactly; the
+  replacement message commits the rollback, clears the staged state, and keeps
+  the same context epoch.
+- PASS: an Orchestrate turn in the SAME session runs in the main checkout with
+  no worktree/branch/write_scope/base commit, `md_only`, a MOVED epoch, and ONE
+  durable engine session across the switch (no rotation).
+- PASS: a Stop with a stale revision answers 409 `revision_conflict` and leaves
+  the turn running; the same operation id retried without a revision stops it.
+- FIXED (P0, found live): undo's commit calls `/revert` with `before_message` =
+  the first user message when the undone range starts at turn 1. `historyForRun`
+  then sliced the LIVE prompt out of the request, so the provider got
+  `messages: []` and **every later turn in that engine session 400'd, forever**
+  (the pointer is never cleared). Reproduced with no Sweave code involved
+  (fresh `/run` -> `/revert(before_message=first)` -> `/run` = 400).
+  `historyForRun(session, liveMessageId)` now keeps the live prompt whatever the
+  pointer says; 7 hermetic Node tests pin it. The already-broken live session
+  recovered on the next turn with no manual repair and no rotation.
+- OPEN (found live, mechanism not yet pinned): that same Stop persisted
+  `[chat error: engine_failed_before_work: provider_error: user-abort]` instead
+  of the `cancelled` "stopped by user" bubble. Trace evidence: `turn_killed`
+  reported `abort_failed:sidecar_rejected` and the error bubble was persisted
+  ~20ms BEFORE the kill returned, so the turn died of its own provider error
+  rather than through the cancel handshake. Two candidates: the abort is
+  rejected (so `_cancel_finalise` never runs) and/or the routing at
+  `loop.py:3198`, which is gated on the `[chat error:` prefix the real engine
+  path does not produce (the unit stub bakes the prefix in, which is why
+  `test_abort_failure_under_cancel_routes_to_stopped_bubble` never caught it).
+  No data loss and no hole in the thread; the deviation is the bubble's shape.
+  Repro: a live turn + Stop within the first seconds of provider work.
+
+Focused evidence (2026-09-25, refreshed after Step 2): 7 envelope tests, 4 legacy-history tests, 15 turn-cancel tests, 41 state/mode/undo tests, 11 real-Git snapshot tests, 85 in the combined lifecycle/transcript run, 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed), `tsc --noEmit` clean, 14/14 `run.py --check`, and a successful frontend production build. The full Python run is 1,481 passed / 7 failures — the same set as the pre-change baseline (2 provider stubs, 4 design/vitest gates, 1 order-dependent flake that passes in isolation), verified by stashing the change and re-running them. Node sidecar: 27 tests (17 search, 7 revert/live-prompt, 3 tools-search); the engine suites are `node --test "test/*.test.mjs"` (the bare `node --test test/` form matches nothing in this Node build).
 
 ## Current starting point (verified 2026-09-25)
 
