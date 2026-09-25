@@ -1,0 +1,355 @@
+# Session lifecycle, turn envelopes, and worktree undo/redo
+
+Status: in progress (2026-09-25)
+
+This is the plan of record for the current execution track. It covers the
+session/mode/worktree lifecycle discovered while investigating
+`Sweave-20260920-220744-890f9b`.
+
+Execution progress (2026-09-25):
+- Per-message Orchestrate/Direct capture, durable session revisions/operation receipts, and the v4 turn envelope are wired and covered by focused tests.
+- The lossless Git snapshot store covers tracked, staged, unstaged, untracked, ignored, deleted, index, and linked-worktree state; it excludes its own ledger root and imports independently of the runtime package.
+- Child worktrees are snapshotted before retirement, and the undo planner now aggregates every active Direct turn in the range, restores pre-turn state, removes trees created in the range, rewinds their kept branches, and rejects external edits or live descendants.
+- Staged undo/redo, replacement-message commit, live-child 409 behavior, and the initial UI affordances are implemented.
+
+Remaining gates: revision/idempotency coverage for cancel and UI stale-state recovery, a durable apply cursor for crash-resumable multi-worktree transactions, snapshot retention/GC and an explicit ignored-file policy, engine-history/profile coverage for legacy turns, and broader UI/live verification with a restarted v4 sidecar. No claim of full milestone completion is made yet.
+
+Focused evidence (2026-09-25): 11 lifecycle/snapshot tests, 95 engine protocol/chat/retry/tool tests, 18 job-runner tests, 74 targeted frontend tests, 14/14 `run.py --check`, and a successful frontend production build. The full Python run is 1,466 passed / 7 unrelated baseline failures.
+
+## Current starting point (verified 2026-09-25)
+
+The current code has the following durable lifecycle primitives:
+
+- `Session.orchestrator_session_id` survives turns and restarts
+  (`sweave/projects.py:204`, `sweave/chat/loop.py:2653-2656`).
+- Engine sessions have durable journals and a history pointer
+  (`sweave-engine/src/sessions.js:276-310`).
+- `/run` receives a per-run `cwd`, permission map, model, and optional
+  `write_scope`; the current v4 contract adds `turn_id`, `mode`, and
+  `project_dir` (`sweave/harness/engine.py:511-561`).
+- The legacy session-level `PATCH /api/sessions/{id}/mode` remains, but
+  per-message mode is now the authoritative turn-selection path.
+- The Direct worktree now has snapshot, restore, conflict, and staged
+  undo/redo lifecycle coverage (`sweave/workspace/snapshots.py`,
+  `sweave/chat/loop.py:437-737`).
+- Rerun/edit remains a separate branch/supersede operation; it is not
+  silently converted into staged undo.
+- The existing `docs/M2_1_FOLLOWUP_PLAN.md:153-225` undo section remains
+  superseded by this plan.
+
+The OpenCode research used here is OpenCode Standalone only. Sweave's
+active harness is `sweave-engine`; the standalone product is a behavioral
+reference, not a Sweave harness assumption.
+
+## Locked rulings
+
+1. Mode selection is per submitted user message, matching the OpenCode
+   Standalone user-message agent-selection model, not a server-authoritative
+   session default. The composer selection is captured with that message;
+   changing the selection later cannot alter an active or submitted turn.
+2. Primary mode switching does not create a new Sweave conversation or
+   engine conversation. One durable session/history remains.
+3. Mode, agent profile, permissions, and location are resolved into a
+   turn-scoped execution envelope at the safe boundary before each provider
+   turn. Old context remains history; the current envelope is authoritative.
+4. Only child/specialist runs are fresh delegated sessions. They are not the
+   model for primary mode switching.
+5. Undo targets an arbitrary user message; the latest-message action is a
+   convenience shortcut. Repeated undo simply moves the active boundary
+   farther back.
+6. Undo is staged. Redo is available only before the next user message.
+7. Submitting a new message after undo commits the rollback. The old work is
+   absent from the active conversation and active Git branch history; no
+   revert commit is created. Hidden recovery data may retain it losslessly.
+8. Snapshot every isolated worktree turn, including committed and
+   uncommitted state. Do not force a commit merely to create an undo point.
+9. Orchestrate turns running in the main project checkout are protected and
+   are not undoable in this milestone.
+10. Undoing a parent chat turn rolls back every child worktree touched by
+    that turn as one transaction. Independent child undo is not in scope.
+11. The UI may render optimistic state, but the server owns every durable
+    transition, ordering, comparison, and side effect.
+12. Undo during a live turn is rejected with the existing conflict/409
+    contract; it is not queued behind the turn.
+13. Settled child worktrees are snapshotted before the existing removal step;
+    the worktree may then be removed, and undo/redo recreates it from the
+    immutable snapshot.
+
+## Goal state
+
+A user can submit alternating Orchestrate and Direct messages in one
+conversation. The same Sweave session and engine history remain, while each
+turn runs with the correct mode, cwd/worktree, profile, and permissions.
+A user can undo any user message, optionally redo before continuing, and
+then replace the undone branch with a new message. The active worktree and
+active Git history exactly match the selected branch; recovery data remains
+lossless but invisible to normal history.
+
+## Feature design
+
+### 1. Server-authoritative session state machine
+
+Introduce a monotonically increasing session revision and operation IDs for
+mutating commands. Mode selection, send, retry, edit, undo, redo, and cancel
+carry an expected revision. The server accepts the first valid transition,
+commits it durably, and returns the new revision/event sequence. Duplicate
+operations are idempotent; stale operations receive a conflict response and
+the UI refetches authoritative state.
+
+The UI may optimistically show a provisional bubble or staged undo, but it
+never decides whether a branch, worktree, permission, or commit transition
+committed.
+
+### 2. Per-message mode and per-turn execution envelope
+
+Replace the current session-level mode mutation as the authoritative path.
+The send request carries the selected mode for that message. The server
+persists it on the user turn/message metadata and builds one execution
+envelope containing:
+
+- mode and effective agent profile
+- model selection
+- cwd/worktree identity and base commit
+- project/permission scope
+- write scope
+- conversation branch/revision
+- turn and session identifiers
+
+The engine receives the current envelope on every run. The current profile
+is rebuilt at the safe provider-turn boundary; a mode switch does not mint a
+new engine session. A system-context revision/epoch may record instruction
+or location changes, but the user conversation/session remains unchanged.
+
+The mode toggle in the UI becomes a composer draft selection. It is captured
+when the user submits, and the current turn displays the captured mode.
+
+### 3. Worktree snapshot ledger
+
+Introduce a server/engine-owned snapshot record for every isolated turn:
+
+- worktree identity and branch
+- base and resulting commit
+- tracked diff and index state
+- untracked files
+- ignored files within the session's supported snapshot scope
+- deletions, renames, and modes
+- parent turn/branch identity
+
+Snapshots are immutable and retained until an explicit retention policy
+expires them. The active worktree is never restored by mutating an unrelated
+checkout. Dirty external changes are detected and never silently discarded.
+Settled child worktrees follow the existing remove-after-settle lifecycle:
+capture the immutable snapshot first, then remove the checkout; undo/redo
+recreates the checkout from that snapshot when needed.
+
+The ledger records commit ranges separately from snapshots. If a turn
+created commits, undo moves the active branch pointer to the pre-turn commit;
+if it did not, undo restores the tree snapshot. A revert commit is never
+created.
+
+### 4. Staged undo/redo transaction
+
+Undo is a durable staged operation, not a branch creation:
+
+1. Validate the target user message, session revision, worktree ownership,
+   and idle turn state.
+2. Capture/resolve the pre-target conversation boundary and all touched
+   worktree snapshots.
+3. Move the active view/pointer to the boundary and restore the worktrees.
+4. Put the removed user prompt into the composer for edit/resend.
+5. Keep the old branch and snapshots available for redo/recovery.
+
+Redo before a new message restores the exact prior worktree, commit pointer,
+and active conversation boundary. It creates no new commit.
+
+The next submitted message atomically:
+
+1. commits the staged rollback,
+2. removes the undone tail from the active conversation,
+3. moves the active branch to the pre-turn commit/tree,
+4. appends the replacement message and runs it.
+
+After this commit, normal redo is unavailable. Hidden recovery/audit data is
+retained according to the snapshot retention policy.
+
+A parent turn transaction includes the parent Direct worktree and every child
+worktree touched by that turn. The main project checkout is never a target of
+this transaction.
+
+### 5. Retry, edit, and undo separation
+
+Retry and edit remain branch/supersede operations on the same Sweave session:
+
+- retry creates a new attempt while retaining the old branch as superseded;
+- edit appends/forks a revision at the target user message;
+- history sent to the engine is projected from the active branch only.
+
+Undo is different: it stages a reversible rollback and is committed only by
+the next user message. No implementation may silently turn undo into a
+normal retry or vice versa.
+
+### 6. Permission scope and stream state
+
+Permission configuration is derived from the current turn envelope. Grants
+are scoped to the active agent/profile and worktree/location, and cannot
+leak across a mode or worktree transition. A pending permission is a
+server-side turn state that blocks tool execution and resumes exactly once.
+The UI cannot advance the turn by optimistically completing a permission
+request.
+
+### 7. Recovery and observability
+
+Persist enough state to reconstruct:
+
+- active branch and conversation boundary
+- staged undo/redo operation
+- current mode/envelope
+- worktree snapshot identities
+- last committed revision
+
+Expose trace/WS events for envelope resolution, snapshot capture, staged
+undo, redo, commit, conflict, and recovery. Session detail should show the
+active mode/location and whether a rollback is staged without exposing
+hidden recovery history as normal conversation content.
+
+## Implementation sequence and gates
+
+### Step 0: Contract and Git probes (0.5 session) — complete
+
+- Verify the current engine can change `cwd`, profile, and permissions per
+  `/run` while retaining one journal.
+- Probe Git snapshot/restore for tracked, untracked, ignored, deleted, and
+  committed states on Windows worktrees.
+- Decide the additive engine protocol shape/version bump.
+- Done gate: hermetic contract tests and a real-git probe demonstrate exact
+  restore and active-history rewind.
+
+Step 0 findings (baseline recorded 2026-09-25):
+
+- Existing focused gates pass: 118 Python engine/protocol tests, 11
+  Direct/rerun/edit chat tests, 2 real-Git worktree tests, and 20 Node
+  search/permission tests. Engine syntax checks also pass.
+- A real linked-worktree probe captured branch, staged diff, binary diff,
+  index, untracked, and ignored inventory successfully.
+- `/run` already carries a fresh `cwd`; persistent `always` grants are
+  process-global and keyed only by engine session, so they can cross mode
+  or location transitions. The envelope must add an explicit grant scope.
+- The native engine journal has a history pointer but no file snapshot,
+  redo, or staged transaction. The ledger belongs in Sweave, with the
+  existing engine revert pointer reused only for the committed history cut.
+- Protocol validation currently ignores unknown fields, so the envelope
+  needs an explicit versioned contract rather than an unvalidated additive
+  field.
+
+### Step 1: Server state/revision protocol (1 session) — partial
+
+- Add session revision, operation IDs, compare-and-swap transitions, and
+  idempotent command handling.
+- Make mode/send/rerun/undo/redo/cancel use the server state machine.
+- Done gate: stale/duplicate/out-of-order command tests, restart tests, and
+  existing busy-guard behavior.
+
+### Step 2: Per-message mode and turn envelope (1 session) — partial
+
+- Move mode capture to the submitted user turn.
+- Build one envelope per turn and render it in records/traces/UI.
+- Re-resolve current profile, cwd, and permissions on every provider turn.
+- Done gate: Orchestrate -> Direct -> Orchestrate retains one session/history
+  and uses the correct location/profile on each next turn.
+
+### Step 3: Worktree snapshot ledger (1.5 sessions) — partial
+
+- Add immutable per-turn snapshot creation and retention.
+- Record commit ranges and restore exact active tree state.
+- Exclude/protect the main checkout from rollback.
+- Done gate: real-Git tests for commits, untracked/ignored files, dirty
+  trees, and parent/child worktree transactions.
+
+### Step 4: Staged undo/redo (1.5 sessions) — partial
+
+- Add server-side undo/redo commands and durable staged state.
+- Implement target lookup, composer restoration, redo-before-submit, and
+  atomic commit-on-next-message.
+- Ensure the active branch contains neither the undone work nor an undo
+  commit.
+- Done gate: full lifecycle tests including two consecutive undos, redo,
+  replacement message, restart, and live-turn 409.
+
+### Step 5: Retry/edit/permission integration (1 session) — partial
+
+- Keep retry/edit branch semantics separate from staged undo.
+- Scope permission grants and pending asks to the turn/location envelope.
+- Add recovery and conflict events.
+- Done gate: branch isolation, permission leakage, and stream-hold tests.
+
+### Step 6: UI/API contracts and migration (1 session) — partial
+
+- Replace the session-mode mutation UX with per-message mode capture.
+- Add undo/redo affordances and authoritative staged-state rendering.
+- Migrate old sessions lazily; mark old worktrees/snapshots without
+  destroying them.
+- Done gate: UI unit tests, frontend build, smoke check, and a live
+  mode-switch/undo/redo scenario.
+
+Current status against the code (2026-09-25):
+
+- Step 1 is partial: send, rerun, undo, and redo use revisions and operation
+  receipts; the cancel endpoint still uses the legacy turn contract, and UI
+  stale-revision recovery is not implemented.
+- Step 2 is partial: per-message mode and the v4 `turn_id`/`mode`/
+  `project_dir`/`write_scope` envelope are wired; full profile/epoch
+  observability and legacy-history coverage remain open.
+- Step 3 is partial: the ledger, restore/remove, created-worktree metadata,
+  external-change guard, and main-checkout protection are implemented;
+  retention/GC and the explicit ignored-file policy remain open.
+- Step 4 is partial: staged undo/redo, descendant aggregation, branch rewind,
+  replacement commit, and live-descendant rejection are implemented; the
+  crash-resumable apply cursor, restart/two-undo gates, and live-turn gate
+  remain open.
+- Step 5 is partial: retry/edit remain separate and engine grants are scoped;
+  recovery/conflict events and the full stream-hold matrix remain open.
+- Step 6 is partial: composer mode capture, undo/redo affordances, and
+  authoritative staged rendering are wired; migration, stale-revision
+  recovery, and a live v4 mode-switch/undo/redo scenario remain open.
+
+## Explicit non-goals
+
+- No new user session for primary mode switches.
+- No OpenCode harness migration or OpenCode Standalone file-state
+  compatibility layer.
+- No undo of main-checkout Orchestrate turns.
+- No independent child-worktree undo.
+- No forced commit, merge, push, or automatic PR creation.
+- No destructive Git garbage collection as part of undo/redo.
+- No UI-only branch, permission, or commit authority.
+
+## Risks
+
+- Git snapshots must cover more than `git diff`; untracked and ignored state
+  is required for losslessness.
+- Hidden recovery data needs a retention/GC policy that does not invalidate
+  redo or audit guarantees.
+- Engine protocol changes must be additive and versioned coherently with the
+  frozen protocol policy.
+- Existing dirty worktrees and concurrent lanes must not be mistaken for
+  session-owned rollback state.
+- A staged undo crossing a mode/location change must be rejected or resolved
+  explicitly, never applied to the wrong worktree.
+
+## Technical follow-ups
+
+Resolved during execution:
+
+- The v4 wire envelope carries `turn_id`, `mode`, `project_dir`, and
+  `write_scope` without rotating the durable engine session.
+- Per-run `cwd` variation and journal continuity are covered by the real
+  sidecar tests.
+- The snapshot manifest/restore format is implemented for Direct and child
+  worktrees.
+
+Still open:
+
+- Retention/GC and hidden-ref policy for snapshots.
+- Migration behavior for sessions created before per-message mode capture.
+- Server-side commit-range detection when a turn changes the branch.
+- Crash-resumable application of a multi-worktree rollback.

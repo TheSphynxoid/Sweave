@@ -34,6 +34,9 @@ class MessageCreate:
     tool_name: str | None = None
     tool_args: dict | None = None
     tool_result: str | None = None
+    mode: str | None = None
+    operation_id: str | None = None
+    expected_revision: int | None = None
 
 
 @dataclass
@@ -195,6 +198,7 @@ def _session_summary(s) -> dict:
         "created_at": s.created_at.isoformat(),
         "updated_at": s.updated_at.isoformat(),
         "message_count": s.message_count,
+        "revision": getattr(s, "revision", 0),
         "child_count": len(s.children),
         "memory_bank": s.memory_bank,
     }
@@ -273,6 +277,7 @@ async def add_message(session_id: str, message: MessageCreate) -> dict:
         tool_name=message.tool_name,
         tool_args=message.tool_args,
         tool_result=message.tool_result,
+        **({"metadata": {"mode": message.mode}} if message.mode else {}),
     )
     return msg.to_dict()
 

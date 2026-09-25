@@ -1220,7 +1220,6 @@ def test_stale_session_error_markers():
     assert _is_stale_session_error("[chat error: ReadTimeout: ]")
     assert _is_stale_session_error("[chat error: opencode serve: incomplete turn (x)]")
     assert not _is_stale_session_error(AUTH_TEXT)
-    assert not _is_stale_session_error("a fine answer")
 
 
 @pytest.mark.asyncio

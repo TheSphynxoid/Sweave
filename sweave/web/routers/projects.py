@@ -30,7 +30,12 @@ from sweave.api.projects import (
     set_session_mode,
     update_permission_roots,
 )
-from sweave.chat.loop import TurnActiveError
+from sweave.chat.loop import (
+    TurnActiveError,
+    UndoConflict,
+    UndoNotAvailable,
+)
+from sweave.projects import SessionRevisionConflict
 from sweave.web.deps import get_state
 from sweave.web.state import AppState
 
@@ -531,15 +536,26 @@ async def api_add_message(
     # user bubbles). Non-user roles (system, tool, assistant) keep the
     # legacy persist-only contract.
     if message.role == "user" and state.chat_loop is not None:
+        if message.mode is not None and message.mode not in {"orchestrate", "direct"}:
+            raise HTTPException(400, f"Unknown turn mode: {message.mode!r}")
         try:
-            assistant_msg = await state.chat_loop.run_turn(
-                session_id=session_id,
-                user_content=message.content,
-            )
+            turn_kwargs = {
+                "session_id": session_id,
+                "user_content": message.content,
+            }
+            if message.mode is not None:
+                turn_kwargs["mode"] = message.mode
+            if message.operation_id is not None:
+                turn_kwargs["operation_id"] = message.operation_id
+            if message.expected_revision is not None:
+                turn_kwargs["expected_revision"] = message.expected_revision
+            assistant_msg = await state.chat_loop.run_turn(**turn_kwargs)
             return {
                 "success": True,
                 "assistant": assistant_msg,
             }
+        except SessionRevisionConflict as e:
+            raise HTTPException(409, str(e)) from e
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
         except TurnActiveError as e:
@@ -570,6 +586,9 @@ class RerunRequest(BaseModel):
     from_message_id: str
     # New user content (edit). Omitted/null = pure retry of the same text.
     content: Optional[str] = None
+    mode: Optional[Literal["orchestrate", "direct"]] = None
+    operation_id: Optional[str] = None
+    expected_revision: Optional[int] = None
 
 
 @router.post("/api/sessions/{session_id}/rerun")
@@ -587,12 +606,21 @@ async def api_rerun_turn(
     if state.chat_loop is None:
         raise HTTPException(500, "chat loop unavailable")
     try:
-        assistant_msg = await state.chat_loop.rerun_turn(
-            session_id=session_id,
-            from_message_id=request.from_message_id,
-            content=request.content,
-        )
+        rerun_kwargs = {
+            "session_id": session_id,
+            "from_message_id": request.from_message_id,
+            "content": request.content,
+        }
+        if request.mode is not None:
+            rerun_kwargs["mode"] = request.mode
+        if request.operation_id is not None:
+            rerun_kwargs["operation_id"] = request.operation_id
+        if request.expected_revision is not None:
+            rerun_kwargs["expected_revision"] = request.expected_revision
+        assistant_msg = await state.chat_loop.rerun_turn(**rerun_kwargs)
         return {"success": True, "assistant": assistant_msg}
+    except SessionRevisionConflict as e:
+        raise HTTPException(409, str(e)) from e
     except ValueError as e:
         raise HTTPException(404, str(e)) from e
     except TypeError as e:
@@ -601,6 +629,80 @@ async def api_rerun_turn(
         raise _turn_active_409_err(e) from e
     except Exception as e:  # noqa: BLE001
         raise HTTPException(500, f"chat loop error: {e}") from e
+
+
+class UndoRequest(BaseModel):
+    message_id: str
+    operation_id: Optional[str] = None
+    expected_revision: Optional[int] = None
+
+
+class RedoRequest(BaseModel):
+    operation_id: Optional[str] = None
+    expected_revision: Optional[int] = None
+
+
+@router.post("/api/sessions/{session_id}/undo")
+async def api_undo_turn(
+    session_id: str,
+    request: UndoRequest,
+    state: AppState = Depends(get_state),
+):
+    if state.chat_loop is None:
+        raise HTTPException(500, "chat loop unavailable")
+    try:
+        result = await state.chat_loop.undo_turn(
+            session_id=session_id,
+            message_id=request.message_id,
+            operation_id=request.operation_id,
+            expected_revision=request.expected_revision,
+        )
+    except SessionRevisionConflict as e:
+        raise HTTPException(409, str(e)) from e
+    except UndoConflict as e:
+        raise HTTPException(409, str(e)) from e
+    except TurnActiveError as e:
+        raise _turn_active_409_err(e) from e
+    except UndoNotAvailable as e:
+        raise HTTPException(400, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+    await state.publish(
+        "session.undo_changed",
+        {"id": session_id, "status": "staged"},
+    )
+    return {"success": True, **result}
+
+
+@router.post("/api/sessions/{session_id}/redo")
+async def api_redo_turn(
+    session_id: str,
+    request: RedoRequest,
+    state: AppState = Depends(get_state),
+):
+    if state.chat_loop is None:
+        raise HTTPException(500, "chat loop unavailable")
+    try:
+        result = await state.chat_loop.redo_turn(
+            session_id=session_id,
+            operation_id=request.operation_id,
+            expected_revision=request.expected_revision,
+        )
+    except SessionRevisionConflict as e:
+        raise HTTPException(409, str(e)) from e
+    except UndoConflict as e:
+        raise HTTPException(409, str(e)) from e
+    except TurnActiveError as e:
+        raise _turn_active_409_err(e) from e
+    except UndoNotAvailable as e:
+        raise HTTPException(400, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+    await state.publish(
+        "session.undo_changed",
+        {"id": session_id, "status": "cleared"},
+    )
+    return {"success": True, **result}
 
 
 # ---------------------------------------------------------------------------

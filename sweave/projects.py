@@ -37,6 +37,27 @@ MESSAGES_SUFFIX = ".messages.jsonl"
 BODY_CACHE_CAP = 50
 
 
+class SessionRevisionConflict(ValueError):
+    def __init__(self, expected: int, actual: int) -> None:
+        super().__init__(
+            f"Session revision conflict: expected {expected}, current {actual}"
+        )
+        self.expected = expected
+        self.actual = actual
+
+
+@dataclass
+class SessionOperation:
+    operation_id: str
+    revision: int
+    kind: str
+    duplicate: bool
+    status: str
+    result_id: str | None = None
+    result: dict[str, Any] | None = None
+    error: str | None = None
+
+
 @dataclass
 class Message:
     """A single message in a session conversation."""
@@ -195,6 +216,9 @@ class Session:
     # never fault bodies. Synced on load/append/rewrite; when bodies
     # are resident, len(messages) is truth and the manager heals drift.
     message_count: int = 0
+    revision: int = 0
+    operation_receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    undo_state: dict[str, Any] | None = None
 
     def __post_init__(self):
         if not self.memory_bank:
@@ -223,9 +247,15 @@ class Session:
         self.updated_at = datetime.now()
         return child
 
-    def to_dict(self, include_messages: bool = True) -> dict:
+    def to_dict(
+        self, include_messages: bool = True, *, include_hidden: bool = False
+    ) -> dict:
         if include_messages:
-            messages = [m.to_dict() for m in self.messages]
+            messages = [
+                m.to_dict()
+                for m in self.messages
+                if include_hidden or not m.metadata.get("undo_hidden")
+            ]
             count = len(self.messages)
         else:
             messages = None
@@ -247,6 +277,8 @@ class Session:
             "memory_bank": self.memory_bank,
             "schema_version": self.schema_version,
             "message_count": count,
+            "revision": self.revision,
+            "undo_state": self.undo_state,
             "orchestrator_session_id": self.orchestrator_session_id,
             "last_memory_recall_ts": (
                 self.last_memory_recall_ts.isoformat()
@@ -258,7 +290,9 @@ class Session:
 
     def meta_dict(self) -> dict:
         """Meta-only shape: what ``{id}.json`` stores (no bodies)."""
-        return self.to_dict(include_messages=False)
+        data = self.to_dict(include_messages=False)
+        data["operation_receipts"] = self.operation_receipts
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "Session":
@@ -293,6 +327,9 @@ class Session:
             memory_bank=data.get("memory_bank", ""),
             schema_version=data.get("schema_version", 1),
             message_count=data.get("message_count", len(embedded)),
+            revision=int(data.get("revision", 0)),
+            operation_receipts=dict(data.get("operation_receipts", {})),
+            undo_state=data.get("undo_state"),
             orchestrator_session_id=data.get("orchestrator_session_id"),
             last_memory_recall_ts=last_recall,
             last_git_snapshot=data.get("last_git_snapshot"),
@@ -585,6 +622,13 @@ class ProjectManager:
         session_file = sessions_dir / f"{session.id}.json"
         return session_file, self._messages_path(session_file)
 
+    def _save_session_meta_locked(self, session: Session) -> None:
+        if session.id in self._bodies:
+            session.message_count = len(session.messages)
+        session.updated_at = datetime.now()
+        session_file, _ = self._session_paths(session)
+        atomic_write_json_sync(session_file, session.meta_dict())
+
     def save_session(self, session: Session):
         """Save session META only (atomic, per-project lock).
 
@@ -594,12 +638,77 @@ class ProjectManager:
         are resident the count is healed from the list first, so the
         meta never drifts from a mutated in-memory transcript.
         """
-        if session.id in self._bodies:
-            session.message_count = len(session.messages)
-        session.updated_at = datetime.now()
-        session_file, _ = self._session_paths(session)
         with self._lock_for(session.project_name):
-            atomic_write_json_sync(session_file, session.meta_dict())
+            self._save_session_meta_locked(session)
+
+    def begin_session_operation(
+        self,
+        session_id: str,
+        operation_id: str,
+        expected_revision: int | None = None,
+        kind: str = "chat",
+    ) -> SessionOperation:
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise ValueError(f"Session '{session_id}' not found")
+        with self._lock_for(session.project_name):
+            existing = session.operation_receipts.get(operation_id)
+            if existing is not None:
+                return SessionOperation(
+                    operation_id=operation_id,
+                    revision=int(existing.get("revision", session.revision)),
+                    kind=str(existing.get("kind", kind)),
+                    duplicate=True,
+                    status=str(existing.get("status", "accepted")),
+                    result_id=existing.get("result_id"),
+                    result=existing.get("result"),
+                    error=existing.get("error"),
+                )
+            actual = int(session.revision)
+            if expected_revision is not None and int(expected_revision) != actual:
+                raise SessionRevisionConflict(int(expected_revision), actual)
+            session.revision = actual + 1
+            session.operation_receipts[operation_id] = {
+                "kind": kind,
+                "revision": session.revision,
+                "status": "accepted",
+            }
+            if len(session.operation_receipts) > 128:
+                for old_id in list(session.operation_receipts)[:-128]:
+                    session.operation_receipts.pop(old_id, None)
+            self._save_session_meta_locked(session)
+            return SessionOperation(
+                operation_id=operation_id,
+                revision=session.revision,
+                kind=kind,
+                duplicate=False,
+                status="accepted",
+            )
+
+    def complete_session_operation(
+        self,
+        session_id: str,
+        operation_id: str,
+        *,
+        result_id: str | None = None,
+        result: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> None:
+        session = self._sessions.get(session_id)
+        if session is None:
+            return
+        with self._lock_for(session.project_name):
+            receipt = session.operation_receipts.get(operation_id)
+            if receipt is None:
+                return
+            receipt["status"] = "failed" if error else "completed"
+            if result_id is not None:
+                receipt["result_id"] = result_id
+            if result is not None:
+                receipt["result"] = result
+            if error is not None:
+                receipt["error"] = error
+            self._save_session_meta_locked(session)
 
     def save_messages(self, session: Session):
         """Rewrite the message log from the resident transcript.

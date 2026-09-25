@@ -54,7 +54,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from sweave.projects import ProjectManager, Session
+from sweave.projects import ProjectManager, SESSION_MODES, Session
 from sweave.chat import titling as titling_mod
 from sweave.runtime.agent_permission import orchestrator_mode_notice
 from sweave.runtime.delegation_store import (
@@ -67,6 +67,7 @@ from sweave.runtime.delegation_store import (
 )
 from sweave.runtime.specialist_runtime import SpecialistRuntime
 from sweave.runtime.specialist_store import Specialist
+from sweave.workspace.snapshots import SnapshotRestoreConflict, WorktreeSnapshotStore
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,21 @@ class TurnActiveError(RuntimeError):
     def __init__(self, message: str, snapshot: dict[str, Any]) -> None:
         super().__init__(message)
         self.snapshot = snapshot
+
+
+class UndoNotAvailable(ValueError):
+    pass
+
+
+class UndoConflict(RuntimeError):
+    pass
+
+
+def _normalise_turn_mode(mode: str | None, fallback: str | None = None) -> str:
+    value = mode or fallback or "orchestrate"
+    if value not in SESSION_MODES:
+        raise ValueError(f"Unknown turn mode: {value!r}")
+    return value
 
 
 @dataclass
@@ -368,10 +384,390 @@ class ChatLoop:
     def is_busy(self, session_id: str) -> bool:
         return session_id in self._turn_inflight
 
+    def _resolve_duplicate_operation(
+        self, session_id: str, operation: Any
+    ) -> dict[str, Any]:
+        if operation.status == "completed" and operation.result:
+            return operation.result
+        if operation.status == "completed" and operation.result_id:
+            session = self.project_manager.get_session(session_id)
+            if session is not None:
+                for message in session.messages:
+                    if message.id == operation.result_id:
+                        return message.to_dict()
+        if operation.status == "failed":
+            raise RuntimeError(operation.error or "The operation already failed")
+        snapshot = self.active_turn_snapshot(session_id) or {
+            "session_id": session_id,
+            "delegation_id": None,
+            "status": "running",
+            "phase": "waiting",
+            "started_at": None,
+            "stream_text": "",
+            "thinking_text": "",
+            "pending_question": False,
+            "tools": [],
+        }
+        raise TurnActiveError(
+            f"Operation '{operation.operation_id}' is already running",
+            snapshot=snapshot,
+        )
+
+    def _ensure_idle(self, session_id: str) -> None:
+        snapshot = self.active_turn_snapshot(session_id)
+        if snapshot is None and session_id in self._turn_inflight:
+            snapshot = {
+                "session_id": session_id,
+                "delegation_id": None,
+                "status": "running",
+                "phase": "waiting",
+                "started_at": None,
+                "stream_text": "",
+                "thinking_text": "",
+                "pending_question": False,
+                "tools": [],
+            }
+        if snapshot is not None:
+            raise TurnActiveError(
+                f"Session '{session_id}' already has an active chat turn",
+                snapshot=snapshot,
+            )
+
+    @staticmethod
+    def _undo_turn_ids(
+        session: Any,
+        target_index: int,
+        target: Any,
+    ) -> list[str]:
+        turn_ids: list[str] = []
+        for message in session.messages[target_index:]:
+            if message.role != "user":
+                continue
+            metadata = message.metadata or {}
+            if metadata.get("undo_hidden") or metadata.get("superseded"):
+                continue
+            mode = metadata.get("mode") or getattr(session, "mode", "orchestrate")
+            if mode != "direct":
+                raise UndoNotAvailable(
+                    "A later Orchestrate turn is in the undo range"
+                )
+            turn_id = metadata.get("turn_id")
+            if not isinstance(turn_id, str) or not turn_id:
+                raise UndoNotAvailable("An active turn has no snapshot ledger")
+            if turn_id not in turn_ids:
+                turn_ids.append(turn_id)
+        if not turn_ids or turn_ids[0] != target.metadata.get("turn_id"):
+            raise UndoNotAvailable("The undo target has no snapshot ledger")
+        return turn_ids
+
+    @staticmethod
+    def _plan_snapshot_rollback(
+        project_dir: Path,
+        turn_ids: list[str],
+        direct_worktree: Path | None,
+    ) -> list[dict[str, Any]]:
+        store = WorktreeSnapshotStore(project_dir)
+        grouped: dict[str, dict[str, Any]] = {}
+        for turn_id in turn_ids:
+            manifests = store.list_for_turn(turn_id)
+            if not manifests:
+                raise UndoNotAvailable(
+                    f"Turn '{turn_id}' has no worktree snapshot ledger"
+                )
+            for manifest in manifests:
+                path = str(manifest.get("worktree_path") or "")
+                if not path:
+                    continue
+                entry = grouped.setdefault(path, {})
+                if manifest.get("phase") == "before" and not entry.get("before"):
+                    entry["before"] = str(manifest["snapshot_id"])
+                    entry["branch"] = str(manifest.get("branch") or "")
+                if manifest.get("phase") == "after":
+                    entry["after"] = str(manifest["snapshot_id"])
+                if manifest.get("created"):
+                    entry["created"] = True
+        if not grouped:
+            raise UndoNotAvailable("The undo range has no worktree snapshots")
+        direct = Path(direct_worktree).resolve() if direct_worktree else None
+        pairs: list[dict[str, Any]] = []
+        for path, entry in grouped.items():
+            if not entry.get("before") or not entry.get("after"):
+                raise UndoNotAvailable(
+                    f"Turn snapshots are incomplete for worktree '{path}'"
+                )
+            action = (
+                "remove"
+                if entry.get("created")
+                and (direct is None or Path(path).resolve() != direct)
+                else "restore"
+            )
+            pairs.append(
+                {
+                    "worktree_path": path,
+                    "branch": str(entry.get("branch") or ""),
+                    "before": str(entry["before"]),
+                    "after": str(entry["after"]),
+                    "action": action,
+                }
+            )
+        return pairs
+
+    async def _ensure_no_live_children(
+        self, project_dir: Path, turn_ids: list[str]
+    ) -> None:
+        store = await self.delegation_stores.for_project(project_dir)
+        turn_set = set(turn_ids)
+        live = [
+            record
+            for record in store.list()
+            if record.status in {"queued", "running"}
+            and (
+                record.delegation_id in turn_set
+                or record.parent_task_id in turn_set
+                or record.chain_root_id in turn_set
+            )
+        ]
+        if live:
+            raise UndoConflict(
+                "A delegation in the undo range is still running"
+            )
+
+    async def _restore_snapshot_pairs(
+        self,
+        *,
+        project_dir: Path,
+        pairs: list[dict[str, Any]],
+        direction: str,
+    ) -> None:
+        store = WorktreeSnapshotStore(project_dir)
+        for pair in pairs:
+            path = Path(pair["worktree_path"])
+            action = pair.get("action", "restore")
+            if direction == "undo":
+                if path.exists():
+                    if not store.matches(pair["after"]):
+                        raise UndoConflict(
+                            f"Worktree changed since the last snapshot: {path}"
+                        )
+                elif not pair.get("allow_missing"):
+                    raise UndoConflict(
+                        f"Worktree was removed after the snapshot: {path}"
+                    )
+            elif action == "remove":
+                if path.exists():
+                    raise UndoConflict(
+                        f"Worktree was recreated before redo: {path}"
+                    )
+            elif not store.matches(pair["before"]):
+                raise UndoConflict(f"Worktree changed since undo: {path}")
+        for pair in pairs:
+            try:
+                if pair.get("action") == "remove":
+                    if direction == "undo":
+                        await store.aremove(
+                            pair["before"],
+                            expected_snapshot_id=pair["after"],
+                        )
+                    else:
+                        await store.arestore(
+                            pair["redo"],
+                            expected_snapshot_id=None,
+                        )
+                elif direction == "undo":
+                    await store.arestore(
+                        pair["before"],
+                        expected_snapshot_id=pair["after"],
+                        allow_missing=bool(pair.get("allow_missing")),
+                    )
+                else:
+                    await store.arestore(
+                        pair["redo"],
+                        expected_snapshot_id=pair["before"],
+                    )
+            except SnapshotRestoreConflict as exc:
+                raise UndoConflict(str(exc)) from exc
+
+    async def undo_turn(
+        self,
+        *,
+        session_id: str,
+        message_id: str,
+        operation_id: str | None = None,
+        expected_revision: int | None = None,
+    ) -> dict[str, Any]:
+        self._ensure_idle(session_id)
+        session = self.project_manager.get_session(session_id)
+        if session is None:
+            raise ValueError(f"Session '{session_id}' not found")
+        target_index, target = next(
+            (
+                (index, message)
+                for index, message in enumerate(session.messages)
+                if message.id == message_id
+            ),
+            (None, None),
+        )
+        if target is None or target.role != "user":
+            raise UndoNotAvailable("Undo target must be an active user message")
+        if target.metadata.get("undo_hidden") or target.metadata.get("superseded"):
+            raise UndoNotAvailable("Undo target is not active")
+        if (target.metadata.get("mode") or session.mode) != "direct":
+            raise UndoNotAvailable("In-tree Orchestrate turns are not undoable")
+        turn_id = target.metadata.get("turn_id")
+        project_dir = self.project_dir_resolver(session.project_name)
+        if not turn_id or project_dir is None:
+            raise UndoNotAvailable("The turn has no worktree snapshot ledger")
+        turn_ids = self._undo_turn_ids(session, target_index, target)
+        await self._ensure_no_live_children(project_dir, turn_ids)
+        direct_worktree = getattr(session, "direct_worktree_path", None)
+        pairs = self._plan_snapshot_rollback(
+            project_dir,
+            turn_ids,
+            Path(direct_worktree) if direct_worktree else None,
+        )
+        snapshot_store = WorktreeSnapshotStore(project_dir)
+        for pair in pairs:
+            current_id: str | None = None
+            worktree_path = Path(pair["worktree_path"])
+            if worktree_path.exists():
+                current = await snapshot_store.acapture(
+                    session_id=session_id,
+                    turn_id=f"{turn_id}:undo-current",
+                    worktree_path=worktree_path,
+                    phase="undo_current",
+                    branch=pair.get("branch") or None,
+                )
+                current_id = str(current["snapshot_id"])
+            pair["current"] = current_id
+            pair["redo"] = current_id or pair["after"]
+            pair["allow_missing"] = not worktree_path.exists()
+        operation_id = operation_id or f"undo-op-{uuid.uuid4().hex}"
+        operation = self.project_manager.begin_session_operation(
+            session_id,
+            operation_id,
+            expected_revision=expected_revision,
+            kind="chat.undo",
+        )
+        if operation.duplicate:
+            return self._resolve_duplicate_operation(session_id, operation)
+        try:
+            await self._restore_snapshot_pairs(
+                project_dir=project_dir, pairs=pairs, direction="undo"
+            )
+            hidden_ids: list[str] = []
+            for message in session.messages[target_index:]:
+                if not message.metadata.get("undo_hidden"):
+                    message.metadata["undo_hidden"] = True
+                    hidden_ids.append(message.id)
+            state = {
+                "status": "staged",
+                "target_message_id": target.id,
+                "target_index": target_index,
+                "prompt": target.content,
+                "hidden_message_ids": hidden_ids,
+                "worktrees": pairs,
+                "turn_ids": turn_ids,
+                "engine_message_id": target.metadata.get("engine_message_id"),
+            }
+            session.undo_state = state
+            self.project_manager.save_messages(session)
+            result = {
+                "session": session.to_dict(),
+                "undo_state": state,
+            }
+            self.project_manager.complete_session_operation(
+                session_id,
+                operation_id,
+                result=result,
+            )
+            return result
+        except Exception as exc:
+            self.project_manager.complete_session_operation(
+                session_id, operation_id, error=str(exc)
+            )
+            raise
+
+    async def redo_turn(
+        self,
+        *,
+        session_id: str,
+        operation_id: str | None = None,
+        expected_revision: int | None = None,
+    ) -> dict[str, Any]:
+        self._ensure_idle(session_id)
+        session = self.project_manager.get_session(session_id)
+        if session is None:
+            raise ValueError(f"Session '{session_id}' not found")
+        state = session.undo_state
+        if not isinstance(state, dict) or state.get("status") != "staged":
+            raise UndoNotAvailable("There is no staged undo to redo")
+        project_dir = self.project_dir_resolver(session.project_name)
+        pairs = state.get("worktrees") or []
+        if project_dir is None or not isinstance(pairs, list):
+            raise UndoNotAvailable("The staged undo has no restorable worktrees")
+        operation_id = operation_id or f"redo-op-{uuid.uuid4().hex}"
+        operation = self.project_manager.begin_session_operation(
+            session_id,
+            operation_id,
+            expected_revision=expected_revision,
+            kind="chat.redo",
+        )
+        if operation.duplicate:
+            return self._resolve_duplicate_operation(session_id, operation)
+        try:
+            await self._restore_snapshot_pairs(
+                project_dir=project_dir, pairs=pairs, direction="redo"
+            )
+            hidden_ids = set(state.get("hidden_message_ids") or [])
+            for message in session.messages:
+                if message.id in hidden_ids:
+                    message.metadata.pop("undo_hidden", None)
+            session.undo_state = None
+            self.project_manager.save_messages(session)
+            result = {"session": session.to_dict(), "undo_state": None}
+            self.project_manager.complete_session_operation(
+                session_id,
+                operation_id,
+                result=result,
+            )
+            return result
+        except Exception as exc:
+            self.project_manager.complete_session_operation(
+                session_id, operation_id, error=str(exc)
+            )
+            raise
+
+    async def _commit_staged_undo(self, session_id: str) -> None:
+        session = self.project_manager.get_session(session_id)
+        if session is None or not isinstance(session.undo_state, dict):
+            return
+        state = session.undo_state
+        engine_message_id = state.get("engine_message_id")
+        rewriter = getattr(self.runtime, "rewrite_history_before", None)
+        if session.orchestrator_session_id and callable(rewriter) and not engine_message_id:
+            raise UndoConflict("The staged undo has no engine message mapping")
+        if engine_message_id and session.orchestrator_session_id:
+            if not callable(rewriter):
+                raise UndoConflict("The active harness cannot commit staged undo")
+            project_dir = self.project_dir_resolver(session.project_name)
+            if project_dir is None:
+                raise UndoConflict("The project directory is unavailable")
+            result = await rewriter(
+                specialist_name="orchestrator",
+                worktree_path=project_dir,
+                session_id=session.orchestrator_session_id,
+                before_ids=[str(engine_message_id)],
+            )
+            if result != "reverted":
+                raise UndoConflict(f"Engine history rollback failed: {result}")
+        session.undo_state = None
+        self.project_manager.save_session(session)
+
     def _workspace_for_session(
-        self, session: Any, project_dir: Path | None
+        self, session: Any, project_dir: Path | None, mode: str | None = None
     ) -> Path:
-        if getattr(session, "mode", "orchestrate") == "direct":
+        selected_mode = mode or getattr(session, "mode", "orchestrate")
+        if selected_mode == "direct":
             direct = getattr(session, "direct_worktree_path", None)
             if direct:
                 return Path(direct)
@@ -432,6 +828,75 @@ class ChatLoop:
         except Exception:  # noqa: BLE001
             pass
         return path
+
+    def _remember_engine_message_id(
+        self,
+        session: Any,
+        user_msg: Any,
+        delegation_id: str,
+    ) -> None:
+        try:
+            from sweave.runtime.trace_log import read_trace
+
+            events = read_trace(delegation_id)
+            for event in reversed(events):
+                if event.get("event") != "engine_user_message":
+                    continue
+                message_id = event.get("id")
+                if isinstance(message_id, str) and message_id:
+                    user_msg.metadata["engine_message_id"] = message_id
+                    self.project_manager.save_messages(session)
+                    return
+        except Exception:  # noqa: BLE001
+            return
+
+    async def _capture_chat_snapshot(
+        self,
+        *,
+        session: Any,
+        project_dir: Path | None,
+        turn_id: str,
+        phase: str,
+        trace: Any,
+        mode: str,
+    ) -> bool:
+        if mode != "direct":
+            return True
+        worktree = getattr(session, "direct_worktree_path", None)
+        if not project_dir or not worktree:
+            return True
+        try:
+            store = WorktreeSnapshotStore(project_dir)
+            manifest = await store.acapture(
+                session_id=session.id,
+                turn_id=turn_id,
+                worktree_path=Path(worktree),
+                phase=phase,
+                branch=getattr(session, "direct_branch", None),
+            )
+        except Exception as exc:  # noqa: BLE001
+            if not (project_dir / ".git").exists():
+                return True
+            try:
+                trace.append(
+                    "chat_worktree_snapshot_failed",
+                    {"phase": phase, "error": str(exc)},
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return False
+        try:
+            trace.append(
+                "chat_worktree_snapshot",
+                {
+                    "phase": phase,
+                    "snapshot_id": manifest["snapshot_id"],
+                    "worktree": str(worktree),
+                },
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        return True
 
     def _register_active_turn(
         self, session_id: str, delegation_id: str
@@ -955,6 +1420,9 @@ class ChatLoop:
         *,
         session_id: str,
         user_content: str,
+        mode: str | None = None,
+        operation_id: str | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any]:
         """Run one user turn end-to-end. Returns the assistant message dict.
 
@@ -1027,14 +1495,34 @@ class ChatLoop:
                 snapshot=snapshot,
             )
 
-        delegation_id = f"chat-{uuid.uuid4().hex[:12]}"
+        operation_id = operation_id or f"chat-op-{uuid.uuid4().hex}"
+        operation = self.project_manager.begin_session_operation(
+            session_id,
+            operation_id,
+            expected_revision=expected_revision,
+            kind="chat.send",
+        )
+        if operation.duplicate:
+            return self._resolve_duplicate_operation(session_id, operation)
         self._turn_inflight.add(session_id)
+        try:
+            await self._commit_staged_undo(session_id)
+        except Exception as exc:
+            self._turn_inflight.discard(session_id)
+            self.project_manager.complete_session_operation(
+                session_id, operation_id, error=str(exc)
+            )
+            raise
+
+        delegation_id = f"chat-{uuid.uuid4().hex[:12]}"
         try:
             task = asyncio.create_task(
                 self._turn_owner_runner(
                     session_id=session_id,
                     user_content=user_content,
                     delegation_id=delegation_id,
+                    requested_mode=mode,
+                    operation_id=operation_id,
                 )
             )
             self._turn_tasks[session_id] = task
@@ -1143,6 +1631,9 @@ class ChatLoop:
         session_id: str,
         from_message_id: str,
         content: str | None = None,
+        mode: str | None = None,
+        operation_id: str | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any]:
         """Re-run the turn starting at a past user message.
 
@@ -1219,6 +1710,28 @@ class ChatLoop:
             raise TypeError(
                 f"Can only rerun from a user message (got role '{target.role}')"
             )
+        target_mode = (target.metadata or {}).get("mode")
+        rerun_mode = _normalise_turn_mode(
+            mode, target_mode or getattr(session, "mode", "orchestrate")
+        )
+        operation_id = operation_id or f"chat-op-{uuid.uuid4().hex}"
+        operation = self.project_manager.begin_session_operation(
+            session_id,
+            operation_id,
+            expected_revision=expected_revision,
+            kind="chat.rerun",
+        )
+        if operation.duplicate:
+            return self._resolve_duplicate_operation(session_id, operation)
+        self._turn_inflight.add(session_id)
+        try:
+            await self._commit_staged_undo(session_id)
+        except Exception as exc:
+            self._turn_inflight.discard(session_id)
+            self.project_manager.complete_session_operation(
+                session_id, operation_id, error=str(exc)
+            )
+            raise
         edited = content is not None and content != target.content
         # Revision-preserving rerun (2026-09-14): a retry reuses the
         # live target row; an edit APPENDS a new user message with
@@ -1239,6 +1752,7 @@ class ChatLoop:
                 metadata={
                     "fork_from": from_message_id,
                     "revision": True,
+                    "mode": rerun_mode,
                 },
             )
             new_message_id = rerun_user_msg.id
@@ -1252,6 +1766,7 @@ class ChatLoop:
                 },
             )
         else:
+            target.metadata["mode"] = rerun_mode
             superseded = 0
             for later in session.messages[idx + 1:]:
                 later.metadata["superseded"] = True
@@ -1272,7 +1787,6 @@ class ChatLoop:
         self.project_manager.save_messages(session)
 
         delegation_id = f"chat-{uuid.uuid4().hex[:12]}"
-        self._turn_inflight.add(session_id)
         try:
             task = asyncio.create_task(
                 self._turn_owner_runner(
@@ -1289,6 +1803,8 @@ class ChatLoop:
                         "history_rewrite": history_rewrite,
                         "superseded_count": superseded,
                     },
+                    requested_mode=rerun_mode,
+                    operation_id=operation_id,
                 )
             )
             self._turn_tasks[session_id] = task
@@ -1311,6 +1827,8 @@ class ChatLoop:
         delegation_id: str,
         existing_user_msg: Any | None = None,
         rerun_info: dict[str, Any] | None = None,
+        requested_mode: str | None = None,
+        operation_id: str | None = None,
     ) -> dict[str, Any]:
         """The turn task: lock + register + body + crash cleanup.
 
@@ -1327,6 +1845,31 @@ class ChatLoop:
             entry = self._active_turns.get(session_id)
             if entry is not None:
                 entry.task = asyncio.current_task()
+
+            async def _capture_after() -> None:
+                try:
+                    session = self.project_manager.get_session(session_id)
+                    effective_mode = requested_mode or getattr(
+                        session, "mode", "orchestrate"
+                    ) if session is not None else "orchestrate"
+                    if session is None or effective_mode != "direct":
+                        return
+                    from sweave.runtime.trace_log import TraceLog
+
+                    with TraceLog(delegation_id) as snapshot_trace:
+                        await self._capture_chat_snapshot(
+                            session=session,
+                            project_dir=self.project_dir_resolver(
+                                session.project_name
+                            ),
+                            turn_id=delegation_id,
+                            phase="after",
+                            trace=snapshot_trace,
+                            mode=effective_mode,
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
+
             # M1.8: streaming coalescers are created once per turn
             # and closed on every exit path via try/finally. The
             # coalescers' close_and_flush is idempotent.
@@ -1341,13 +1884,22 @@ class ChatLoop:
                     thinking_box=thinking_box,
                     existing_user_msg=existing_user_msg,
                     rerun_info=rerun_info,
+                    requested_mode=requested_mode,
                 )
+                await _capture_after()
+                if operation_id is not None:
+                    self.project_manager.complete_session_operation(
+                        session_id,
+                        operation_id,
+                        result_id=result.get("id") if isinstance(result, dict) else None,
+                    )
             except asyncio.CancelledError:
                 if delegation_id in self._cancel_requested:
                     # User Stop (single writer: cancel_turn owns the
                     # subtree + engine abort; this branch only
                     # persists the stopped bubble).
                     self._cancel_requested.discard(delegation_id)
+                    await _capture_after()
                     try:
                         result = await self._cancel_finalise(
                             session_id=session_id,
@@ -1360,6 +1912,12 @@ class ChatLoop:
                         )
                         raise
                     self._cancel_results[delegation_id] = result
+                    if operation_id is not None:
+                        self.project_manager.complete_session_operation(
+                            session_id,
+                            operation_id,
+                            result_id=result.get("id") if isinstance(result, dict) else None,
+                        )
                     raise
                 # Server shutdown / task cancel: mark the delegation
                 # cleanly failed (no phantom running record), then
@@ -1367,9 +1925,18 @@ class ChatLoop:
                 await self._crash_finalise(
                     session_id, delegation_id, "cancelled"
                 )
+                if operation_id is not None:
+                    self.project_manager.complete_session_operation(
+                        session_id, operation_id, error="turn cancelled"
+                    )
                 raise
             except Exception as e:  # noqa: BLE001
+                await _capture_after()
                 await self._crash_finalise(session_id, delegation_id, e)
+                if operation_id is not None:
+                    self.project_manager.complete_session_operation(
+                        session_id, operation_id, error=str(e)
+                    )
                 raise
             finally:
                 if coalescer_box[0] is not None:
@@ -1950,6 +2517,7 @@ class ChatLoop:
         # edit + supersede bookkeeping before calling us).
         existing_user_msg: Any | None = None,
         rerun_info: dict[str, Any] | None = None,
+        requested_mode: str | None = None,
     ) -> dict[str, Any]:
             # 1) Persist the user message (fresh turns only; reruns
             # reuse the existing row and must NOT re-emit it — the UI
@@ -1957,9 +2525,16 @@ class ChatLoop:
             session = self.project_manager.get_session(session_id)
             if session is None:
                 raise ValueError(f"Session '{session_id}' not found")
+            fallback_mode = _normalise_turn_mode(
+                None, getattr(session, "mode", "orchestrate")
+            )
             if existing_user_msg is None:
+                mode = _normalise_turn_mode(requested_mode, fallback_mode)
                 user_msg = self.project_manager.append_message(
-                    session_id, role="user", content=user_content
+                    session_id,
+                    role="user",
+                    content=user_content,
+                    metadata={"mode": mode, "turn_id": delegation_id},
                 )
                 await self._emit(
                     "message.added",
@@ -1970,12 +2545,15 @@ class ChatLoop:
                 )
             else:
                 user_msg = existing_user_msg
+                message_mode = (user_msg.metadata or {}).get("mode")
+                mode = _normalise_turn_mode(
+                    requested_mode, message_mode or fallback_mode
+                )
+                user_msg.metadata["turn_id"] = delegation_id
+                self.project_manager.save_messages(session)
 
             project_dir = self.project_dir_resolver(session.project_name)
-            mode = getattr(session, "mode", "orchestrate")
-            if mode not in {"orchestrate", "direct"}:
-                mode = "orchestrate"
-            workspace_path = self._workspace_for_session(session, project_dir)
+            workspace_path = self._workspace_for_session(session, project_dir, mode)
             specialist = await self._resolve_orchestrator_specialist(
                 project_dir, session.project_name
             )
@@ -2047,6 +2625,22 @@ class ChatLoop:
                         "direct_workspace_failed",
                         {"error": error},
                     )
+                    return await self._finalise_turn(
+                        session=session,
+                        session_id=session_id,
+                        user_msg=user_msg,
+                        delegation_id=delegation.delegation_id,
+                        error_text=error,
+                    )
+                if not await self._capture_chat_snapshot(
+                    session=session,
+                    project_dir=project_dir,
+                    turn_id=delegation.delegation_id,
+                    phase="before",
+                    trace=trace,
+                    mode=mode,
+                ):
+                    error = "[chat error: worktree snapshot unavailable]"
                     return await self._finalise_turn(
                         session=session,
                         session_id=session_id,
@@ -2354,6 +2948,9 @@ class ChatLoop:
                 max_retries=turn_scope["retries"],
                 project_harness=turn_scope["project_harness"],
                 orchestrator_mode=mode,
+            )
+            self._remember_engine_message_id(
+                session, user_msg, delegation.delegation_id
             )
 
             # Update the Session's "what's new" anchors for the
