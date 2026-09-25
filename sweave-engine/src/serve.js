@@ -183,6 +183,10 @@ async function runLoopTurn(sessionId, session, body, res, turn, finish, timer, u
       body,
       resolved,
       cwd: body.cwd || ".",
+      // The live prompt's id: historyForRun must never slice THIS
+      // message away, or the provider gets an empty request and 400s
+      // (see sessions.js historyForRun).
+      liveMessageId: userMessageId,
       signal: turn.controller.signal,
       isAborted: () => turn.finished,
     });

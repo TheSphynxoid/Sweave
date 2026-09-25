@@ -281,12 +281,27 @@ export class SessionStore {
    * history rewrite: the old user prompt must not survive alongside
    * its replacement). Absent/unknown target keeps everything (never
    * truncate blindly on a bad id).
+   *
+   * `liveMessageId` is the CURRENT turn's prompt id (the caller
+   * appended it before mapping history). It is never removed: a
+   * pointer at or after it would otherwise slice the live prompt out
+   * and hand the provider `messages: []` — a hard 400 on this turn and
+   * every later one, since the pointer is never cleared. Sweave hits
+   * this whenever an undo's range starts at the session's first turn
+   * (the commit reverts before that first user message, exclusive).
+   * Without the id, the plain historical cut is returned unchanged.
    */
-  historyForRun(session) {
+  historyForRun(session, liveMessageId = null) {
     if (!session.revert) return session.messages;
     const idx = session.messages.findIndex((m) => m.id === session.revert.to_message);
     if (idx === -1) return session.messages;
-    return session.messages.slice(0, session.revert.exclusive ? idx : idx + 1);
+    const cut = session.revert.exclusive ? idx : idx + 1;
+    const head = session.messages.slice(0, cut);
+    if (!liveMessageId) return head;
+    const liveIdx = session.messages.findIndex((m) => m.id === liveMessageId);
+    // Already inside the kept head, or unknown/absent: nothing to rescue.
+    if (liveIdx === -1 || liveIdx < cut) return head;
+    return head.concat(session.messages.slice(liveIdx));
   }
 
   append(session, entry) {

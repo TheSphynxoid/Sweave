@@ -561,7 +561,7 @@ const SWEAVE_TOOL_NAMES = new Set(["defer", "list_specialists", "ask_human", "es
  * emit(); appends the finished exchange to the session store.
  */
 export async function runLoop(loopCtx) {
-  const { session, saveSession, store, emit, body, resolved, cwd, signal, isAborted } = loopCtx;
+  const { session, saveSession, store, emit, body, resolved, cwd, signal, isAborted, liveMessageId = null } = loopCtx;
   // Turn boundary: one /run = one turn. Once-grants die here ("allow
   // once" covers the folder for the turn that blessed it, never the
   // next); always-grants in the session map survive across turns.
@@ -654,7 +654,7 @@ export async function runLoop(loopCtx) {
   // collisions to fresh ids BEFORE the assistant entry is appended,
   // so tool outputs stay consistent within the turn.
   const seenCallIds = new Set();
-  for (const m of store.historyForRun(session)) {
+  for (const m of store.historyForRun(session, liveMessageId)) {
     if (m && m.role === "tool" && m.toolCallId) seenCallIds.add(m.toolCallId);
     if (m && m.role === "assistant" && Array.isArray(m.toolCalls)) {
       for (const tc of m.toolCalls) {
@@ -673,11 +673,13 @@ export async function runLoop(loopCtx) {
     // Full live history every iteration (base + this turn's user
     // message + the loop's own assistant/tool entries). The store is
     // the single source — no cached slices to desync (a stale slice
-    // once dropped the current prompt entirely: provider 400).
+    // once dropped the current prompt entirely: provider 400). The
+    // live prompt's id rides along so a revert pointer landing at or
+    // after it cannot slice it away (sessions.js historyForRun).
     // Mapped for the resolved flavor (chat messages vs Responses
     // input items vs Anthropic messages blocks) — providerStream
     // only transports.
-    const rawHistory = store.historyForRun(session);
+    const rawHistory = store.historyForRun(session, liveMessageId);
     const messages =
       resolved.flavor === "responses"
         ? historyToResponsesInput(rawHistory)
