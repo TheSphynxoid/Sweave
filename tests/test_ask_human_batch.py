@@ -174,6 +174,82 @@ def test_partial_answer_persists_without_resolving(home_dir):
     assert rec2["response"] == "1) first answer only  2) second answer"
 
 
+
+def test_full_length_partial_stays_pending(home_dir):
+    """User-locked 2026-09-17 emptiness rule (the wizard-bug fix):
+    the wizard posts FULL-LENGTH arrays with "" placeholders for
+    unfilled slots. len(answers) == len(questions) must NOT flip the
+    record to answered -- only every-slot-non-empty does."""
+    from sweave.runtime.escalation import EscalationStore
+
+    captured: list[tuple[str, dict]] = []
+    store = EscalationStore(base_dir=home_dir, event_bus=lambda e, d: captured.append((e, d)))
+    asyncio.run(
+        store.create(
+            delegation_id="d-bug",
+            question="",
+            questions=[{"question": "Q1?"}, {"question": "Q2?"}, {"question": "Q3?"}],
+        )
+    )
+    # 1) ["A","",""] -> pending (full-length + empties stays partial).
+    rec1 = asyncio.run(
+        store.answer(delegation_id="d-bug", response="", answers=["A", "", ""])
+    )
+    assert rec1["status"] == "pending"
+    assert rec1["resolved"] is False
+    assert rec1["answers"] == ["A"]  # empties preserve (not stored)
+    assert not [d for e, d in captured if e == "specialist.escalation_resolved"]
+
+    # 2) ["","","C"]-style wizard repost -> only the non-empty wins,
+    # still pending.
+    rec2 = asyncio.run(
+        store.answer(delegation_id="d-bug", response="", answers=["", "B", ""])
+    )
+    assert rec2["status"] == "pending"
+    assert rec2["resolved"] is False
+    assert rec2["answers"] == ["A", "B"]
+    assert not [d for e, d in captured if e == "specialist.escalation_resolved"]
+
+    # 3) Full + non-empty -> answered with the joined response.
+    rec3 = asyncio.run(
+        store.answer(delegation_id="d-bug", response="", answers=["A", "B", "C"])
+    )
+    assert rec3["status"] == "answered"
+    assert rec3["resolved"] is True
+    assert rec3["response"] == "1) A  2) B  3) C"
+    resolved = [d for e, d in captured if e == "specialist.escalation_resolved"]
+    assert len(resolved) == 1 and resolved[0]["status"] == "answered"
+
+
+def test_full_length_overwrite_new_non_empty_wins(home_dir):
+    """OVERWRITE RULE: re-answering works - an incoming non-empty slot
+    overwrites the stored value; an incoming EMPTY slot preserves it."""
+    from sweave.runtime.escalation import EscalationStore
+
+    store = EscalationStore(base_dir=home_dir)
+    asyncio.run(
+        store.create(
+            delegation_id="d-ow",
+            question="",
+            questions=[{"question": "Q1?"}, {"question": "Q2?"}, {"question": "Q3?"}],
+        )
+    )
+
+    # First partial post: keeps slot 0.
+    r1 = asyncio.run(
+        store.answer(delegation_id="d-ow", response="", answers=["A", "", ""])
+    )
+    assert r1["answers"] == ["A"]
+
+    # Re-answer slot 0 with a non-empty value -> OVERWRITES. Empty
+    # incoming slots preserve the stored values.
+    r2 = asyncio.run(
+        store.answer(delegation_id="d-ow", response="", answers=["A2", "", ""])
+    )
+    assert r2["answers"][0] == "A2"  # new non-empty WINS
+    assert r2["status"] == "pending"
+
+
 def test_skip_whole_batch(home_dir):
     """Skip = whole batch -> best judgment."""
     from sweave.runtime.escalation import EscalationStore
