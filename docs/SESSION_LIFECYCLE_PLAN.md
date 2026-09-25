@@ -11,10 +11,11 @@ Execution progress (2026-09-25):
 - The lossless Git snapshot store covers tracked, staged, unstaged, untracked, ignored, deleted, index, and linked-worktree state; it excludes its own ledger root and imports independently of the runtime package.
 - Child worktrees are snapshotted before retirement, and the undo planner now aggregates every active Direct turn in the range, restores pre-turn state, removes trees created in the range, rewinds their kept branches, and rejects external edits or live descendants.
 - Staged undo/redo, replacement-message commit, live-child 409 behavior, and the initial UI affordances are implemented.
+- Step 1 closed 2026-09-25: cancel is a revisioned, `operation_id`-idempotent command with durable receipts, and the UI recovers from a stale-revision conflict by dropping optimistic state, refetching, and notifying (rulings 14-15).
 
-Remaining gates: revision/idempotency coverage for cancel and UI stale-state recovery, a durable apply cursor for crash-resumable multi-worktree transactions, snapshot retention/GC and an explicit ignored-file policy, engine-history/profile coverage for legacy turns, and broader UI/live verification with a restarted v4 sidecar. No claim of full milestone completion is made yet.
+Remaining gates: a durable apply cursor for crash-resumable multi-worktree transactions, snapshot retention/GC and an explicit ignored-file policy, engine-history/profile coverage for legacy turns, and broader UI/live verification with a restarted v4 sidecar. No claim of full milestone completion is made yet.
 
-Focused evidence (2026-09-25): 11 lifecycle/snapshot tests, 95 engine protocol/chat/retry/tool tests, 18 job-runner tests, 74 targeted frontend tests, 14/14 `run.py --check`, and a successful frontend production build. The full Python run is 1,466 passed / 7 unrelated baseline failures.
+Focused evidence (2026-09-25, refreshed after Step 1): 15 turn-cancel tests (of which 4 cover the operation/revision protocol), 41 state/mode/undo tests, 11 real-Git snapshot tests, 496 frontend Vitest (1 pre-existing theme-token failure, 495 passed), `tsc --noEmit` clean, 14/14 `run.py --check`, and a successful frontend production build. The full Python run is 1,466 passed / 7 unrelated baseline failures.
 
 ## Current starting point (verified 2026-09-25)
 
@@ -76,6 +77,17 @@ reference, not a Sweave harness assumption.
 13. Settled child worktrees are snapshotted before the existing removal step;
     the worktree may then be removed, and undo/redo recreates it from the
     immutable snapshot.
+14. Cancel is a mutating command with an idempotent `operation_id`, but its
+    `expected_revision` is OPTIONAL (user ruling 2026-09-25). A Stop is
+    reactive: the live turn's own send already advanced the revision, so a
+    client that always sent one could deadlock itself out of stopping a turn.
+    A stale revision is rejected (409 `revision_conflict`) and the UI may
+    then retry ONCE with the same operation id and no revision — safe
+    because a Stop destroys no conversation state, unlike a retried undo.
+15. A command the server rejected as out-of-order never ran, so the UI must
+    drop the optimistic state it drew for it, refetch the authoritative
+    session, and say so once. It never auto-resends user text and never
+    replays undo/redo (user ruling 2026-09-25).
 
 ## Goal state
 
@@ -243,13 +255,19 @@ Step 0 findings (baseline recorded 2026-09-25):
   needs an explicit versioned contract rather than an unvalidated additive
   field.
 
-### Step 1: Server state/revision protocol (1 session) — partial
+### Step 1: Server state/revision protocol (1 session) — complete
 
 - Add session revision, operation IDs, compare-and-swap transitions, and
   idempotent command handling.
 - Make mode/send/rerun/undo/redo/cancel use the server state machine.
 - Done gate: stale/duplicate/out-of-order command tests, restart tests, and
   existing busy-guard behavior.
+- Closed 2026-09-25: cancel joined the state machine (optional revision per
+  ruling 14, `operation_id` receipts that survive a reload) and the UI
+  recovered from stale-revision conflicts (ruling 15). The whole
+  `mode`-mutation path is deliberately NOT revisioned: it is a legacy
+  compatibility endpoint superseded by per-message mode capture (Step 2),
+  not a conversation transition.
 
 ### Step 2: Per-message mode and turn envelope (1 session) — partial
 
@@ -295,9 +313,11 @@ Step 0 findings (baseline recorded 2026-09-25):
 
 Current status against the code (2026-09-25):
 
-- Step 1 is partial: send, rerun, undo, and redo use revisions and operation
-  receipts; the cancel endpoint still uses the legacy turn contract, and UI
-  stale-revision recovery is not implemented.
+- Step 1 is complete: send, rerun, undo, redo, and cancel all use revisions
+  and operation receipts (cancel with an OPTIONAL revision, ruling 14), the
+  receipts are durable across a reload, a stale command is inert (no bump, no
+  receipt), and the UI drops optimistic state + refetches + says so on a
+  revision conflict (ruling 15).
 - Step 2 is partial: per-message mode and the v4 `turn_id`/`mode`/
   `project_dir`/`write_scope` envelope are wired; full profile/epoch
   observability and legacy-history coverage remain open.
@@ -310,9 +330,12 @@ Current status against the code (2026-09-25):
   remain open.
 - Step 5 is partial: retry/edit remain separate and engine grants are scoped;
   recovery/conflict events and the full stream-hold matrix remain open.
-- Step 6 is partial: composer mode capture, undo/redo affordances, and
-  authoritative staged rendering are wired; migration, stale-revision
-  recovery, and a live v4 mode-switch/undo/redo scenario remain open.
+- Step 6 is partial: composer mode capture, undo/redo affordances,
+  authoritative staged rendering, and stale-revision recovery are wired;
+  migration and a live v4 mode-switch/undo/redo scenario remain open.
+
+Next step in order: Step 2's remaining observability/legacy-history gate, or
+Step 3's retention/GC + ignored-file policy — whichever the user picks.
 
 ## Explicit non-goals
 

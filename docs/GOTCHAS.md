@@ -1113,7 +1113,7 @@ gotchas land here — grouped by branch, not appended as a numbered list.
     the dev server manually (not via the webServer config), pass
     ``--host 127.0.0.1`` so the URL check succeeds.
 
-3. **Bounded scroll regions need ``min-h-0`` on the whole flex chain**
+ 3. **Bounded scroll regions need ``min-h-0`` on the whole flex chain**
    (R4.2, 2026-09-08). A flex child's default ``min-height: auto``
    refuses to shrink below its content, so a sidebar section wrapping a
    ``max-h-[40vh]`` list pushed the nav + status rows BELOW the
@@ -1125,6 +1125,28 @@ gotchas land here — grouped by branch, not appended as a numbered list.
    (``shrink-0``). Verify with the geometry probe: ``sidebarBottom ==
    innerHeight`` and the active row's rect inside the tree rect
    (pattern in the ui-chat-probe family).
+
+ 4. **Any render of the real ``Thread`` needs a QueryClientProvider**
+   (2026-09-25). The Composer reads the ``["session", id]`` query
+   (staged-undo banner, mode-toggle workspace), so the dev ChatLab and
+   every test that mounts ``<Thread />`` without a provider dies with
+   "No QueryClient set" — the whole tree, not one component, and only
+   in the paths that reach the composer. ``ChatLab`` now wraps itself;
+   a new test must do the same (``useExternalStoreRuntime`` is a hook,
+   so the runtime lives in a small component, not a render helper).
+
+ 5. **A command the server REJECTED leaves an optimistic copy that
+   nothing will ever reconcile** (2026-09-25, stale-revision recovery).
+   ``mergeHistory`` deliberately keeps an optimistic user entry whose
+   text is absent from the server history — correct for a turn that is
+   merely in flight, wrong for a send the server refused as
+   out-of-order (409 ``revision_conflict``). Use ``dropOptimistic`` for
+   that path, and remember ``applySubmit`` already flipped the turn to
+   ``queued``: dropping the entry without recomputing the turn leaves
+   the composer disabled for a turn that never started. Never auto-retry
+   a rejected send/undo/redo; a retried undo destroys a branch. A
+   rejected *Stop* is the one bounded auto-retry (same operation id, no
+   revision), because stopping work destroys no conversation state.
 
 ## React Query invalidation map (R4.1, 2026-09-06)
 
