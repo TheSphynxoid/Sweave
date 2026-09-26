@@ -2327,6 +2327,13 @@ class ChatLoop:
                 task=task,
             )
         except Exception as exc:
+            # The Stop did not complete, so nothing will consume the
+            # flag _cancel_live_turn set. Drop it: a turn that keeps
+            # running must report its own failures honestly rather than
+            # as a stop the user never got. Delegation ids are unique
+            # per turn, so a stale entry could never match a later
+            # gate anyway — this is just not leaking a set entry.
+            self._cancel_requested.discard(delegation_id)
             self.project_manager.complete_session_operation(
                 session_id, operation_id, error=str(exc)
             )
@@ -2376,6 +2383,23 @@ class ChatLoop:
         the provider-side work, then awaits the turn task and returns
         the persisted ``cancelled`` bubble.
         """
+        # Flag BEFORE anything that can kill (incidents 2026-09-17 and
+        # 2026-09-25): the body must already know a Stop is in flight
+        # so it routes to the cancel handshake instead of persisting a
+        # loud error bubble. It has to be the FIRST statement, not
+        # "before _kill_parent_turn": JobRunner.cancel_subtree also
+        # aborts the ROOT chat record's engine session, and that abort
+        # is what actually ends a live provider call. The live gate
+        # (2026-09-25, chat-ab256c21e97b) stopped a turn inside the
+        # first seconds of provider work and persisted
+        # "[chat error: engine_failed_before_work: provider_error:
+        # user-abort]" instead of the stopped bubble — the subtree
+        # abort's ~20ms round trip let the body reach its routing gate
+        # while the flag was still unset, so every gate missed and the
+        # error text stood as the reply. Any failure under an active
+        # cancel is post-stop noise by definition, so set the flag
+        # first and let the gates decide.
+        self._cancel_requested.add(delegation_id)
         cancelled_ids: list[str] = []
         if self.job_runner is not None:
             try:
@@ -2394,12 +2418,6 @@ class ChatLoop:
                     await self.escalation_store.skip(delegation_id=did)
                 except Exception:  # noqa: BLE001
                     continue
-        # Flag BEFORE killing (incident 2026-09-17): the kill can
-        # convert the live turn into a failure faster than
-        # task.cancel() lands — the body must already know a Stop
-        # is in flight so it routes to the cancel handshake
-        # instead of persisting a loud error bubble.
-        self._cancel_requested.add(delegation_id)
         # Kill the work, keep the session (no-rotation invariant).
         # The asyncio cancel below is the waiting guarantee; this
         # owns stopping the provider-side work: engine turns die via

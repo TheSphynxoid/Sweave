@@ -494,6 +494,117 @@ async def test_cancel_with_no_bubble_still_raises(tmp_path: Path):
 
     with pytest.raises(RuntimeError, match="stopped bubble was not persisted"):
         await chat.cancel_turn(session_id=session.id)
+    # A Stop that never completed must not leave its flag behind: the
+    # turn keeps running and has to report its own failures honestly.
+    assert rec.delegation_id not in chat._cancel_requested
+
+
+# ---------------------------------------------------------------------------
+# Stop vs the subtree's own engine abort (incident 2026-09-25)
+# ---------------------------------------------------------------------------
+
+
+class _AbortingRuntime:
+    """A turn whose provider call dies when the abort is delivered.
+
+    Models the live sidecar: the abort is delivered first (so ``/run``
+    unwinds with ``provider_error: user-abort``), and only THEN does
+    the abort POST answer non-200 because the turn is no longer live
+    -- the ``abort_failed:sidecar_rejected`` the harness reports.
+    """
+
+    def __init__(self) -> None:
+        self.live = asyncio.Event()
+
+    async def run(self, **kwargs):
+        on_chunk = kwargs.get("on_chunk")
+        if on_chunk is not None:
+            on_chunk("thinking out loud")
+        # Park until the abort lands, exactly like a provider call in
+        # flight when the user hits Stop.
+        await self.live.wait()
+        return (
+            "[chat error: engine_failed_before_work: "
+            "provider_error: user-abort]"
+        )
+
+    async def abort_live_turn(self, **kwargs):
+        self.live.set()
+        return "abort_failed:sidecar_rejected"
+
+
+class _RootAbortingJobRunner:
+    """Stands in for the JobRunner's engine abort of the ROOT record.
+
+    ``JobRunner.cancel_subtree`` aborts the engine session of every
+    record in the subtree -- including the root chat turn. That abort
+    is what actually ends a live provider call, and it happens before
+    ChatLoop reaches its own ``_kill_parent_turn``.
+    """
+
+    def __init__(self, runtime: _AbortingRuntime) -> None:
+        self.runtime = runtime
+        self.turn_task: asyncio.Task | None = None
+
+    async def cancel_subtree(self, root_delegation_id: str) -> list[str]:
+        await self.runtime.abort_live_turn()
+        # The live abort is a real round trip to the sidecar, so the
+        # provider call dies and the turn body runs to completion
+        # WHILE this await is still open.
+        if self.turn_task is not None:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(self.turn_task, return_exceptions=True),
+                    timeout=5.0,
+                )
+            except asyncio.TimeoutError:
+                pass
+        return []
+
+
+@pytest.mark.asyncio
+async def test_stop_routed_by_subtree_abort_persists_cancelled_bubble(tmp_path: Path):
+    """A Stop must win even when the subtree abort kills the turn first.
+
+    Live gate 2026-09-25 (``chat-ab256c21e97b``): the Stop landed
+    inside the first seconds of provider work and persisted
+    ``[chat error: engine_failed_before_work: provider_error:
+    user-abort]`` instead of the stopped bubble. Every routing gate
+    missed because the cancel flag was set after the subtree abort had
+    already killed the turn -- no data loss and no hole in the thread,
+    but the wrong bubble.
+    """
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    store = await stores.for_project(tmp_path)
+    runtime = _AbortingRuntime()
+    runner = _RootAbortingJobRunner(runtime)
+    chat = _chat_loop(pm, stores, runtime, tmp_path, job_runner=runner)
+    session = pm.create_session("demo", session_name="s-abort-race")
+
+    turn = asyncio.ensure_future(
+        chat.run_turn(session_id=session.id, user_content="count to 200")
+    )
+    runner.turn_task = turn
+    for _ in range(200):
+        if chat._turn_tasks.get(session.id) is not None:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+
+    bubble = await chat.cancel_turn(session_id=session.id)
+    await asyncio.gather(turn, return_exceptions=True)
+
+    assert bubble["metadata"].get("cancelled") is True, bubble["content"]
+    assert "stopped by user" in bubble["content"]
+    assert "user-abort" not in bubble["content"]
+    session = pm.get_session(session.id)
+    assert [m.role for m in session.messages] == ["user", "assistant"]
+    recs = [r for r in store.list() if r.kind == "chat"]
+    assert len(recs) == 1 and recs[0].status == "failed"
+    assert recs[0].error == CANCELLED_BY_USER_ERROR
+    # Single writer: the flag is consumed exactly once.
+    assert chat._cancel_requested == set()
 
 
 # ---------------------------------------------------------------------------
