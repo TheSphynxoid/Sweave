@@ -68,7 +68,12 @@ from sweave.runtime.delegation_store import (
 )
 from sweave.runtime.specialist_runtime import SpecialistRuntime, write_policy_for_mode
 from sweave.runtime.specialist_store import Specialist
-from sweave.workspace.snapshots import SnapshotRestoreConflict, WorktreeSnapshotStore
+from sweave.workspace.snapshots import (
+    DEFAULT_LEDGER_BYTE_BUDGET,
+    SnapshotBudgetExceeded,
+    SnapshotRestoreConflict,
+    WorktreeSnapshotStore,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -276,8 +281,14 @@ class ChatLoop:
         # SweaveConfig (global + project overlay) or None.
         project_config_resolver: Callable[[str | None], Any | None] | None = None,
         direct_worktree_manager_factory: Callable[[Path, str | None], Any] | None = None,
+        # Retention (ruling 2026-09-26): the hard ceiling on one
+        # project's snapshot ledger. Over budget, a Direct turn is
+        # refused loudly rather than run without an undo point; only GC
+        # shrinks the ledger. 0 disables the ceiling.
+        snapshot_byte_budget: int = DEFAULT_LEDGER_BYTE_BUDGET,
     ) -> None:
         self.project_manager = project_manager
+        self.snapshot_byte_budget = int(snapshot_byte_budget)
         self.runtime = specialist_runtime
         self.specialist_factory = specialist_factory
         self.project_dir_resolver = project_dir_resolver
@@ -876,6 +887,12 @@ class ChatLoop:
             return True
         try:
             store = WorktreeSnapshotStore(project_dir)
+            # Budget first, and it is a HARD stop: the ledger is only
+            # ever shrunk by GC, never by expiring a snapshot a session
+            # can still undo (ruling 2026-09-26).
+            await asyncio.to_thread(
+                store.enforce_budget, byte_budget=self.snapshot_byte_budget
+            )
             manifest = await store.acapture(
                 session_id=session.id,
                 turn_id=turn_id,
@@ -883,6 +900,19 @@ class ChatLoop:
                 phase=phase,
                 branch=getattr(session, "direct_branch", None),
             )
+        except SnapshotBudgetExceeded as budget_err:
+            # Loud, and BEFORE any provider work: the caller turns this
+            # into a refused turn. A Direct turn that runs with no undo
+            # point is exactly the silent degradation this plan exists to
+            # prevent, so a full ledger stops the turn instead.
+            try:
+                trace.append(
+                    "chat_worktree_snapshot_budget_exceeded",
+                    {"phase": phase, "error": str(budget_err)},
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            raise
         except Exception as exc:  # noqa: BLE001
             if not (project_dir / ".git").exists():
                 return True
@@ -2745,14 +2775,27 @@ class ChatLoop:
                         delegation_id=delegation.delegation_id,
                         error_text=error,
                     )
-                before_manifest = await self._capture_chat_snapshot(
-                    session=session,
-                    project_dir=project_dir,
-                    turn_id=delegation.delegation_id,
-                    phase="before",
-                    trace=trace,
-                    mode=mode,
-                )
+                try:
+                    before_manifest = await self._capture_chat_snapshot(
+                        session=session,
+                        project_dir=project_dir,
+                        turn_id=delegation.delegation_id,
+                        phase="before",
+                        trace=trace,
+                        mode=mode,
+                    )
+                except SnapshotBudgetExceeded as budget_err:
+                    # Retention ruling 2026-09-26: refuse the turn with
+                    # the reason, BEFORE any provider work. Nothing is
+                    # written, so nothing is lost -- and the thread never
+                    # grows a Direct turn that quietly has no undo point.
+                    return await self._finalise_turn(
+                        session=session,
+                        session_id=session_id,
+                        user_msg=user_msg,
+                        delegation_id=delegation.delegation_id,
+                        error_text=f"[chat error: {budget_err}]",
+                    )
                 if not before_manifest:
                     error = "[chat error: worktree snapshot unavailable]"
                     return await self._finalise_turn(

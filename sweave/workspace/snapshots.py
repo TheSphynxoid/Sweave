@@ -27,6 +27,17 @@ class SnapshotRestoreConflict(RuntimeError):
 # visible instead of assumed.
 DEFAULT_MAX_EXTRA_FILE_BYTES = 8 * 1024 * 1024
 DEFAULT_MAX_EXTRA_TOTAL_BYTES = 64 * 1024 * 1024
+# Retention: a hard ceiling on one project's ledger. Undo may target any
+# user message (ruling 5), so nothing a live session can still reach may
+# be expired -- the budget is enforced by refusing NEW snapshots loudly
+# instead, never by quietly deleting an undo point.
+DEFAULT_LEDGER_BYTE_BUDGET = 2 * 1024 * 1024 * 1024
+DEFAULT_GC_KEEP_NEWEST = 50
+DEFAULT_GC_MIN_AGE_S = 24 * 60 * 60
+
+
+class SnapshotBudgetExceeded(RuntimeError):
+    pass
 
 
 class WorktreeSnapshotStore:
@@ -114,6 +125,7 @@ class WorktreeSnapshotStore:
         files_dir = snapshot_dir / "files"
         files_dir.mkdir(parents=True, exist_ok=False)
         links: dict[str, str] = {}
+        ledger_bytes = 0
         for relative in files:
             source = path / relative
             if not source.exists() and not source.is_symlink():
@@ -124,10 +136,14 @@ class WorktreeSnapshotStore:
                 links[relative] = os.readlink(source)
             else:
                 shutil.copy2(source, destination)
+                ledger_bytes += destination.stat().st_size
 
-        (snapshot_dir / "worktree.diff").write_bytes(diff)
-        (snapshot_dir / "index.diff").write_bytes(cached_diff)
+        worktree_diff = diff
+        index_diff = cached_diff
+        (snapshot_dir / "worktree.diff").write_bytes(worktree_diff)
+        (snapshot_dir / "index.diff").write_bytes(index_diff)
         (snapshot_dir / "index.bin").write_bytes(index_bytes)
+        ledger_bytes += len(worktree_diff) + len(index_diff) + len(index_bytes)
         manifest: dict[str, Any] = {
             "snapshot_id": snapshot_id,
             "session_id": session_id,
@@ -144,6 +160,7 @@ class WorktreeSnapshotStore:
             "ignored_files": ignored,
             "files": files,
             "excluded_files": excluded,
+            "ledger_bytes": ledger_bytes,
             "policy": {
                 "max_extra_file_bytes": self.max_extra_file_bytes,
                 "max_extra_total_bytes": self.max_extra_total_bytes,
@@ -205,16 +222,164 @@ class WorktreeSnapshotStore:
         return data
 
     def list_for_turn(self, turn_id: str) -> list[dict[str, Any]]:
+        records = [
+            manifest
+            for manifest in self.inventory()
+            if manifest.get("turn_id") == turn_id
+        ]
+        records.sort(key=lambda item: item.get("created_at", ""))
+        return records
+
+    def inventory(self) -> list[dict[str, Any]]:
+        """Every readable manifest, parsed once.
+
+        The GC pass needs the whole ledger; ``list_for_turn`` is the
+        per-turn lookup. Both read the same directories, so the parse
+        lives here once and a malformed manifest is skipped rather than
+        failing the caller.
+        """
         records: list[dict[str, Any]] = []
         for manifest_path in self.root.glob("*/manifest.json"):
             try:
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
-            if isinstance(manifest, dict) and manifest.get("turn_id") == turn_id:
+            if isinstance(manifest, dict) and manifest.get("snapshot_id"):
                 records.append(manifest)
-        records.sort(key=lambda item: item.get("created_at", ""))
+        records.sort(key=lambda item: str(item.get("created_at", "")))
         return records
+
+    def usage(self) -> dict[str, Any]:
+        """Ledger size, from the manifests (no directory walk)."""
+        records = self.inventory()
+        sizes = {
+            str(record["snapshot_id"]): int(record.get("ledger_bytes") or 0)
+            for record in records
+        }
+        return {
+            "snapshots": len(records),
+            "bytes": sum(sizes.values()),
+            "sizes": sizes,
+        }
+
+    def plan_gc(
+        self,
+        *,
+        reachable: set[str] | None = None,
+        keep_newest: int = DEFAULT_GC_KEEP_NEWEST,
+        min_age_s: float = DEFAULT_GC_MIN_AGE_S,
+        byte_budget: int | None = None,
+    ) -> dict[str, Any]:
+        """Which snapshots a GC may remove. Pure: deletes nothing.
+
+        Three independent guards, all of which must agree before a
+        snapshot is collectable:
+
+        * it is not in ``reachable`` (no live session can target it for
+          undo/redo, and no staged rollback needs it);
+        * it is outside the newest ``keep_newest``;
+        * it is at least ``min_age_s`` old.
+
+        The keep-count and age floors exist so a bug in the reachability
+        walk can never empty the ledger in one run. ``byte_budget``
+        stops the walk as soon as the ledger would fit, so a routine GC
+        frees only what it must.
+        """
+        protected = set(reachable or ())
+        records = self.inventory()
+        now = datetime.now()
+        total = sum(int(record.get("ledger_bytes") or 0) for record in records)
+        keep = max(0, int(keep_newest))
+        # records are oldest-first, so the tail is the newest. Note the
+        # guard: `records[-0:]` is the WHOLE list, which would make a
+        # keep_newest of 0 protect everything and silently disable GC.
+        newest_ids = (
+            {str(record["snapshot_id"]) for record in records[-keep:]} if keep else set()
+        )
+        remove: list[dict[str, Any]] = []
+        kept_bytes = total
+        for record in records:
+            # kept_bytes is the ledger size IF WE STOP NOW (total minus
+            # what has been collected so far), so the budget test belongs
+            # before this record is discounted -- testing after would
+            # stop the walk one record short of its own target.
+            if byte_budget is not None and kept_bytes <= int(byte_budget):
+                break
+            snapshot_id = str(record["snapshot_id"])
+            size = int(record.get("ledger_bytes") or 0)
+            if snapshot_id in protected:
+                continue
+            if snapshot_id in newest_ids:
+                continue
+            created_raw = str(record.get("created_at") or "")
+            if min_age_s > 0:
+                try:
+                    created = datetime.fromisoformat(created_raw)
+                except ValueError:
+                    created = now
+                if (now - created).total_seconds() < min_age_s:
+                    continue
+            remove.append(
+                {
+                    "snapshot_id": snapshot_id,
+                    "bytes": size,
+                    "created_at": created_raw,
+                    "turn_id": str(record.get("turn_id") or ""),
+                    "phase": str(record.get("phase") or ""),
+                }
+            )
+            kept_bytes -= size
+        return {
+            "remove": remove,
+            "snapshots": len(records),
+            "bytes": total,
+            "bytes_after": total - sum(item["bytes"] for item in remove),
+            "bytes_freed": sum(item["bytes"] for item in remove),
+        }
+
+    def run_gc(self, plan: dict[str, Any]) -> dict[str, Any]:
+        """Delete exactly what a plan listed, then re-report usage."""
+        removed: list[str] = []
+        freed = 0
+        for item in plan.get("remove", []):
+            snapshot_id = str(item.get("snapshot_id") or "")
+            if not snapshot_id.startswith("snap_") or "/" in snapshot_id or "\\" in snapshot_id:
+                continue
+            target = self.root / snapshot_id
+            if not target.is_dir():
+                continue
+            try:
+                shutil.rmtree(target)
+            except OSError:
+                continue
+            removed.append(snapshot_id)
+            freed += int(item.get("bytes") or 0)
+        usage = self.usage()
+        return {"removed": removed, "freed_bytes": freed, "usage": usage}
+
+    def enforce_budget(
+        self, *, byte_budget: int | None = DEFAULT_LEDGER_BYTE_BUDGET
+    ) -> None:
+        """Refuse a new snapshot when the ledger is already over budget.
+
+        Loud by design (ruling 2026-09-26): the alternative is a Direct
+        turn that runs, writes a worktree, and silently has no undo
+        point. Callers on the turn path turn this into a refused turn
+        with an actionable message; the budget is only ever cleared by
+        GC, never by quietly expiring a reachable snapshot.
+        """
+        limit = DEFAULT_LEDGER_BYTE_BUDGET if byte_budget is None else int(byte_budget)
+        if limit <= 0:
+            return
+        usage = self.usage()
+        if int(usage["bytes"]) <= limit:
+            return
+        raise SnapshotBudgetExceeded(
+            f"Snapshot ledger for this project is {int(usage['bytes']) / 1e6:.0f}MB "
+            f"across {usage['snapshots']} snapshots, over the "
+            f"{limit / 1e6:.0f}MB budget. Run snapshot GC; nothing a live "
+            "session can still undo was expired to get here."
+        )
 
     def matches(self, snapshot_id: str) -> bool:
         manifest = self.get(snapshot_id)

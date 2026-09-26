@@ -832,6 +832,85 @@ def watch():
 
 
 # ---------------------------------------------------------------------------
+# Snapshot retention (ruling 2026-09-26)
+# ---------------------------------------------------------------------------
+
+
+@app.command()
+def snapshots(
+    project: str = typer.Argument(..., help="Project name"),
+    apply: bool = typer.Option(False, "--apply", help="Actually delete (default is a dry run)"),
+    budget_mb: int = typer.Option(
+        None, "--budget-mb", help="Collect only until the ledger fits this many MB"
+    ),
+    keep_newest: int = typer.Option(50, "--keep-newest", help="Never collect the newest N"),
+    min_age_h: float = typer.Option(24.0, "--min-age-h", help="Never collect younger than this"),
+):
+    """Inspect or collect one project's worktree snapshot ledger.
+
+    Only snapshots no live session can still undo or redo are ever
+    collectable, so this never expires an undo point. A dry run is the
+    default: it prints exactly what ``--apply`` would remove.
+    """
+    from sweave.projects import ProjectManager
+    from sweave.workspace.retention import RetentionUndecidable, plan_project_gc, run_project_gc
+
+    pm = ProjectManager()
+    pm.load()
+    entry = pm.get_project(project)
+    if entry is None:
+        console.print(f"[red]No such project:[/red] {project}")
+        raise typer.Exit(code=1)
+    budget = None if budget_mb is None else int(budget_mb) * 1024 * 1024
+    try:
+        if apply:
+            plan = plan_project_gc(
+                pm, entry.path, project, byte_budget=budget,
+                keep_newest=keep_newest, min_age_s=min_age_h * 3600,
+            )
+            result = run_project_gc(
+                pm, entry.path, project, byte_budget=budget,
+                keep_newest=keep_newest, min_age_s=min_age_h * 3600,
+            )
+        else:
+            plan = plan_project_gc(
+                pm, entry.path, project, byte_budget=budget,
+                keep_newest=keep_newest, min_age_s=min_age_h * 3600,
+            )
+            result = None
+    except RetentionUndecidable as undecidable:
+        console.print(f"[red]Refusing to collect:[/red] {undecidable}")
+        raise typer.Exit(code=1)
+
+    usage = plan["usage"]
+    console.print(
+        f"[bold]{project}[/bold]: {usage['snapshots']} snapshots, "
+        f"{usage['bytes'] / 1e6:.1f}MB, {plan['reachable']} reachable "
+        f"(protected: a live session can still undo/redo them)"
+    )
+    t = Table(title="Collectable snapshots")
+    t.add_column("snapshot", style="cyan")
+    t.add_column("turn", style="magenta")
+    t.add_column("phase", style="green")
+    t.add_column("MB", style="yellow", justify="right")
+    for item in plan["remove"]:
+        t.add_row(
+            str(item["snapshot_id"])[-12:],
+            str(item["turn_id"])[-14:],
+            str(item["phase"]),
+            f"{item['bytes'] / 1e6:.2f}",
+        )
+    console.print(t if plan["remove"] else "[dim]nothing is collectable[/dim]")
+    if result is None:
+        console.print("[dim]dry run - pass --apply to delete[/dim]")
+    else:
+        console.print(
+            f"[green]removed {len(result['removed'])} snapshots, "
+            f"freed {result['freed_bytes'] / 1e6:.1f}MB[/green]"
+        )
+
+
+# ---------------------------------------------------------------------------
 # Debug inspection (read-only): session / delegation / trace.
 # Replaces the throwaway per-incident scripts; logic lives in
 # ``sweave.cli.debug`` (tested), commands below are thin rendering.
