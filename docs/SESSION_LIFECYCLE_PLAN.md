@@ -94,7 +94,7 @@ turns, server restarted on the new code):
     does stop. The deviation was the bubble's shape — a UX/contract defect, not
     a durability one.
 
-Focused evidence (2026-09-26, refreshed after the Step 3 close; per-file counts measured this round): 16 turn-cancel, 7 envelope, 4 legacy-history, 7 state/mode (2 in mode), 5 worktree-snapshot, **13 snapshot-retention**, 19 transcript, 6 per-session orchestrator binding. 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed) and 14/14 `run.py --check`. The full Python run is **1,502 passed / 7 failures** — the same pre-existing set (2 provider stubs, 4 design/vitest gates, and `test_tool_lifecycle_2c::test_runtime_reader_unknown_part_degrades_too`, an order-dependent flake that passes solo; reproduced identically on a stashed clean tree, so it is not this change). Node sidecar: 27 tests (17 search, 7 revert/live-prompt, 3 tools-search); the engine suites are `node --test "test/*.test.mjs"` (the bare `node --test test/` form matches nothing in this Node build).
+Focused evidence (2026-09-26, refreshed after the guard-scope revision; per-file counts measured this round): 16 turn-cancel, 7 envelope, 4 legacy-history, 7 state/mode (2 in mode), **12 worktree-snapshot** (3 pin the guard scope), **13 snapshot-retention**, 19 transcript, 6 per-session orchestrator binding. 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed) and 14/14 `run.py --check`. The full Python run is **1,504 passed / 7 failures** — the same pre-existing set (2 provider stubs, 4 design/vitest gates, and `test_tool_lifecycle_2c::test_runtime_reader_unknown_part_degrades_too`, an order-dependent flake that passes solo; reproduced identically on a stashed clean tree, so it is not this change). Node sidecar: 27 tests (17 search, 7 revert/live-prompt, 3 tools-search); the engine suites are `node --test "test/*.test.mjs"` (the bare `node --test test/` form matches nothing in this Node build).
 
 ## Current starting point (verified 2026-09-25)
 
@@ -191,10 +191,13 @@ reference, not a Sweave harness assumption.
     than assumed — an unbounded ledger measured 10.4s and +98MB for a
     1,501-file/98MB ignored payload, twice per Direct turn, which put Direct
     mode out of reach in this repo. Tracked files are never excluded (Git
-    already carries that content). The FINGERPRINT deliberately still covers
-    the whole tree, so the external-change guard stays exact for files the
-    capture skipped — a guard that only saw captured files would call a dirty
-    worktree clean.
+    already carries that content). ONE scope serves both jobs: the external-
+    change guard watches what restore can write — tracked, captured extras,
+    and undeclared extras restore would delete as debris — and ignores exactly
+    the files the manifest declared it could not capture, because restore
+    leaves those alone and a change to them cannot be discarded by it. Gitignore
+    adherence is therefore the same answer for storage and for the guard, which
+    is why an `npm install` between two turns no longer refuses an undo.
 19. Retention is REACHABILITY-first, and the budget is enforced by refusing
     new work (user ruling 2026-09-26). Because ruling 5 lets undo target any
     user message, every Direct turn's before/after pair in a live session is a
@@ -516,13 +519,26 @@ untouched, and prune the empty dirs the turn created. It never touches the
 ledger's own root. The probe confirms all three: the turn's artifact removed,
 captured extras round-tripped, and all 385 excluded files survived.
 
-**The guard is unaffected by the policy, on purpose.** `_full_inventory`
-keeps the fingerprint over the WHOLE tree regardless of what was captured, so
-a change to an excluded file still trips `matches()` and still refuses the
-restore. A guard that only saw captured files would call a dirty worktree
-clean. Trade-off accepted and pinned by a test: churn in an uncaptured
-artifact (an `npm install` between turns) blocks an undo of an old turn. That
-is the pre-existing guard semantics, not a new strictness.
+**The guard is scoped to what restore can touch** (revised 2026-09-26 on
+user challenge; the first cut had it the other way and was wrong). The guard
+exists to stop a restore from silently overwriting work it did not expect, so
+its scope is exactly what restore writes: every tracked file, every captured
+extra, and every extra that exists now but was not in the snapshot (restore
+deletes those as debris — a human's new file must still trip it). The single
+exclusion is a file the manifest declared it could not capture: restore leaves
+those alone by ownership, so a change to one cannot be discarded by a restore
+and must not block one. Without this, an `npm install` between two turns
+refused the undo with "worktree changed since the last snapshot" — the guard
+protecting something the restore was never going to touch. Two implementation
+notes, both learned the hard way: `git status --ignored` expands every ignored
+FILE into its own `!` line, so the status blob is filtered by the excluded set
+too (the ledger's own root is filtered as a path PREFIX, since git lists the
+snapshot files, not the root); and the excluded set is the manifest's
+`excluded_files`, so the guard re-derives its scope from the same declaration
+capture made. Cost is a declared one — a deleted uncaptured file is not brought
+back, and `excluded_files` is where that is recorded. Three tests pin the
+narrowing: excluded churn does not trip it, a new undeclared file does, and
+tracked + captured edits do.
 
 **Retention.** `sweave/workspace/retention.py` computes reachability from
 durable state only — the `turn_id` on every active user-message row plus
