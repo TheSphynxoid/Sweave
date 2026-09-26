@@ -94,7 +94,7 @@ turns, server restarted on the new code):
     does stop. The deviation was the bubble's shape — a UX/contract defect, not
     a durability one.
 
-Focused evidence (2026-09-26, refreshed after the guard-scope revision; per-file counts measured this round): 16 turn-cancel, 7 envelope, 4 legacy-history, 7 state/mode (2 in mode), **12 worktree-snapshot** (3 pin the guard scope), **13 snapshot-retention**, 19 transcript, 6 per-session orchestrator binding. 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed) and 14/14 `run.py --check`. The full Python run is **1,504 passed / 7 failures** — the same pre-existing set (2 provider stubs, 4 design/vitest gates, and `test_tool_lifecycle_2c::test_runtime_reader_unknown_part_degrades_too`, an order-dependent flake that passes solo; reproduced identically on a stashed clean tree, so it is not this change). Node sidecar: 27 tests (17 search, 7 revert/live-prompt, 3 tools-search); the engine suites are `node --test "test/*.test.mjs"` (the bare `node --test test/` form matches nothing in this Node build).
+Focused evidence (2026-09-26, refreshed after the scope revision; per-file counts measured this round): 16 turn-cancel, 7 envelope, 4 legacy-history, 7 state/mode (2 in mode), **15 worktree-snapshot** (4 pin the scope), **13 snapshot-retention**, 19 transcript, 6 per-session orchestrator binding. 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed) and 14/14 `run.py --check`. The full Python run is **1,508 passed / 6 failures** — the same pre-existing set (2 provider stubs, 4 design/vitest gates; the order-dependent flake did not fire this run). Node sidecar: 27 tests (17 search, 7 revert/live-prompt, 3 tools-search); the engine suites are `node --test "test/*.test.mjs"` (the bare `node --test test/` form matches nothing in this Node build).
 
 ## Current starting point (verified 2026-09-25)
 
@@ -183,21 +183,30 @@ reference, not a Sweave harness assumption.
     (`context_epoch`/`profile`/`harness`/`location`/`write_policy`/
     `base_commit`). A pre-capture session simply has no envelope and no facts;
     migration is lazy, and nothing rewrites old rows.
-18. The snapshot ledger is BOUNDED, and the bound is DECLARED (user ruling
-    2026-09-26). Extras (untracked + ignored) are captured under a per-file
-    cap and a per-snapshot byte budget; anything over is recorded in the
-    manifest as `excluded_files` with path/bytes/reason, and the policy that
-    produced it is recorded too. Losslessness is bounded and visible rather
-    than assumed — an unbounded ledger measured 10.4s and +98MB for a
-    1,501-file/98MB ignored payload, twice per Direct turn, which put Direct
-    mode out of reach in this repo. Tracked files are never excluded (Git
-    already carries that content). ONE scope serves both jobs: the external-
-    change guard watches what restore can write — tracked, captured extras,
-    and undeclared extras restore would delete as debris — and ignores exactly
-    the files the manifest declared it could not capture, because restore
-    leaves those alone and a change to them cannot be discarded by it. Gitignore
-    adherence is therefore the same answer for storage and for the guard, which
-    is why an `npm install` between two turns no longer refuses an undo.
+18. The snapshot SCOPE is gitignore-adherent, and the caps are HIGH (user
+    ruling 2026-09-26, revised twice the same day). The ledger covers what git
+    tracks plus what git does NOT ignore. Gitignored entries are declared out
+    of scope as a whole — never copied, never restored, never watched by the
+    guard — and `manifest.out_of_scope` records the count and bytes. The
+    project already wrote that rule in `.gitignore`, so this is a scope
+    decision, not a budget one. A half-admitted ignored tree (some files in,
+    some out, decided by size and name order) was rejected by the user as
+    incoherent, and the objection is correct: it half-restores a build
+    directory, and it leaves the guard watching churny SMALL artifacts like
+    npm's in-tree lockfile. The byte caps (512 MiB per file, 8 GiB per
+    snapshot, 16 GiB per project ledger) are deliberately high: gitignore
+    adherence is what keeps the ledger small, so the budget is a last-resort
+    valve for a project that ignores nothing, not the primary cost control. A
+    4GB VM disk or a `node_modules` tree is gitignored and never reaches this
+    code. The lesson from the user's own OpenCode incident — full-disk
+    snapshots, 4GB per session — is honoured by the SCOPE, not by a tight
+    ceiling: a budget tight enough to bite on ordinary work is a budget that
+    silently eats undo points. Losslessness is therefore bounded and DECLARED
+    (`out_of_scope`, `excluded_files`, `policy` in every manifest), and the
+    accepted gap is explicit: an ignored file the turn deleted is not brought
+    back, because it was never copied. A ledger is a per-session rollback, not
+    a VCS; the honest contract is "undo this session's work", not "restore the
+    universe".
 19. Retention is REACHABILITY-first, and the budget is enforced by refusing
     new work (user ruling 2026-09-26). Because ruling 5 lets undo target any
     user message, every Direct turn's before/after pair in a live session is a
@@ -501,44 +510,44 @@ probe showed the snapshot was in fact *lossless* for ignored state, so this
 was a cost problem, not a correctness one — the policy bounds cost and
 declares the gap rather than pretending.
 
-**The policy.** Extras are captured under a per-file cap (8MB) and a
-per-snapshot budget (64MB), walked in sorted order so the same tree always
-yields the same captured set. Whatever is over is recorded in
-`manifest.excluded_files` as `{path, bytes, reason}` (`over_file_cap` /
-`over_budget`), and `manifest.policy` records the limits plus the captured and
-excluded totals. Tracked files are never excluded. Post-change probe on the
-same payload: **2.69s / 1.03MB**, 385 files excluded with a recorded reason.
+**The policy.** SCOPE first: tracked files plus untracked, non-ignored extras.
+Gitignored entries are declared out of scope wholesale (`out_of_scope`, with
+count and bytes) and never copied — the project already wrote that rule. The
+caps then bound the in-scope extras only, and they are high: 512 MiB per file,
+8 GiB per snapshot. A budget tight enough to bite on ordinary work is a budget
+that silently eats undo points; the size problem is solved by scope, not by a
+ceiling. `manifest.policy` records the limits, `excluded_files` records what a
+cap dropped, and both are declared rather than silent.
 
 **Restore is the inverse, by ownership.** The old `git clean -fdx` deleted
 every untracked+ignored file and only round-tripped because the ledger had
-copied them all; under a bounded capture it would destroy state the ledger
+copied them all; under any bounded policy it would destroy state the ledger
 cannot restore. Restore now: `reset --hard` + branch checkout for tracked
-content, delete the extras the snapshot did not know about (the turn's own
-debris), restore the extras it captured, leave the ones it declared excluded
-untouched, and prune the empty dirs the turn created. It never touches the
-ledger's own root. The probe confirms all three: the turn's artifact removed,
-captured extras round-tripped, and all 385 excluded files survived.
+content, delete the extras neither snapshot claimed (the turn's own debris),
+restore the extras that were captured, and leave everything declared out of
+scope — ignored entries and cap-dropped files — exactly as it is. Ownership is
+the union over BOTH snapshots, which matters: a file the turn *deleted* is
+absent from the later manifest, and reading only that would flip "we never
+claimed this" into "delete it", aiming the debris rule at our own history. The
+ledger's own root is never touched. Declared gap: an ignored file the turn
+deleted is not brought back, because it was never copied.
 
-**The guard is scoped to what restore can touch** (revised 2026-09-26 on
-user challenge; the first cut had it the other way and was wrong). The guard
-exists to stop a restore from silently overwriting work it did not expect, so
-its scope is exactly what restore writes: every tracked file, every captured
-extra, and every extra that exists now but was not in the snapshot (restore
-deletes those as debris — a human's new file must still trip it). The single
-exclusion is a file the manifest declared it could not capture: restore leaves
-those alone by ownership, so a change to one cannot be discarded by a restore
-and must not block one. Without this, an `npm install` between two turns
-refused the undo with "worktree changed since the last snapshot" — the guard
-protecting something the restore was never going to touch. Two implementation
-notes, both learned the hard way: `git status --ignored` expands every ignored
-FILE into its own `!` line, so the status blob is filtered by the excluded set
-too (the ledger's own root is filtered as a path PREFIX, since git lists the
-snapshot files, not the root); and the excluded set is the manifest's
-`excluded_files`, so the guard re-derives its scope from the same declaration
-capture made. Cost is a declared one — a deleted uncaptured file is not brought
-back, and `excluded_files` is where that is recorded. Three tests pin the
-narrowing: excluded churn does not trip it, a new undeclared file does, and
-tracked + captured edits do.
+**The guard watches the in-scope tree only** (revised twice on 2026-09-26; both
+earlier cuts were wrong). The guard exists to stop a restore from silently
+overwriting work it did not expect, so its scope is what restore writes:
+tracked files, captured extras, and extras present now that restore would
+delete as debris (a human's new file must still trip it). Out of scope are the
+cap-dropped files and every gitignored entry — neither can be discarded by a
+restore, so neither may block one. Without this, an `npm install` between two
+turns refused the undo with "worktree changed since the last snapshot". Two
+implementation notes, both learned the hard way: `git status --ignored`
+expands every ignored FILE into its own `!` line, so the status blob is
+filtered by the same out-of-scope set (the ledger's own root is filtered as a
+path PREFIX, since git lists the snapshot files, not the root); and the
+out-of-scope normalisation was comparing paths against stringified dicts, so
+it filtered nothing. Four tests pin the scope: install churn on SMALL ignored
+files does not trip it, a new undeclared in-scope file does, tracked edits
+do, and captured-extras edits do.
 
 **Retention.** `sweave/workspace/retention.py` computes reachability from
 durable state only — the `turn_id` on every active user-message row plus
@@ -613,5 +622,24 @@ Still open:
 - Crash-resumable application of a multi-worktree rollback.
 - The tracked-file copy in the ledger is largely redundant with the
   `head`/`index.bin`/diff trio Git already provides. Bounding it the way the
-  extras are bounded is a plausible follow-up, but it changes restore
+  in-scope extras are bounded is a plausible follow-up, but it changes restore
   mechanics, so it was deliberately left out of the policy commit.
+- **A tool-derived change ledger instead of (or beside) point-in-time copies**
+  (user idea, 2026-09-26 — recorded, not scheduled). Track the paths *we*
+  touched through the tools and snapshot those, rather than copying tree state
+  wholesale. Most of the data already exists: the engine reports every
+  `tool.started`/`tool.completed`, chat turns persist compact `metadata.tools`
+  rows (read window / write diff / bash command, capped), and the permission
+  map already answers "what was this turn allowed to touch" — the orchestrator
+  is `md_only` in the main checkout, `direct_full` in the Direct worktree,
+  specialists have their own worktree policy. Why it is attractive: it is
+  precise (exact paths, exact agent), cheap (no full-tree copy), and it
+  inherits the scope ruling above for free, because a path no tool was granted
+  is never captured. Why it is not a drop-in replacement, as the user
+  anticipated: `bash` writes wherever it likes, so a tool-derived ledger is
+  exact for read/edit/write and only best-effort once bash is in the loop — the
+  same class of problem as a human editing between turns. The promising
+  synthesis is a HYBRID: capture lazily, immediately before a tool writes a
+  path, so only touched paths are ever copied, with the point-in-time snapshot
+  demoted to a periodic safety net. That still needs the fingerprint guard to
+  verify the result, and it is a larger change than a policy tweak.
