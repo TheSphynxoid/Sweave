@@ -1,6 +1,6 @@
 # Session lifecycle, turn envelopes, and worktree undo/redo
 
-Status: in progress (2026-09-25)
+Status: in progress (2026-09-25; Stop-race finding closed 2026-09-26)
 
 This is the plan of record for the current execution track. It covers the
 session/mode/worktree lifecycle discovered while investigating
@@ -14,7 +14,11 @@ Execution progress (2026-09-25):
 - Step 1 closed 2026-09-25: cancel is a revisioned, `operation_id`-idempotent command with durable receipts, and the UI recovers from a stale-revision conflict by dropping optimistic state, refetching, and notifying (rulings 14-15).
 - Step 2 closed 2026-09-25: the resolved envelope is built once per turn (`sweave/chat/envelope.py`), named by a write policy that shares one table with the runtime's permission map, and recorded as a `turn_envelope` trace event, the turn's user-message facts, and `Session.last_turn_envelope`; the epoch is a fingerprint (rulings 16-17). Legacy pre-capture turns are covered: un-undoable with an explicit reason, migrated in place by a rerun, hidden from the badge/undo affordances, and — new — excluded from the transcript reference together with any staged-undo tail.
 
-Remaining gates: a durable apply cursor for crash-resumable multi-worktree transactions, snapshot retention/GC and an explicit ignored-file policy, and the two live findings below. No claim of full milestone completion is made yet.
+Remaining gates: a durable apply cursor for crash-resumable multi-worktree
+transactions, and snapshot retention/GC plus an explicit ignored-file policy
+(the store currently copies EVERY ignored file with no cap — 57,665 files /
+447 MB in this repo, twice per Direct turn). Both live findings are now closed
+(2026-09-26). No claim of full milestone completion is made yet.
 
 Live gate (2026-09-25, scratch git repo in temp as the blast zone; real provider
 turns, server restarted on the new code):
@@ -40,40 +44,63 @@ turns, server restarted on the new code):
   `historyForRun(session, liveMessageId)` now keeps the live prompt whatever the
   pointer says; 7 hermetic Node tests pin it. The already-broken live session
   recovered on the next turn with no manual repair and no rotation.
-- OPEN (found live, mechanism NOT pinned; two earlier theories falsified): that
+- FIXED (P0, found live 2026-09-25): that
   same Stop persisted `[chat error: engine_failed_before_work: provider_error:
-  user-abort]` instead of the `cancelled` "stopped by user" bubble.
+  user-abort]` instead of the `cancelled` "stopped by user" bubble. Mechanism
+  pinned from the live turn's own trace + a hermetic repro; the cancel flag
+  was set **after** the kill that actually ended the turn.
   * ESTABLISHED: the stop itself worked. The engine journal entry for the turn
     is `failed=True, err=user-abort`, and `user-abort` is emitted from exactly
-    one place in the repo (`serve.js:784`, the abort handler) — the sidecar
-    received and delivered the abort.
+    one place in the repo (`sweave-engine/src/serve.js:784`, the abort handler)
+    — the sidecar received and delivered the abort.
   * FALSIFIED: "the sidecar rejected the abort". `abort_failed:sidecar_rejected`
     (`specialist_runtime.py:825`) is a misnomer: the harness returns `False` for
     ANY non-200 from its single `POST /abort`, and the sidecar's only non-200
     abort response is 409 `no_live_turn` ("already finished"); a client-side
     timeout (httpx 10s vs the sidecar's own 10s reap-wait) and "no sidecar" fold
     into the same string. None of those is a refusal.
-  * FALSIFIED: "the routing gate at `loop.py:3198` missed because the engine path
+  * FALSIFIED: "the routing gate missed because the engine path
     returns an unprefixed error". The delegation record's error carries the
-    `[chat error:` prefix intact, so the textual gate would have matched; the
-    condition that must have failed is `delegation_id in self._cancel_requested`
-    being false at that instant. Why is unknown.
-  * NEXT DIAGNOSTIC: trace both routing gates (3198 first turn, 3554 synthesis)
-    with the two conditions they test — was the flag set, was it consumed by an
-    earlier branch (1910/3205/3557) — then reproduce with a live turn + Stop
-    inside the first seconds of provider work.
-  * Blast radius: no data loss, no hole in the thread, the turn does stop. The
-    deviation is the bubble's shape, so this is a UX/contract defect, not a
-    durability one.
+    `[chat error:` prefix intact, so the textual gate did match.
+  * FALSIFIED: "the flag was consumed by an earlier branch" (the
+    CancelledError gate and the two `startswith("[chat error:")` gates).
+    None of them ran — `_cancel_finalise` always traces `turn_cancelled` and the
+    turn's trace has no such event, so the cancelled bubble was never written.
+  * **ROOT CAUSE**: `JobRunner.cancel_subtree` aborts the engine session of every
+    record in the subtree, **including the root chat turn**
+    (`sweave/runtime/job_runner.py`, "Best-effort engine abort per live engine
+    session"). That is the abort that ends a live provider call, and
+    `cancel_subtree` is awaited at `loop.py:2406` — twenty lines AFTER the
+    cancel flag is now added (it used to sit at 2402, directly above
+    `_kill_parent_turn`, i.e. after this call). The 2026-09-17 fix guarded the
+    *second* kill and missed the *first*. The live ordering proves the window:
+    the subtree abort's ~20 ms sidecar round trip let the body wake, return
+    `provider_error: user-abort`, and reach its gate while the flag was still
+    unset — bubble persisted at `20:34:43.828`, `turn_killed` (the *second*
+    abort, 409 no_live_turn) only at `20:34:43.849`.
+  * The miss was then laundered: `_cancel_results` was empty, so
+    `_already_settled_turn_bubble` handed the Stop back the error bubble and
+    logged "settled before the cancel handshake" — which is why the blast radius
+    read as a clean stop rather than a routing failure.
+  * FIX: the flag is now the FIRST statement of `_cancel_live_turn` (before
+    `cancel_subtree`), and a Stop that fails to complete discards it
+    (`cancel_turn`'s except path) so a still-running turn reports its own
+    failures honestly. One hermetic test drives a real `cancel_turn` against a
+    turn killed by the subtree abort and pins the stopped bubble, the
+    `CANCELLED_BY_USER_ERROR` record, and single-writer flag consumption; it
+    reproduced the exact live bubble byte-for-byte before the fix.
+  * Blast radius was and remains: no data loss, no hole in the thread, the turn
+    does stop. The deviation was the bubble's shape — a UX/contract defect, not
+    a durability one.
 
-Focused evidence (2026-09-25, refreshed after Step 2): 7 envelope tests, 4 legacy-history tests, 15 turn-cancel tests, 41 state/mode/undo tests, 11 real-Git snapshot tests, 85 in the combined lifecycle/transcript run, 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed), `tsc --noEmit` clean, 14/14 `run.py --check`, and a successful frontend production build. The full Python run is 1,481 passed / 7 failures — the same set as the pre-change baseline (2 provider stubs, 4 design/vitest gates, 1 order-dependent flake that passes in isolation), verified by stashing the change and re-running them. Node sidecar: 27 tests (17 search, 7 revert/live-prompt, 3 tools-search); the engine suites are `node --test "test/*.test.mjs"` (the bare `node --test test/` form matches nothing in this Node build).
+Focused evidence (2026-09-26, refreshed after the Stop fix; per-file counts measured this round): 16 turn-cancel (the new subtree-abort race is one of them), 7 envelope, 4 legacy-history, 6 state/mode/undo, 5 worktree-snapshot, 19 transcript, 6 per-session orchestrator binding — **63 in the combined lifecycle/transcript run**. 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed) and 14/14 `run.py --check`. The full Python run is 1,483 passed / 6 failures — the same pre-existing set (2 provider stubs, 4 design/vitest gates); the baseline's 7th (an order-dependent flake that passes in isolation) did not fire this run. Node sidecar: 27 tests (17 search, 7 revert/live-prompt, 3 tools-search); the engine suites are `node --test "test/*.test.mjs"` (the bare `node --test test/` form matches nothing in this Node build).
 
 ## Current starting point (verified 2026-09-25)
 
 The current code has the following durable lifecycle primitives:
 
 - `Session.orchestrator_session_id` survives turns and restarts
-  (`sweave/projects.py:204`, `sweave/chat/loop.py:2653-2656`).
+  (`sweave/projects.py:204`, `sweave/chat/loop.py:2807-2812`).
 - Engine sessions have durable journals and a history pointer
   (`sweave-engine/src/sessions.js:276-310`).
 - `/run` receives a per-run `cwd`, permission map, model, and optional
@@ -387,7 +414,7 @@ Step 0 findings (baseline recorded 2026-09-25):
 - Done gate: UI unit tests, frontend build, smoke check, and a live
   mode-switch/undo/redo scenario.
 
-Current status against the code (2026-09-25):
+Current status against the code (2026-09-26):
 
 - Step 1 is complete: send, rerun, undo, redo, and cancel all use revisions
   and operation receipts (cancel with an OPTIONAL revision, ruling 14), the
@@ -402,7 +429,10 @@ Current status against the code (2026-09-25):
   reference; UI: no mode badge, no undo affordance).
 - Step 3 is partial: the ledger, restore/remove, created-worktree metadata,
   external-change guard, and main-checkout protection are implemented;
-  retention/GC and the explicit ignored-file policy remain open.
+  retention/GC and the explicit ignored-file policy remain open. The policy is
+  not cosmetic: `snapshots.py` captures every ignored file with no size bound,
+  which is 57,665 files / 447 MB in this repo, copied twice per Direct turn
+  (pre + post) and re-hashed on every `matches()` check.
 - Step 4 is partial: staged undo/redo, descendant aggregation, branch rewind,
   replacement commit, and live-descendant rejection are implemented; the
   crash-resumable apply cursor, restart/two-undo gates, and live-turn gate
@@ -414,7 +444,8 @@ Current status against the code (2026-09-25):
   migration and a live v4 mode-switch/undo/redo scenario remain open.
 
 Next step in order: Step 3's retention/GC + explicit ignored-file policy (the
-only items Step 3 still lacks), or Step 4's crash-resumable apply cursor.
+only items Step 3 still lacks, and the ignored-file policy is a measured
+disk/perf hazard, not a tidy-up), or Step 4's crash-resumable apply cursor.
 
 ## Explicit non-goals
 
@@ -456,9 +487,17 @@ Resolved during execution:
   place, undo refuses it with an explicit reason (no ledger exists), and the
   UI shows no mode badge or undo affordance for it. The envelope/facts
   columns are simply absent, so every reader treats null as "not recorded".
+- The 2026-09-25 Stop-bubble finding. Mechanism, evidence, and fix are in the
+  live-gate section above. The transferable lesson: when a Stop is
+  implemented, the cancel flag must be set before the FIRST thing that can
+  kill provider-side work, and "which kill is first" has to be read off the
+  code — `JobRunner.cancel_subtree` aborts the root chat record too, so it,
+  not `_kill_parent_turn`, is the kill that races the turn body.
 
 Still open:
 
 - Retention/GC and hidden-ref policy for snapshots.
+- The explicit ignored-file policy: cap, allowlist, or deny-by-default, plus
+  the size bound that keeps a capture from copying a whole `node_modules`.
 - Server-side commit-range detection when a turn changes the branch.
 - Crash-resumable application of a multi-worktree rollback.
