@@ -296,4 +296,6 @@ def test_enforce_budget_can_be_disabled(tmp_path: Path):
 
 
 def test_default_budget_is_bounded():
-    assert 0 < DEFAULT_LEDGER_BYTE_BUDGET <= 8 * 1024 * 1024 * 1024
+    """Bounded, but high on purpose: a ceiling tight enough to bite on
+    ordinary work is a ceiling that silently eats undo points."""
+    assert 0 < DEFAULT_LEDGER_BYTE_BUDGET <= 64 * 1024 * 1024 * 1024

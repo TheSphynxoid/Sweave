@@ -17,21 +17,19 @@ class SnapshotRestoreConflict(RuntimeError):
     pass
 
 
-# Bounded-capture policy (ruling 2026-09-26). A lossless ledger that
-# duplicates every ignored file is unusable at repo scale: measured
-# 10.4s and +98MB for a 1,501-file/98MB ignored payload, twice per
-# Direct turn. So the extras (untracked + ignored) are captured under a
-# per-file cap and a per-snapshot byte budget, and anything over is
-# RECORDED as excluded rather than silently dropped -- the manifest
-# declares the policy and the gaps, so losslessness is bounded and
-# visible instead of assumed.
-DEFAULT_MAX_EXTRA_FILE_BYTES = 8 * 1024 * 1024
-DEFAULT_MAX_EXTRA_TOTAL_BYTES = 64 * 1024 * 1024
-# Retention: a hard ceiling on one project's ledger. Undo may target any
-# user message (ruling 5), so nothing a live session can still reach may
-# be expired -- the budget is enforced by refusing NEW snapshots loudly
-# instead, never by quietly deleting an undo point.
-DEFAULT_LEDGER_BYTE_BUDGET = 2 * 1024 * 1024 * 1024
+# Bounded-capture policy. The caps are deliberately HIGH (user ruling
+# 2026-09-26): gitignore adherence, not a low ceiling, is what keeps the
+# ledger small, and a budget tight enough to bite on ordinary work is a
+# budget that silently eats undo points. These are last-resort valves for
+# a project that ignores nothing -- a 4GB VM disk or a node_modules tree is
+# gitignored and never reaches this code at all. 0 disables each cap.
+DEFAULT_MAX_EXTRA_FILE_BYTES = 512 * 1024 * 1024
+DEFAULT_MAX_EXTRA_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
+# Retention: a high hard ceiling on one project's ledger. Undo may target
+# any user message (ruling 5), so nothing a live session can still reach
+# is ever expired to make room; the budget is enforced by refusing NEW
+# snapshots loudly instead.
+DEFAULT_LEDGER_BYTE_BUDGET = 16 * 1024 * 1024 * 1024
 DEFAULT_GC_KEEP_NEWEST = 50
 DEFAULT_GC_MIN_AGE_S = 24 * 60 * 60
 
@@ -87,6 +85,18 @@ class WorktreeSnapshotStore:
             )
             if not self._is_snapshot_file(path, relative)
         ]
+        # SCOPE (user ruling 2026-09-26): the ledger covers what git
+        # tracks plus what git does NOT ignore. Gitignored entries are
+        # declared out of scope as a whole -- never copied, never
+        # restored, never watched by the guard. Rationale: the project
+        # already wrote that rule in .gitignore, so this is a scope
+        # decision rather than a budget one; a half-admitted ignored tree
+        # (some files in, some out, decided by size and name order) is
+        # the worst of both -- partial restoration of a build directory,
+        # and a guard still watching churny small artifacts like npm's
+        # in-tree lockfile. A ledger is a per-session rollback, not a
+        # VCS; the honest contract is "undo this session's work", not
+        # "restore the universe".
         ignored = [
             relative
             for relative in self._git_files(
@@ -94,13 +104,16 @@ class WorktreeSnapshotStore:
             )
             if not self._is_snapshot_file(path, relative)
         ]
-        # Bounded extras: the walk is sorted so the same tree always
-        # yields the same captured set (the fingerprint must not depend
-        # on filesystem iteration order).
+        # In-scope extras (untracked, not ignored) under a per-file cap
+        # and a per-snapshot budget. Sorted so the same tree always
+        # yields the same captured set. The caps are deliberately HIGH
+        # (see the module defaults): the budget is a last-resort valve
+        # for a project that ignores nothing, not the primary cost
+        # control -- gitignore adherence is that.
         excluded: list[dict[str, Any]] = []
         extra_keep: list[str] = []
         extra_bytes = 0
-        for relative in sorted(set(untracked) | set(ignored)):
+        for relative in sorted(untracked):
             size = self._entry_size(path, relative)
             if self.max_extra_file_bytes > 0 and size > self.max_extra_file_bytes:
                 reason = "over_file_cap"
@@ -113,12 +126,13 @@ class WorktreeSnapshotStore:
                 continue
             extra_bytes += size
             extra_keep.append(relative)
-        untracked = [item for item in untracked if item in set(extra_keep)]
-        ignored = [item for item in ignored if item in set(extra_keep)]
+        untracked = extra_keep
         files = sorted(set(tracked) | set(extra_keep))
-        # After the walk, so the guard scope can exclude what capture
-        # declined (see _guard_files / _status).
-        status = self._status(path, excluded)
+        # Declared out of scope, so restore leaves them alone and the
+        # guard does not watch them (see _guard_files / _status).
+        out_of_scope = [{"path": item, "bytes": self._entry_size(path, item)} for item in ignored]
+        # After the walk, so the guard scope can exclude what is not ours.
+        status = self._status(path, excluded, out_of_scope)
         index_path = self._index_path(path)
         index_bytes = index_path.read_bytes() if index_path.exists() else b""
 
@@ -159,9 +173,14 @@ class WorktreeSnapshotStore:
             "created_at": datetime.now().isoformat(),
             "tracked_files": tracked,
             "untracked_files": untracked,
-            "ignored_files": ignored,
+            "ignored_files": out_of_scope,
             "files": files,
             "excluded_files": excluded,
+            "out_of_scope": {
+                "reason": "gitignored",
+                "count": len(out_of_scope),
+                "bytes": sum(int(item["bytes"]) for item in out_of_scope),
+            },
             "ledger_bytes": ledger_bytes,
             "policy": {
                 "max_extra_file_bytes": self.max_extra_file_bytes,
@@ -171,16 +190,17 @@ class WorktreeSnapshotStore:
                 "excluded_bytes": sum(int(item["bytes"]) for item in excluded),
             },
             "links": links,
-            # The guard's scope is the whole tree MINUS the files this
-            # capture declared it could not take. See _guard_files for
-            # why that is the exact set restore can overwrite.
+            # The guard watches the in-scope tree only: tracked, captured
+            # extras, and extras present now that restore would delete as
+            # debris. See _guard_files for why that is exactly the set
+            # restore can overwrite.
             "fingerprint": self._fingerprint(
                 head=head,
                 status=status,
                 diff=diff,
                 cached_diff=cached_diff,
                 path=path,
-                files=self._guard_files(path, excluded),
+                files=self._guard_files(path, excluded, out_of_scope),
             ),
         }
         from sweave.runtime.locking import atomic_write_json_sync
@@ -212,7 +232,10 @@ class WorktreeSnapshotStore:
         )
 
     def _guard_files(
-        self, path: Path, excluded: list[dict[str, Any]] | set[str]
+        self,
+        path: Path,
+        excluded: list[dict[str, Any]],
+        out_of_scope: list[dict[str, Any]] | None = None,
     ) -> list[str]:
         """The files the external-change guard must watch.
 
@@ -220,24 +243,25 @@ class WorktreeSnapshotStore:
         it did not expect, so its scope is exactly what restore can
         TOUCH: every tracked file, every captured extra, and every extra
         that exists now but was not in the snapshot (restore deletes
-        those as the turn's debris -- a human's new file must still
-        trip it).
+        those as the turn's debris -- a human's new file must still trip
+        it).
 
-        The one exclusion is a file the manifest declared it could not
-        capture. Restore leaves those alone by ownership, so a change to
-        one cannot be discarded by a restore and must not block one: an
-        ``npm install`` between two turns used to refuse the undo with
-        "worktree changed since the last snapshot", which is the guard
-        protecting something the restore was never going to touch. The
-        cost is a declared one -- a deleted uncaptured file is not brought
-        back, and the manifest's ``excluded_files`` is where that is
-        recorded.
+        Two sets are out of scope, and neither can be discarded by a
+        restore, so neither may block one:
+
+        * a file the capture declined (over a cap);
+        * every gitignored entry, by the project's own declaration.
+
+        Without the second, an ``npm install`` between two turns refused
+        the undo with "worktree changed since the last snapshot" -- the
+        guard protecting something the restore was never going to touch.
         """
         skip: set[str] = set()
-        for item in excluded or []:
-            value = item.get("path") if isinstance(item, dict) else item
-            if value:
-                skip.add(str(value))
+        for group in (excluded or [], out_of_scope or []):
+            for item in group:
+                value = item.get("path") if isinstance(item, dict) else item
+                if value:
+                    skip.add(str(value))
         return [relative for relative in self._full_inventory(path) if relative not in skip]
 
     def get(self, snapshot_id: str) -> dict[str, Any]:
@@ -483,22 +507,33 @@ class WorktreeSnapshotStore:
         # Extras are restored by OWNERSHIP, not by a blanket clean. The
         # old `git clean -fdx` deleted every untracked+ignored file in
         # the worktree, which only round-tripped because the capture
-        # copied all of them; with a bounded capture it would destroy
-        # state the ledger cannot put back. So: delete the extras this
-        # snapshot did not know about (that is the turn's own debris),
-        # restore the ones it captured, and leave the ones it declared
-        # excluded exactly as they are.
-        excluded = {
-            str(item.get("path"))
-            for item in manifest.get("excluded_files", [])
-            if isinstance(item, dict) and item.get("path")
-        }
+        # copied all of them; it would destroy state the ledger cannot
+        # put back. So: delete the extras this snapshot did not know
+        # about (that is the turn's own debris), restore the ones it
+        # captured, and leave alone everything it declared out of scope
+        # -- the files it declined AND every gitignored entry. Ignored
+        # state is never a target of ours in either direction.
+        # Ownership is the union over BOTH snapshots. The target declares
+        # what was out of scope when the turn started; the expected one
+        # declares what is out of scope now. Union matters: a file the
+        # turn DELETED is absent from the later manifest, and reading
+        # only that would make "we never claimed this" flip to "delete
+        # it" -- the guard's own debris rule aimed at our own work.
+        def _paths(key: str, *sources: dict[str, Any] | None) -> set[str]:
+            found: set[str] = set()
+            for source in sources:
+                for item in (source or {}).get(key) or []:
+                    value = item.get("path") if isinstance(item, dict) else item
+                    if value:
+                        found.add(str(value))
+            return found
+
+        excluded = _paths("excluded_files", manifest, expected)
+        out_of_scope = _paths("ignored_files", manifest, expected)
+        captured_extras = set(manifest.get("untracked_files", []))
         keep_extras = {
-            relative
-            for relative in desired
-            if relative in set(manifest.get("untracked_files", []))
-            | set(manifest.get("ignored_files", []))
-        } | excluded
+            relative for relative in desired if relative in captured_extras
+        } | excluded | out_of_scope
         pruned: set[Path] = set()
         for relative in self._extras_inventory(target):
             if relative in keep_extras or self._is_snapshot_file(target, relative):
@@ -619,7 +654,8 @@ class WorktreeSnapshotStore:
     def _fingerprint_path(self, path: Path, manifest: dict[str, Any] | None = None) -> str:
         head = self._git_text(path, "rev-parse", "HEAD").strip()
         excluded = list((manifest or {}).get("excluded_files") or [])
-        status = self._status(path, excluded)
+        out_of_scope = list((manifest or {}).get("ignored_files") or [])
+        status = self._status(path, excluded, out_of_scope)
         diff = self._git_bytes(path, "diff", "--binary")
         cached_diff = self._git_bytes(path, "diff", "--cached", "--binary")
         return self._fingerprint(
@@ -628,12 +664,17 @@ class WorktreeSnapshotStore:
             diff=diff,
             cached_diff=cached_diff,
             path=path,
-            files=self._guard_files(path, excluded),
+            files=self._guard_files(path, excluded, out_of_scope),
         )
 
-    def _status(self, path: Path, excluded: list[dict[str, Any]] | None = None) -> bytes:
-        """Porcelain-v2 status, minus the ledger root and minus the files
-        the capture declined.
+    def _status(
+        self,
+        path: Path,
+        excluded: list[dict[str, Any]] | None = None,
+        out_of_scope: list[dict[str, Any]] | None = None,
+    ) -> bytes:
+        """Porcelain-v2 status, minus the ledger root, the files the
+        capture declined, and the gitignored entries.
 
         Two different filters, deliberately:
 
@@ -642,12 +683,11 @@ class WorktreeSnapshotStore:
           not the root, so an exact match would let the ledger's own
           files into the blob and make consecutive captures disagree;
         * ``--ignored`` expands every ignored FILE into its own ``!``
-          line, so an ``npm install`` between two turns would otherwise
-          change this blob and trip the guard for a file restore never
-          touches. The path is the last whitespace-separated token of a
-          ``?``/``!`` record, which is all the excluded set can hold
+          line, so those lines would otherwise change this blob on any
+          build or install. The path is the last whitespace-separated
+          token of a ``?``/``!`` record, which is all these sets can hold
           (capture never excludes a tracked file). A path git had to
-          quote does not match, which keeps the line — conservative.
+          quote does not match, which keeps the line -- conservative.
         """
         raw = self._git_bytes(
             path,
@@ -663,10 +703,11 @@ class WorktreeSnapshotStore:
         except ValueError:
             prefix = None
         skip: set[str] = set()
-        for item in excluded or []:
-            value = str(item.get("path") or "") if isinstance(item, dict) else str(item)
-            if value:
-                skip.add(value)
+        for group in (excluded or [], out_of_scope or []):
+            for item in group:
+                value = item.get("path") if isinstance(item, dict) else item
+                if value:
+                    skip.add(str(value))
         kept: list[bytes] = []
         for line in raw.splitlines(keepends=True):
             if prefix is not None and prefix in line:
