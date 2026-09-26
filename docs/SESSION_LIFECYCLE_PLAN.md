@@ -1,6 +1,6 @@
 # Session lifecycle, turn envelopes, and worktree undo/redo
 
-Status: in progress (2026-09-25; Stop-race finding closed 2026-09-26)
+Status: in progress (2026-09-25; Stop-race finding + Step 3 closed 2026-09-26)
 
 This is the plan of record for the current execution track. It covers the
 session/mode/worktree lifecycle discovered while investigating
@@ -13,11 +13,12 @@ Execution progress (2026-09-25):
 - Staged undo/redo, replacement-message commit, live-child 409 behavior, and the initial UI affordances are implemented.
 - Step 1 closed 2026-09-25: cancel is a revisioned, `operation_id`-idempotent command with durable receipts, and the UI recovers from a stale-revision conflict by dropping optimistic state, refetching, and notifying (rulings 14-15).
 - Step 2 closed 2026-09-25: the resolved envelope is built once per turn (`sweave/chat/envelope.py`), named by a write policy that shares one table with the runtime's permission map, and recorded as a `turn_envelope` trace event, the turn's user-message facts, and `Session.last_turn_envelope`; the epoch is a fingerprint (rulings 16-17). Legacy pre-capture turns are covered: un-undoable with an explicit reason, migrated in place by a rerun, hidden from the badge/undo affordances, and — new — excluded from the transcript reference together with any staged-undo tail.
+- Step 3 closed 2026-09-26: the ledger is bounded and its bounds are declared (`excluded_files` + `policy` in every manifest), restore works by ownership rather than a blanket `git clean -fdx`, and retention is reachability-first with a loud pre-work refusal when a project is over budget (rulings 18-19).
 
 Remaining gates: a durable apply cursor for crash-resumable multi-worktree
-transactions, and snapshot retention/GC plus an explicit ignored-file policy
-(the store currently copies EVERY ignored file with no cap — 57,665 files /
-447 MB in this repo, twice per Direct turn). Both live findings are now closed
+transactions, and Step 5's recovery/conflict events. Step 3 closed 2026-09-26
+(bounded + declared capture policy, ownership restore, reachability-first
+retention, loud budget refusal). Both live findings are now closed
 (2026-09-26). No claim of full milestone completion is made yet.
 
 Live gate (2026-09-25, scratch git repo in temp as the blast zone; real provider
@@ -93,7 +94,7 @@ turns, server restarted on the new code):
     does stop. The deviation was the bubble's shape — a UX/contract defect, not
     a durability one.
 
-Focused evidence (2026-09-26, refreshed after the Stop fix; per-file counts measured this round): 16 turn-cancel (the new subtree-abort race is one of them), 7 envelope, 4 legacy-history, 6 state/mode/undo, 5 worktree-snapshot, 19 transcript, 6 per-session orchestrator binding — **63 in the combined lifecycle/transcript run**. 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed) and 14/14 `run.py --check`. The full Python run is 1,483 passed / 6 failures — the same pre-existing set (2 provider stubs, 4 design/vitest gates); the baseline's 7th (an order-dependent flake that passes in isolation) did not fire this run. Node sidecar: 27 tests (17 search, 7 revert/live-prompt, 3 tools-search); the engine suites are `node --test "test/*.test.mjs"` (the bare `node --test test/` form matches nothing in this Node build).
+Focused evidence (2026-09-26, refreshed after the Step 3 close; per-file counts measured this round): 16 turn-cancel, 7 envelope, 4 legacy-history, 7 state/mode (2 in mode), 5 worktree-snapshot, **13 snapshot-retention**, 19 transcript, 6 per-session orchestrator binding. 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed) and 14/14 `run.py --check`. The full Python run is **1,502 passed / 7 failures** — the same pre-existing set (2 provider stubs, 4 design/vitest gates, and `test_tool_lifecycle_2c::test_runtime_reader_unknown_part_degrades_too`, an order-dependent flake that passes solo; reproduced identically on a stashed clean tree, so it is not this change). Node sidecar: 27 tests (17 search, 7 revert/live-prompt, 3 tools-search); the engine suites are `node --test "test/*.test.mjs"` (the bare `node --test test/` form matches nothing in this Node build).
 
 ## Current starting point (verified 2026-09-25)
 
@@ -182,6 +183,29 @@ reference, not a Sweave harness assumption.
     (`context_epoch`/`profile`/`harness`/`location`/`write_policy`/
     `base_commit`). A pre-capture session simply has no envelope and no facts;
     migration is lazy, and nothing rewrites old rows.
+18. The snapshot ledger is BOUNDED, and the bound is DECLARED (user ruling
+    2026-09-26). Extras (untracked + ignored) are captured under a per-file
+    cap and a per-snapshot byte budget; anything over is recorded in the
+    manifest as `excluded_files` with path/bytes/reason, and the policy that
+    produced it is recorded too. Losslessness is bounded and visible rather
+    than assumed — an unbounded ledger measured 10.4s and +98MB for a
+    1,501-file/98MB ignored payload, twice per Direct turn, which put Direct
+    mode out of reach in this repo. Tracked files are never excluded (Git
+    already carries that content). The FINGERPRINT deliberately still covers
+    the whole tree, so the external-change guard stays exact for files the
+    capture skipped — a guard that only saw captured files would call a dirty
+    worktree clean.
+19. Retention is REACHABILITY-first, and the budget is enforced by refusing
+    new work (user ruling 2026-09-26). Because ruling 5 lets undo target any
+    user message, every Direct turn's before/after pair in a live session is a
+    potential target: a GC may remove only what is outside the reachable set
+    AND outside a keep-count/age floor, and the operator's GC is the only
+    thing that shrinks the ledger. A project over its byte budget has a
+    Direct turn REFUSED with the reason, before any provider work — never
+    quietly run without an undo point, and never made room by expiring
+    something a session can still undo. An unreadable transcript or an
+    unloaded `ProjectManager` makes retention undecidable and collects
+    nothing: an empty thread list must never read as "nothing to protect".
 
 ## Goal state
 
@@ -380,13 +404,19 @@ Step 0 findings (baseline recorded 2026-09-25):
   badge/undo affordance, and — with staged-undo tails — is excluded from the
   prompt's transcript reference.
 
-### Step 3: Worktree snapshot ledger (1.5 sessions) — partial
+### Step 3: Worktree snapshot ledger (1.5 sessions) — complete
 
 - Add immutable per-turn snapshot creation and retention.
 - Record commit ranges and restore exact active tree state.
 - Exclude/protect the main checkout from rollback.
 - Done gate: real-Git tests for commits, untracked/ignored files, dirty
   trees, and parent/child worktree transactions.
+- Closed 2026-09-26 (rulings 18-19). The two open items landed: the ledger
+  is BOUNDED (per-file cap + per-snapshot budget, with every skip recorded
+  in the manifest), restore works by OWNERSHIP instead of a blanket
+  `git clean -fdx`, and retention is reachability-first with a loud budget
+  refusal. `sweave snapshots <project>` is the operator entry point, dry run
+  by default. See "Snapshot policy and retention" below.
 
 ### Step 4: Staged undo/redo (1.5 sessions) — partial
 
@@ -427,12 +457,11 @@ Current status against the code (2026-09-26):
   are all wired, and legacy pre-capture history is covered on both sides
   (server: un-undoable, rerun-migrated, never leaked into the prompt
   reference; UI: no mode badge, no undo affordance).
-- Step 3 is partial: the ledger, restore/remove, created-worktree metadata,
-  external-change guard, and main-checkout protection are implemented;
-  retention/GC and the explicit ignored-file policy remain open. The policy is
-  not cosmetic: `snapshots.py` captures every ignored file with no size bound,
-  which is 57,665 files / 447 MB in this repo, copied twice per Direct turn
-  (pre + post) and re-hashed on every `matches()` check.
+- Step 3 is COMPLETE: the ledger, restore/remove, created-worktree metadata,
+  external-change guard, and main-checkout protection, plus the two items
+  that were open until 2026-09-26 — a bounded, declared capture policy and
+  reachability-first retention with a loud budget refusal. Both are covered
+  by real-Git tests.
 - Step 4 is partial: staged undo/redo, descendant aggregation, branch rewind,
   replacement commit, and live-descendant rejection are implemented; the
   crash-resumable apply cursor, restart/two-undo gates, and live-turn gate
@@ -443,9 +472,8 @@ Current status against the code (2026-09-26):
   authoritative staged rendering, and stale-revision recovery are wired;
   migration and a live v4 mode-switch/undo/redo scenario remain open.
 
-Next step in order: Step 3's retention/GC + explicit ignored-file policy (the
-only items Step 3 still lacks, and the ignored-file policy is a measured
-disk/perf hazard, not a tidy-up), or Step 4's crash-resumable apply cursor.
+Next step in order: Step 4's crash-resumable apply cursor (the only Step 4
+item left), or Step 5's recovery/conflict events. Step 3 is done.
 
 ## Explicit non-goals
 
@@ -458,12 +486,79 @@ disk/perf hazard, not a tidy-up), or Step 4's crash-resumable apply cursor.
 - No destructive Git garbage collection as part of undo/redo.
 - No UI-only branch, permission, or commit authority.
 
+## Snapshot policy and retention (ruling 2026-09-26, Step 3 close)
+
+**Why it was not cosmetic.** The ledger captured EVERY untracked and ignored
+file with no bound. Measured on a real linked worktree: **10.4s and +98.4MB**
+for a 1,501-file/98MB ignored payload, and 196.8MB after the second capture.
+`capture` runs twice per Direct turn (pre + post) and `_fingerprint` re-reads
+every byte of every file on each `matches()` guard. In this repo the ignored
+set is **57,665 files / 447MB**, which put Direct mode out of reach. The same
+probe showed the snapshot was in fact *lossless* for ignored state, so this
+was a cost problem, not a correctness one — the policy bounds cost and
+declares the gap rather than pretending.
+
+**The policy.** Extras are captured under a per-file cap (8MB) and a
+per-snapshot budget (64MB), walked in sorted order so the same tree always
+yields the same captured set. Whatever is over is recorded in
+`manifest.excluded_files` as `{path, bytes, reason}` (`over_file_cap` /
+`over_budget`), and `manifest.policy` records the limits plus the captured and
+excluded totals. Tracked files are never excluded. Post-change probe on the
+same payload: **2.69s / 1.03MB**, 385 files excluded with a recorded reason.
+
+**Restore is the inverse, by ownership.** The old `git clean -fdx` deleted
+every untracked+ignored file and only round-tripped because the ledger had
+copied them all; under a bounded capture it would destroy state the ledger
+cannot restore. Restore now: `reset --hard` + branch checkout for tracked
+content, delete the extras the snapshot did not know about (the turn's own
+debris), restore the extras it captured, leave the ones it declared excluded
+untouched, and prune the empty dirs the turn created. It never touches the
+ledger's own root. The probe confirms all three: the turn's artifact removed,
+captured extras round-tripped, and all 385 excluded files survived.
+
+**The guard is unaffected by the policy, on purpose.** `_full_inventory`
+keeps the fingerprint over the WHOLE tree regardless of what was captured, so
+a change to an excluded file still trips `matches()` and still refuses the
+restore. A guard that only saw captured files would call a dirty worktree
+clean. Trade-off accepted and pinned by a test: churn in an uncaptured
+artifact (an `npm install` between turns) blocks an undo of an old turn. That
+is the pre-existing guard semantics, not a new strictness.
+
+**Retention.** `sweave/workspace/retention.py` computes reachability from
+durable state only — the `turn_id` on every active user-message row plus
+`Session.undo_state` (including the `undo_current` capture redo replays
+from) — so no Delegation schema bump is needed (ruling 17). `plan_gc` is a
+pure dry run; `run_gc` deletes exactly what the plan listed. A snapshot is
+collectable only when it is unreachable AND outside the newest-N floor AND
+older than the age floor; the last two exist so a reachability bug can never
+empty a ledger in one run. With no budget the walk collects every eligible
+orphan (what an operator asking for a GC expects); with a budget it stops as
+soon as the ledger fits.
+
+**Fail-closed paths**, because an empty answer here deletes undo points:
+`list_sessions` returns META shells (`.messages` empty), so bodies are faulted
+with `get_session`; a session whose `message_count` is non-zero but whose
+transcript reads back empty raises; and a project with session files on disk
+but none loaded (an un-`load()`ed `ProjectManager` — `__init__` does not load)
+raises. All three raise `RetentionUndecidable` and collect nothing.
+
+**The loud refusal.** `enforce_budget` raises `SnapshotBudgetExceeded` on the
+turn's `before` capture, so an over-budget Direct turn is turned away with the
+reason and the remedy BEFORE any provider work — nothing is written, nothing is
+lost, and the thread never grows a turn with a silently missing undo point.
+The check rides the existing "snapshot unavailable" control flow, and the
+after-capture's raise is swallowed by that path's blanket `except` after the
+budget event is traced, so a mid-flight trip is recorded rather than silent.
+
 ## Risks
 
 - Git snapshots must cover more than `git diff`; untracked and ignored state
-  is required for losslessness.
+  is required for losslessness. **Now bounded** (ruling 18): covered up to
+  the policy's caps, with every skip declared in the manifest.
 - Hidden recovery data needs a retention/GC policy that does not invalidate
-  redo or audit guarantees.
+  redo or audit guarantees. **Landed** (ruling 19): reachability-first, with
+  the budget enforced by refusing new work rather than by expiring anything
+  reachable.
 - Engine protocol changes must be additive and versioned coherently with the
   frozen protocol policy.
 - Existing dirty worktrees and concurrent lanes must not be mistaken for
@@ -493,11 +588,14 @@ Resolved during execution:
   kill provider-side work, and "which kill is first" has to be read off the
   code — `JobRunner.cancel_subtree` aborts the root chat record too, so it,
   not `_kill_parent_turn`, is the kill that races the turn body.
+- The snapshot ignored-file policy and retention/GC (rulings 18-19), designed
+  and measured in the section above.
 
 Still open:
 
-- Retention/GC and hidden-ref policy for snapshots.
-- The explicit ignored-file policy: cap, allowlist, or deny-by-default, plus
-  the size bound that keeps a capture from copying a whole `node_modules`.
 - Server-side commit-range detection when a turn changes the branch.
 - Crash-resumable application of a multi-worktree rollback.
+- The tracked-file copy in the ledger is largely redundant with the
+  `head`/`index.bin`/diff trio Git already provides. Bounding it the way the
+  extras are bounded is a plausible follow-up, but it changes restore
+  mechanics, so it was deliberately left out of the policy commit.
