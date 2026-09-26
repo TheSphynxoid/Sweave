@@ -73,7 +73,6 @@ class WorktreeSnapshotStore:
         head = self._git_text(path, "rev-parse", "HEAD").strip()
         if branch is None:
             branch = self._optional_git_text(path, "symbolic-ref", "--short", "-q", "HEAD")
-        status = self._status(path)
         diff = self._git_bytes(path, "diff", "--binary")
         cached_diff = self._git_bytes(path, "diff", "--cached", "--binary")
         tracked = [
@@ -117,6 +116,9 @@ class WorktreeSnapshotStore:
         untracked = [item for item in untracked if item in set(extra_keep)]
         ignored = [item for item in ignored if item in set(extra_keep)]
         files = sorted(set(tracked) | set(extra_keep))
+        # After the walk, so the guard scope can exclude what capture
+        # declined (see _guard_files / _status).
+        status = self._status(path, excluded)
         index_path = self._index_path(path)
         index_bytes = index_path.read_bytes() if index_path.exists() else b""
 
@@ -169,13 +171,16 @@ class WorktreeSnapshotStore:
                 "excluded_bytes": sum(int(item["bytes"]) for item in excluded),
             },
             "links": links,
+            # The guard's scope is the whole tree MINUS the files this
+            # capture declared it could not take. See _guard_files for
+            # why that is the exact set restore can overwrite.
             "fingerprint": self._fingerprint(
                 head=head,
                 status=status,
                 diff=diff,
                 cached_diff=cached_diff,
                 path=path,
-                files=self._full_inventory(path),
+                files=self._guard_files(path, excluded),
             ),
         }
         from sweave.runtime.locking import atomic_write_json_sync
@@ -191,13 +196,7 @@ class WorktreeSnapshotStore:
         return int(stat.st_size)
 
     def _full_inventory(self, path: Path) -> list[str]:
-        """Every file the fingerprint covers (tracked + ALL extras).
-
-        Deliberately independent of the capture policy: the fingerprint
-        is the external-change guard, so it must keep describing the
-        WHOLE tree even when a bounded capture skipped a file. A guard
-        that only saw captured files would call a dirty worktree clean.
-        """
+        """Every file in the worktree (tracked + ALL extras)."""
         return sorted(
             {
                 relative
@@ -211,6 +210,35 @@ class WorktreeSnapshotStore:
                 if not self._is_snapshot_file(path, relative)
             }
         )
+
+    def _guard_files(
+        self, path: Path, excluded: list[dict[str, Any]] | set[str]
+    ) -> list[str]:
+        """The files the external-change guard must watch.
+
+        The guard exists to stop a restore from silently overwriting work
+        it did not expect, so its scope is exactly what restore can
+        TOUCH: every tracked file, every captured extra, and every extra
+        that exists now but was not in the snapshot (restore deletes
+        those as the turn's debris -- a human's new file must still
+        trip it).
+
+        The one exclusion is a file the manifest declared it could not
+        capture. Restore leaves those alone by ownership, so a change to
+        one cannot be discarded by a restore and must not block one: an
+        ``npm install`` between two turns used to refuse the undo with
+        "worktree changed since the last snapshot", which is the guard
+        protecting something the restore was never going to touch. The
+        cost is a declared one -- a deleted uncaptured file is not brought
+        back, and the manifest's ``excluded_files`` is where that is
+        recorded.
+        """
+        skip: set[str] = set()
+        for item in excluded or []:
+            value = item.get("path") if isinstance(item, dict) else item
+            if value:
+                skip.add(str(value))
+        return [relative for relative in self._full_inventory(path) if relative not in skip]
 
     def get(self, snapshot_id: str) -> dict[str, Any]:
         if not snapshot_id.startswith("snap_") or "/" in snapshot_id or "\\" in snapshot_id:
@@ -386,7 +414,7 @@ class WorktreeSnapshotStore:
         target = Path(manifest["worktree_path"]).resolve()
         if not target.exists():
             return False
-        return self._fingerprint_path(target) == manifest["fingerprint"]
+        return self._fingerprint_path(target, manifest) == manifest["fingerprint"]
 
     async def acapture(self, **kwargs: Any) -> dict[str, Any]:
         return await asyncio.to_thread(self.capture, **kwargs)
@@ -431,7 +459,9 @@ class WorktreeSnapshotStore:
             if expected is not None and not allow_missing:
                 raise SnapshotRestoreConflict("Worktree is missing but an expected snapshot exists")
             self._recreate_worktree(target, manifest)
-        elif expected is None or self._fingerprint_path(target) != expected["fingerprint"]:
+        elif expected is None or (
+            self._fingerprint_path(target, expected) != expected["fingerprint"]
+        ):
             raise SnapshotRestoreConflict("Worktree changed since the expected snapshot")
         self._git(target, "reset", "--hard", str(manifest["head"]))
         if manifest.get("branch"):
@@ -517,7 +547,9 @@ class WorktreeSnapshotStore:
             raise SnapshotRestoreConflict("The main project checkout is protected")
         expected = self.get(expected_snapshot_id) if expected_snapshot_id else None
         if target.exists():
-            if expected is None or self._fingerprint_path(target) != expected["fingerprint"]:
+            if expected is None or (
+                self._fingerprint_path(target, expected) != expected["fingerprint"]
+            ):
                 raise SnapshotRestoreConflict("Worktree changed since the expected snapshot")
             self._git(self.project_dir, "worktree", "remove", "--force", str(target))
         if manifest.get("branch"):
@@ -584,9 +616,10 @@ class WorktreeSnapshotStore:
                 return
             current = current.parent
 
-    def _fingerprint_path(self, path: Path) -> str:
+    def _fingerprint_path(self, path: Path, manifest: dict[str, Any] | None = None) -> str:
         head = self._git_text(path, "rev-parse", "HEAD").strip()
-        status = self._status(path)
+        excluded = list((manifest or {}).get("excluded_files") or [])
+        status = self._status(path, excluded)
         diff = self._git_bytes(path, "diff", "--binary")
         cached_diff = self._git_bytes(path, "diff", "--cached", "--binary")
         return self._fingerprint(
@@ -595,10 +628,27 @@ class WorktreeSnapshotStore:
             diff=diff,
             cached_diff=cached_diff,
             path=path,
-            files=self._full_inventory(path),
+            files=self._guard_files(path, excluded),
         )
 
-    def _status(self, path: Path) -> bytes:
+    def _status(self, path: Path, excluded: list[dict[str, Any]] | None = None) -> bytes:
+        """Porcelain-v2 status, minus the ledger root and minus the files
+        the capture declined.
+
+        Two different filters, deliberately:
+
+        * the ledger root is matched as a PATH PREFIX, because git lists
+          the snapshot files themselves (``.sweave/snapshots/snap_x/...``),
+          not the root, so an exact match would let the ledger's own
+          files into the blob and make consecutive captures disagree;
+        * ``--ignored`` expands every ignored FILE into its own ``!``
+          line, so an ``npm install`` between two turns would otherwise
+          change this blob and trip the guard for a file restore never
+          touches. The path is the last whitespace-separated token of a
+          ``?``/``!`` record, which is all the excluded set can hold
+          (capture never excludes a tracked file). A path git had to
+          quote does not match, which keeps the line — conservative.
+        """
         raw = self._git_bytes(
             path,
             "status",
@@ -607,14 +657,25 @@ class WorktreeSnapshotStore:
             "--untracked-files=all",
             "--ignored",
         )
+        prefix: bytes | None = None
         try:
-            relative = self.root.relative_to(path.resolve()).as_posix()
+            prefix = self.root.relative_to(path.resolve()).as_posix().encode("utf-8")
         except ValueError:
-            return raw
-        needle = relative.encode("utf-8")
-        return b"".join(
-            line for line in raw.splitlines(keepends=True) if needle not in line
-        )
+            prefix = None
+        skip: set[str] = set()
+        for item in excluded or []:
+            value = str(item.get("path") or "") if isinstance(item, dict) else str(item)
+            if value:
+                skip.add(value)
+        kept: list[bytes] = []
+        for line in raw.splitlines(keepends=True):
+            if prefix is not None and prefix in line:
+                continue
+            token = line.rstrip(b"\r\n").rsplit(b" ", 1)[-1]
+            if os.fsdecode(token) in skip:
+                continue
+            kept.append(line)
+        return b"".join(kept)
 
     def _fingerprint(
         self,

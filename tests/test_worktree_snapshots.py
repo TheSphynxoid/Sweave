@@ -312,10 +312,13 @@ def test_restore_removes_empty_dirs_the_turn_created(tmp_path: Path):
     assert not (repo / "build").exists()
 
 
-def test_fingerprint_covers_files_the_capture_skipped(tmp_path: Path):
-    """The guard must stay an exact external-change detector even when
-    the capture policy skipped a file — otherwise a dirty worktree
-    would read as clean and undo would discard the human's edit.
+def test_guard_ignores_churn_in_files_the_capture_declined(tmp_path: Path):
+    """An `npm install` between two turns must not refuse an undo.
+
+    The guard's scope is what restore can TOUCH. A file the manifest
+    declared it could not capture is left alone by restore (ownership),
+    so a change to it cannot be discarded by a restore — and must not
+    block one.
     """
     repo = _repo_with_ignored_payload(tmp_path)
     store = WorktreeSnapshotStore(
@@ -328,13 +331,62 @@ def test_fingerprint_covers_files_the_capture_skipped(tmp_path: Path):
     manifest = store.capture(
         session_id="s", turn_id="t1", worktree_path=repo, phase="before"
     )
+    assert manifest["excluded_files"]
+    # Machine churn confined to the excluded set.
+    for index in range(6):
+        (repo / "node_modules" / "pkg" / f"f{index}.bin").write_bytes(b"reinstalled\n")
+    (repo / "node_modules" / "pkg" / "f0.bin").unlink()
     assert store.matches(manifest["snapshot_id"])
-    # Touch only an EXCLUDED file: the snapshot cannot restore it, but
-    # the guard must still see that the tree moved.
-    (repo / "node_modules" / "pkg" / "f0.bin").write_bytes(b"external edit\n")
+    store.restore(
+        manifest["snapshot_id"],
+        expected_snapshot_id=manifest["snapshot_id"],
+    )
+    # Untouched, as ownership promises.
+    assert (repo / "node_modules" / "pkg" / "f0.bin").exists() is False
+
+
+def test_guard_still_catches_a_new_file_restore_would_delete(tmp_path: Path):
+    """The narrowing must not open a hole: a file that was NOT in the
+    snapshot is exactly what restore deletes as debris, so appearing one
+    has to trip the guard."""
+    repo = _repo_with_ignored_payload(tmp_path)
+    store = WorktreeSnapshotStore(
+        repo,
+        root=tmp_path / "snapshots",
+        protect_main=False,
+        max_extra_file_bytes=1024,
+        max_extra_total_bytes=8 * 1024,
+    )
+    manifest = store.capture(
+        session_id="s", turn_id="t1", worktree_path=repo, phase="before"
+    )
+    # A human's new source file, not an excluded artifact.
+    (repo / "handwritten.py").write_text("mine\n", encoding="utf-8")
     assert not store.matches(manifest["snapshot_id"])
     with pytest.raises(SnapshotRestoreConflict):
         store.restore(
             manifest["snapshot_id"],
             expected_snapshot_id=manifest["snapshot_id"],
         )
+
+
+def test_guard_still_catches_tracked_and_captured_edits(tmp_path: Path):
+    repo = _repo_with_ignored_payload(tmp_path)
+    store = WorktreeSnapshotStore(
+        repo,
+        root=tmp_path / "snapshots",
+        protect_main=False,
+        max_extra_file_bytes=1024,
+        max_extra_total_bytes=8 * 1024,
+    )
+    manifest = store.capture(
+        session_id="s", turn_id="t1", worktree_path=repo, phase="before"
+    )
+    assert store.matches(manifest["snapshot_id"])
+    (repo / "tracked.txt").write_text("external\n", encoding="utf-8")
+    assert not store.matches(manifest["snapshot_id"])
+    (repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+    # A CAPTURED ignored file is owned by restore, so it stays in scope.
+    assert store.matches(manifest["snapshot_id"])
+    (repo / "node_modules" / "build.out").write_text("build v2\n", encoding="utf-8")
+    assert not store.matches(manifest["snapshot_id"])
