@@ -40,18 +40,31 @@ turns, server restarted on the new code):
   `historyForRun(session, liveMessageId)` now keeps the live prompt whatever the
   pointer says; 7 hermetic Node tests pin it. The already-broken live session
   recovered on the next turn with no manual repair and no rotation.
-- OPEN (found live, mechanism not yet pinned): that same Stop persisted
-  `[chat error: engine_failed_before_work: provider_error: user-abort]` instead
-  of the `cancelled` "stopped by user" bubble. Trace evidence: `turn_killed`
-  reported `abort_failed:sidecar_rejected` and the error bubble was persisted
-  ~20ms BEFORE the kill returned, so the turn died of its own provider error
-  rather than through the cancel handshake. Two candidates: the abort is
-  rejected (so `_cancel_finalise` never runs) and/or the routing at
-  `loop.py:3198`, which is gated on the `[chat error:` prefix the real engine
-  path does not produce (the unit stub bakes the prefix in, which is why
-  `test_abort_failure_under_cancel_routes_to_stopped_bubble` never caught it).
-  No data loss and no hole in the thread; the deviation is the bubble's shape.
-  Repro: a live turn + Stop within the first seconds of provider work.
+- OPEN (found live, mechanism NOT pinned; two earlier theories falsified): that
+  same Stop persisted `[chat error: engine_failed_before_work: provider_error:
+  user-abort]` instead of the `cancelled` "stopped by user" bubble.
+  * ESTABLISHED: the stop itself worked. The engine journal entry for the turn
+    is `failed=True, err=user-abort`, and `user-abort` is emitted from exactly
+    one place in the repo (`serve.js:784`, the abort handler) — the sidecar
+    received and delivered the abort.
+  * FALSIFIED: "the sidecar rejected the abort". `abort_failed:sidecar_rejected`
+    (`specialist_runtime.py:825`) is a misnomer: the harness returns `False` for
+    ANY non-200 from its single `POST /abort`, and the sidecar's only non-200
+    abort response is 409 `no_live_turn` ("already finished"); a client-side
+    timeout (httpx 10s vs the sidecar's own 10s reap-wait) and "no sidecar" fold
+    into the same string. None of those is a refusal.
+  * FALSIFIED: "the routing gate at `loop.py:3198` missed because the engine path
+    returns an unprefixed error". The delegation record's error carries the
+    `[chat error:` prefix intact, so the textual gate would have matched; the
+    condition that must have failed is `delegation_id in self._cancel_requested`
+    being false at that instant. Why is unknown.
+  * NEXT DIAGNOSTIC: trace both routing gates (3198 first turn, 3554 synthesis)
+    with the two conditions they test — was the flag set, was it consumed by an
+    earlier branch (1910/3205/3557) — then reproduce with a live turn + Stop
+    inside the first seconds of provider work.
+  * Blast radius: no data loss, no hole in the thread, the turn does stop. The
+    deviation is the bubble's shape, so this is a UX/contract defect, not a
+    durability one.
 
 Focused evidence (2026-09-25, refreshed after Step 2): 7 envelope tests, 4 legacy-history tests, 15 turn-cancel tests, 41 state/mode/undo tests, 11 real-Git snapshot tests, 85 in the combined lifecycle/transcript run, 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed), `tsc --noEmit` clean, 14/14 `run.py --check`, and a successful frontend production build. The full Python run is 1,481 passed / 7 failures — the same set as the pre-change baseline (2 provider stubs, 4 design/vitest gates, 1 order-dependent flake that passes in isolation), verified by stashing the change and re-running them. Node sidecar: 27 tests (17 search, 7 revert/live-prompt, 3 tools-search); the engine suites are `node --test "test/*.test.mjs"` (the bare `node --test test/` form matches nothing in this Node build).
 
