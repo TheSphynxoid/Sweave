@@ -17,6 +17,18 @@ class SnapshotRestoreConflict(RuntimeError):
     pass
 
 
+# Bounded-capture policy (ruling 2026-09-26). A lossless ledger that
+# duplicates every ignored file is unusable at repo scale: measured
+# 10.4s and +98MB for a 1,501-file/98MB ignored payload, twice per
+# Direct turn. So the extras (untracked + ignored) are captured under a
+# per-file cap and a per-snapshot byte budget, and anything over is
+# RECORDED as excluded rather than silently dropped -- the manifest
+# declares the policy and the gaps, so losslessness is bounded and
+# visible instead of assumed.
+DEFAULT_MAX_EXTRA_FILE_BYTES = 8 * 1024 * 1024
+DEFAULT_MAX_EXTRA_TOTAL_BYTES = 64 * 1024 * 1024
+
+
 class WorktreeSnapshotStore:
     def __init__(
         self,
@@ -24,10 +36,14 @@ class WorktreeSnapshotStore:
         *,
         root: Path | None = None,
         protect_main: bool = True,
+        max_extra_file_bytes: int = DEFAULT_MAX_EXTRA_FILE_BYTES,
+        max_extra_total_bytes: int = DEFAULT_MAX_EXTRA_TOTAL_BYTES,
     ) -> None:
         self.project_dir = Path(project_dir).resolve()
         self.root = Path(root).resolve() if root else self.project_dir / ".sweave" / "snapshots"
         self.protect_main = protect_main
+        self.max_extra_file_bytes = int(max_extra_file_bytes)
+        self.max_extra_total_bytes = int(max_extra_total_bytes)
         self.root.mkdir(parents=True, exist_ok=True)
 
     def capture(
@@ -68,7 +84,28 @@ class WorktreeSnapshotStore:
             )
             if not self._is_snapshot_file(path, relative)
         ]
-        files = sorted(set(tracked) | set(untracked) | set(ignored))
+        # Bounded extras: the walk is sorted so the same tree always
+        # yields the same captured set (the fingerprint must not depend
+        # on filesystem iteration order).
+        excluded: list[dict[str, Any]] = []
+        extra_keep: list[str] = []
+        extra_bytes = 0
+        for relative in sorted(set(untracked) | set(ignored)):
+            size = self._entry_size(path, relative)
+            if self.max_extra_file_bytes > 0 and size > self.max_extra_file_bytes:
+                reason = "over_file_cap"
+            elif self.max_extra_total_bytes > 0 and extra_bytes + size > self.max_extra_total_bytes:
+                reason = "over_budget"
+            else:
+                reason = ""
+            if reason:
+                excluded.append({"path": relative, "bytes": size, "reason": reason})
+                continue
+            extra_bytes += size
+            extra_keep.append(relative)
+        untracked = [item for item in untracked if item in set(extra_keep)]
+        ignored = [item for item in ignored if item in set(extra_keep)]
+        files = sorted(set(tracked) | set(extra_keep))
         index_path = self._index_path(path)
         index_bytes = index_path.read_bytes() if index_path.exists() else b""
 
@@ -106,6 +143,14 @@ class WorktreeSnapshotStore:
             "untracked_files": untracked,
             "ignored_files": ignored,
             "files": files,
+            "excluded_files": excluded,
+            "policy": {
+                "max_extra_file_bytes": self.max_extra_file_bytes,
+                "max_extra_total_bytes": self.max_extra_total_bytes,
+                "captured_extra_bytes": extra_bytes,
+                "excluded_count": len(excluded),
+                "excluded_bytes": sum(int(item["bytes"]) for item in excluded),
+            },
             "links": links,
             "fingerprint": self._fingerprint(
                 head=head,
@@ -113,13 +158,42 @@ class WorktreeSnapshotStore:
                 diff=diff,
                 cached_diff=cached_diff,
                 path=path,
-                files=files,
+                files=self._full_inventory(path),
             ),
         }
         from sweave.runtime.locking import atomic_write_json_sync
 
         atomic_write_json_sync(snapshot_dir / "manifest.json", manifest)
         return manifest
+
+    def _entry_size(self, path: Path, relative: str) -> int:
+        try:
+            stat = os.lstat(path / relative)
+        except OSError:
+            return 0
+        return int(stat.st_size)
+
+    def _full_inventory(self, path: Path) -> list[str]:
+        """Every file the fingerprint covers (tracked + ALL extras).
+
+        Deliberately independent of the capture policy: the fingerprint
+        is the external-change guard, so it must keep describing the
+        WHOLE tree even when a bounded capture skipped a file. A guard
+        that only saw captured files would call a dirty worktree clean.
+        """
+        return sorted(
+            {
+                relative
+                for relative in (
+                    self._git_files(path, "ls-files", "-z")
+                    + self._git_files(path, "ls-files", "--others", "--exclude-standard", "-z")
+                    + self._git_files(
+                        path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"
+                    )
+                )
+                if not self._is_snapshot_file(path, relative)
+            }
+        )
 
     def get(self, snapshot_id: str) -> dict[str, Any]:
         if not snapshot_id.startswith("snap_") or "/" in snapshot_id or "\\" in snapshot_id:
@@ -195,7 +269,6 @@ class WorktreeSnapshotStore:
         elif expected is None or self._fingerprint_path(target) != expected["fingerprint"]:
             raise SnapshotRestoreConflict("Worktree changed since the expected snapshot")
         self._git(target, "reset", "--hard", str(manifest["head"]))
-        self._git(target, "clean", "-fdx")
         if manifest.get("branch"):
             self._git(target, "checkout", "-B", str(manifest["branch"]), str(manifest["head"]))
         else:
@@ -212,6 +285,40 @@ class WorktreeSnapshotStore:
                 candidate = target / relative
                 if candidate.is_file() or candidate.is_symlink():
                     candidate.unlink()
+        # Extras are restored by OWNERSHIP, not by a blanket clean. The
+        # old `git clean -fdx` deleted every untracked+ignored file in
+        # the worktree, which only round-tripped because the capture
+        # copied all of them; with a bounded capture it would destroy
+        # state the ledger cannot put back. So: delete the extras this
+        # snapshot did not know about (that is the turn's own debris),
+        # restore the ones it captured, and leave the ones it declared
+        # excluded exactly as they are.
+        excluded = {
+            str(item.get("path"))
+            for item in manifest.get("excluded_files", [])
+            if isinstance(item, dict) and item.get("path")
+        }
+        keep_extras = {
+            relative
+            for relative in desired
+            if relative in set(manifest.get("untracked_files", []))
+            | set(manifest.get("ignored_files", []))
+        } | excluded
+        pruned: set[Path] = set()
+        for relative in self._extras_inventory(target):
+            if relative in keep_extras or self._is_snapshot_file(target, relative):
+                continue
+            candidate = target / relative
+            if candidate.is_symlink() or candidate.is_file():
+                try:
+                    candidate.unlink()
+                except OSError:
+                    continue
+                pruned.add(candidate.parent)
+            elif candidate.is_dir():
+                continue
+        for directory in sorted(pruned, key=lambda item: len(str(item)), reverse=True):
+            self._prune_empty_dirs(target, directory)
         for relative in manifest.get("files", []):
             source = snapshot_dir / "files" / relative
             if relative in manifest.get("links", {}):
@@ -281,29 +388,49 @@ class WorktreeSnapshotStore:
                 str(manifest["head"]),
             )
 
+    def _extras_inventory(self, path: Path) -> list[str]:
+        """Untracked + ignored files (never the ledger's own root)."""
+        return sorted(
+            {
+                relative
+                for relative in (
+                    self._git_files(path, "ls-files", "--others", "--exclude-standard", "-z")
+                    + self._git_files(
+                        path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"
+                    )
+                )
+                if not self._is_snapshot_file(path, relative)
+            }
+        )
+
+    def _prune_empty_dirs(self, root: Path, directory: Path) -> None:
+        current = directory
+        while current != root and root in current.parents:
+            try:
+                next(current.iterdir())
+                return
+            except StopIteration:
+                pass
+            except OSError:
+                return
+            try:
+                current.rmdir()
+            except OSError:
+                return
+            current = current.parent
+
     def _fingerprint_path(self, path: Path) -> str:
         head = self._git_text(path, "rev-parse", "HEAD").strip()
         status = self._status(path)
         diff = self._git_bytes(path, "diff", "--binary")
         cached_diff = self._git_bytes(path, "diff", "--cached", "--binary")
-        files = sorted(
-            {
-                relative
-                for relative in (
-                    self._git_files(path, "ls-files", "-z")
-                    + self._git_files(path, "ls-files", "--others", "--exclude-standard", "-z")
-                    + self._git_files(path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
-                )
-                if not self._is_snapshot_file(path, relative)
-            }
-        )
         return self._fingerprint(
             head=head,
             status=status,
             diff=diff,
             cached_diff=cached_diff,
             path=path,
-            files=files,
+            files=self._full_inventory(path),
         )
 
     def _status(self, path: Path) -> bytes:

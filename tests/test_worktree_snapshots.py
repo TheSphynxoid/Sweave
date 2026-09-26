@@ -172,3 +172,169 @@ def test_capture_excludes_its_own_snapshot_root(tmp_path: Path):
     )
     assert not any(path.startswith(".sweave/") for path in first["files"])
     assert first["fingerprint"] == second["fingerprint"]
+
+
+# ---------------------------------------------------------------------------
+# Bounded capture policy + ownership restore (ruling 2026-09-26)
+# ---------------------------------------------------------------------------
+
+
+def _repo_with_ignored_payload(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "snapshot@example.invalid")
+    _git(repo, "config", "user.name", "Snapshot Probe")
+    (repo / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    (repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "base")
+    payload = repo / "node_modules" / "pkg"
+    payload.mkdir(parents=True)
+    for index in range(6):
+        (payload / f"f{index}.bin").write_bytes(b"x" * 4096)
+    (repo / "node_modules" / "build.out").write_text("build v1\n", encoding="utf-8")
+    return repo
+
+
+def test_capture_excludes_over_budget_extras_and_declares_them(tmp_path: Path):
+    repo = _repo_with_ignored_payload(tmp_path)
+    store = WorktreeSnapshotStore(
+        repo,
+        root=tmp_path / "snapshots",
+        protect_main=False,
+        max_extra_file_bytes=1024,
+        max_extra_total_bytes=8 * 1024,
+    )
+    manifest = store.capture(
+        session_id="session-1",
+        turn_id="turn-1",
+        worktree_path=repo,
+        phase="before",
+    )
+    # The 4KB payload files are over the per-file cap; the tracked set
+    # is never excluded (git carries that content anyway).
+    excluded = {item["path"]: item for item in manifest["excluded_files"]}
+    assert "node_modules/pkg/f0.bin" in excluded
+    assert excluded["node_modules/pkg/f0.bin"]["reason"] == "over_file_cap"
+    assert excluded["node_modules/pkg/f0.bin"]["bytes"] == 4096
+    assert not any(path.startswith("node_modules/pkg/") for path in manifest["files"])
+    assert sorted(manifest["tracked_files"]) == [".gitignore", "tracked.txt"]
+    # A small ignored file still fits the budget and is captured.
+    assert "node_modules/build.out" in manifest["ignored_files"]
+    assert manifest["policy"]["excluded_count"] == 6
+    assert manifest["policy"]["excluded_bytes"] == 6 * 4096
+    # The ledger does not hold the excluded bytes.
+    files_dir = store.root / manifest["snapshot_id"] / "files"
+    assert not (files_dir / "node_modules" / "pkg").exists()
+
+
+def test_capture_budget_exclusion_is_deterministic(tmp_path: Path):
+    repo = _repo_with_ignored_payload(tmp_path)
+    store = WorktreeSnapshotStore(
+        repo,
+        root=tmp_path / "snapshots",
+        protect_main=False,
+        max_extra_file_bytes=1024 * 1024,
+        max_extra_total_bytes=9 * 1024,
+    )
+    first = store.capture(
+        session_id="s", turn_id="t1", worktree_path=repo, phase="before"
+    )
+    second = store.capture(
+        session_id="s", turn_id="t2", worktree_path=repo, phase="before"
+    )
+    assert first["files"] == second["files"]
+    assert first["excluded_files"] == second["excluded_files"]
+    # build.out + f0 + f1 fit the 9KB budget; the rest do not.
+    assert [i["reason"] for i in first["excluded_files"]] == ["over_budget"] * 4
+    assert [i["path"] for i in first["excluded_files"]] == [
+        f"node_modules/pkg/f{index}.bin" for index in (2, 3, 4, 5)
+    ]
+
+
+def test_restore_leaves_declared_excluded_files_alone(tmp_path: Path):
+    """The ownership contract: restore deletes the turn's debris and
+    restores what it captured, and never destroys what it declared it
+    could not capture. A blanket `git clean -fdx` broke the last part.
+    """
+    repo = _repo_with_ignored_payload(tmp_path)
+    store = WorktreeSnapshotStore(
+        repo,
+        root=tmp_path / "snapshots",
+        protect_main=False,
+        max_extra_file_bytes=1024,
+        max_extra_total_bytes=8 * 1024,
+    )
+    before = store.capture(
+        session_id="s", turn_id="t1", worktree_path=repo, phase="before"
+    )
+    # The turn: an artifact appears, a captured ignored file changes, an
+    # uncaptured one changes too.
+    (repo / "artifact.txt").write_text("turn artifact\n", encoding="utf-8")
+    (repo / "node_modules" / "build.out").write_text("build v2\n", encoding="utf-8")
+    (repo / "node_modules" / "pkg" / "f0.bin").write_bytes(b"turn rewrote this\n")
+    current = store.capture(
+        session_id="s", turn_id="t1:undo-current", worktree_path=repo, phase="undo_current"
+    )
+    store.restore(before["snapshot_id"], expected_snapshot_id=current["snapshot_id"])
+    # The turn's own untracked artifact is gone.
+    assert not (repo / "artifact.txt").exists()
+    # A captured ignored file round-trips.
+    assert (repo / "node_modules" / "build.out").read_text(encoding="utf-8") == "build v1\n"
+    # A file the ledger declared it could not capture is left exactly as
+    # the turn left it -- neither restored nor destroyed.
+    assert (repo / "node_modules" / "pkg" / "f0.bin").read_bytes() == b"turn rewrote this\n"
+    assert all((repo / "node_modules" / "pkg" / f"f{i}.bin").exists() for i in range(6))
+
+
+def test_restore_removes_empty_dirs_the_turn_created(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "snapshot@example.invalid")
+    _git(repo, "config", "user.name", "Snapshot Probe")
+    (repo / ".gitignore").write_text("build/\n", encoding="utf-8")
+    (repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "base")
+    store = WorktreeSnapshotStore(repo, root=tmp_path / "snapshots", protect_main=False)
+    before = store.capture(
+        session_id="s", turn_id="t1", worktree_path=repo, phase="before"
+    )
+    nested = repo / "build" / "deep"
+    nested.mkdir(parents=True)
+    (nested / "out.txt").write_text("built\n", encoding="utf-8")
+    current = store.capture(
+        session_id="s", turn_id="t1:undo-current", worktree_path=repo, phase="undo_current"
+    )
+    store.restore(before["snapshot_id"], expected_snapshot_id=current["snapshot_id"])
+    assert not (repo / "build").exists()
+
+
+def test_fingerprint_covers_files_the_capture_skipped(tmp_path: Path):
+    """The guard must stay an exact external-change detector even when
+    the capture policy skipped a file — otherwise a dirty worktree
+    would read as clean and undo would discard the human's edit.
+    """
+    repo = _repo_with_ignored_payload(tmp_path)
+    store = WorktreeSnapshotStore(
+        repo,
+        root=tmp_path / "snapshots",
+        protect_main=False,
+        max_extra_file_bytes=1024,
+        max_extra_total_bytes=8 * 1024,
+    )
+    manifest = store.capture(
+        session_id="s", turn_id="t1", worktree_path=repo, phase="before"
+    )
+    assert store.matches(manifest["snapshot_id"])
+    # Touch only an EXCLUDED file: the snapshot cannot restore it, but
+    # the guard must still see that the tree moved.
+    (repo / "node_modules" / "pkg" / "f0.bin").write_bytes(b"external edit\n")
+    assert not store.matches(manifest["snapshot_id"])
+    with pytest.raises(SnapshotRestoreConflict):
+        store.restore(
+            manifest["snapshot_id"],
+            expected_snapshot_id=manifest["snapshot_id"],
+        )
