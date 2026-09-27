@@ -95,6 +95,12 @@ def _cm_for(chunks: list[str]):
     return _CM()
 
 
+async def _empty_listing(*_args, **_kwargs):
+    """Stand-in for the reader's user-id audit call. Never touches the
+    wire -- see the note at its use site."""
+    return type("_Listing", (), {"status_code": 200, "json": lambda _self: {"messages": []}})()
+
+
 def _build_opencode_with_chunks(chunks: list[str]):
     """OpenCodeProcess whose stream serves the canned chunks (the
     reading code under test is unchanged)."""
@@ -364,6 +370,14 @@ async def test_runtime_reader_unknown_part_degrades_too(trace_dir):
         session_id="ses_rt",
     )
     process._client.stream = lambda *a, **k: cm  # type: ignore[method-assign]
+    # The reader also audits user-message ids with a REAL `client.get`
+    # before and after the stream (`_list_opencode_user_ids`). With only
+    # `.stream` faked, those two calls went to the wire at base_url
+    # "http://x" -- a DNS/connect timeout the reader's `except: return
+    # []` swallowed, so the test spent 5-10s of real network time
+    # against its own 10s budget and failed at random. Stub the listing
+    # too; the ids are audit, not control, and this test asserts none.
+    process._client.get = _empty_listing  # type: ignore[method-assign]
     trace = TraceLog("rt-1", base_dir=trace_dir)
     from sweave.runtime.specialist_runtime import SpecialistRuntime
 
