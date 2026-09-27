@@ -246,12 +246,23 @@ reference, not a Sweave harness assumption.
     a `committing` transaction's engine cut is a pointer set, so replaying
     it reaches the same history, and an applied worktree is recognised at
     its target instead of being restored twice.
-22. A worktree that is at NEITHER the pre- nor the post-transaction state
-    when a resume reaches it is REFUSED, loudly, and the transaction stays
-    in flight (user ruling 2026-09-27). A guard can refuse, never repair —
-    forcing the restore would silently discard work made during the crash
-    window. The refusal is traced (`undo_recovery_blocked`) and the applied
-    half is neither finished nor undone behind the user's back.
+22. **SUPERSEDED 2026-09-27 by `docs/SESSION_CHANGE_LOG_PLAN.md`** (kept for
+    the record; the original text follows). A worktree that is at NEITHER the
+    pre- nor the post-transaction state when a resume reaches it is REFUSED,
+    loudly, and the transaction stays in flight (user ruling 2026-09-27). A
+    guard can refuse, never repair — forcing the restore would silently
+    discard work made during the crash window. The refusal is traced
+    (`undo_recovery_blocked`) and the applied half is neither finished nor
+    undone behind the user's back.
+    **What replaced it:** the refusal was the wrong answer to a permanent
+    conflict. Waiting cannot make a drifted tree converge again, so refusing
+    only ever produced a wedged session — a half-rolled-back worktree, a
+    conversation that still shows the turn, and no way forward. The rule is
+    now "reverse what you can attribute, record what you can't, never wedge"
+    (see the change-log plan, §Failure policy). The guard still runs and
+    still detects; only its consequence moved from refusing the command to
+    recording the divergence, keeping the snapshot pinned so retention cannot
+    collect the undo point for work that is still in the tree.
 23. Only the cursor's OWN events land with the cursor (user ruling
     2026-09-27): `undo_recovery_started` / `_completed` / `_blocked` and
     `undo_conflict`, traced under `undo-{session_id}` (undo runs outside any
@@ -552,8 +563,13 @@ Current status against the code (2026-09-27):
   refused resume, migration, and a live v4 mode-switch/undo/redo scenario
   remain open.
 
-Next step in order: Step 5's remaining event vocabulary and stream-hold
-matrix. Steps 0-4 are closed.
+Next step in order: **`docs/SESSION_CHANGE_LOG_PLAN.md`** — the recovery
+substrate these steps stand on gets rebuilt as its own system (record /
+attribute / apply, git-tree storage, tool-stream attribution with
+reconciliation as the guarantee), and its §Failure policy replaces ruling 22.
+Its Step 0 is a probe, not code. Steps 0-4 here are closed; Step 5's event
+vocabulary and Step 6's migration are not blocked by that plan and not
+sequenced by it either — their order is a planning-round call.
 
 ## The apply cursor (ruling 20-23, Step 4 close)
 
@@ -752,20 +768,22 @@ Resolved during execution:
 Still open:
 
 - Server-side commit-range detection when a turn changes the branch.
-- **A remedy for a REFUSED recovery.** Ruling 22 makes drift fail loud, and
-  that is the right default, but it leaves the user a half-applied rollback
-  with no in-product way out: the session stays `applying`, every undo/redo
-  is refused by the same guard, and the only resolutions today are manual git
-  or hand-editing `undo_state` out of the session json. The candidates are a
-  `POST .../undo/abandon` that keeps what was applied and clears the
-  transaction (the honest, non-destructive one) and a `force` variant that
-  restores the remaining worktrees. Until one lands, say so in the refusal
-  message rather than leaving a dead end.
+- **A remedy for a REFUSED recovery — SUBSUMED 2026-09-27.** Ruling 22 (refuse
+  a drifted resume, stay in flight) made this a dead end: the session stayed
+  `applying`, every undo/redo was refused by the same guard, and the only
+  exits were manual git or hand-editing `undo_state` out of the session json.
+  Ruling 22 is now superseded by `docs/SESSION_CHANGE_LOG_PLAN.md`
+  ("reverse what you can attribute, record what you can't, never wedge"), so a
+  degraded rollback is a RECORD rather than a state to escape, and no
+  `abandon` endpoint is needed. Not implemented here by ruling (substrate
+  first, 2026-09-27): the refusal path is still in the code until the log
+  lands.
 - A "recovery needed" affordance in the composer for a session whose resume
   was refused. The server exposes it (`undo_state.status`, plus
   `undo_recovery_blocked` in the trace and `session.undo_changed` on the
   wire) and the UI reads the phase correctly, but nothing renders the
-  blocked state. Step 6 territory.
+  blocked state. Step 6 territory; subsumed in spirit by the change log's
+  degraded-state notice (its Step 5).
 - A duplicate `operation_id` is resolved against the receipt only AFTER the
   target validation, so replaying a completed undo now fails with "Undo
   target is not active" instead of returning the recorded result. Harmless
@@ -794,3 +812,10 @@ Still open:
   path, so only touched paths are ever copied, with the point-in-time snapshot
   demoted to a periodic safety net. That still needs the fingerprint guard to
   verify the result, and it is a larger change than a policy tweak.
+- **Both of the two entries above are now SCHEDULED**, and in a bigger form
+  than either was recorded: `docs/SESSION_CHANGE_LOG_PLAN.md` (2026-09-27)
+  takes the tool-ledger idea as its attribution half, replaces the
+  point-in-time file copy with git tree objects as its storage half, and
+  replaces the fingerprint guard with a reconciliation diff as its guarantee.
+  The "tracked-file copy is redundant with git" note above is that plan's
+  storage thesis, and its Step 4 is where the copy store retires.
