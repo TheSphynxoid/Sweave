@@ -162,23 +162,93 @@ degradation, or the rule trades one lie for a worse one:
 The dead end this removes: the shipped `abandon`-endpoint follow-up is
 **subsumed**. A degraded rollback is not a state the user has to escape.
 
-## Storage design (to be confirmed in Step 0)
+## Storage design (placement ruled 2026-09-27; mechanics probed in Step 0)
 
 - **Shadow index.** `GIT_INDEX_FILE=<tmp> git read-tree --empty && git add -A
   . && git write-tree` yields a tree of the worktree *including* untracked
   non-ignored files, without touching the real index. This is the technique
   `git stash -u` uses, and it is what makes scope and dedup both free.
-- **Where the objects live.** Either the worktree's own object store (refs
-  under a private namespace, so `git gc` reclaims them) or a sidecar object
-  dir. Open question for the planning round; the trade-off is locality and
-  tooling convenience versus not touching the user's repo at all.
-- **The ledger's own footprint disappears.** With objects in the object store
-  rather than files in the worktree, the "exclude the ledger's own root from
-  status and inventory" trap (GOTCHAS, session-lifecycle #2) largely
-  evaporates.
+- **Where the objects live: a SIDECAR store, not the user's repo** (user
+  ruling 2026-09-27 — "we need to think about users, not just me"). The
+  reason is sharper than taste, and it is worth writing down so nobody
+  relitigates it on convenience:
+  - **Our refs would be publishable.** A tree under the user's `refs/` is
+    carried by `git push --mirror` (and by mirror/backup tooling built on
+    it). Those trees can contain untracked-but-not-ignored source the user
+    never chose to publish. That is a privacy surprise caused by our
+    bookkeeping.
+  - **Our durability would be coupled to their maintenance.** Any tool that
+    rewrites or strips refs — `filter-branch`-style rewrites, repo-rotation
+    tools, a hand-cleaned `refs/` — silently invalidates every undo point we
+    hold. Losing an undo point should require losing *our* state, not theirs.
+  - **It shows up in their repo.** `git count-objects` grows for reasons the
+    user did not create, and a linked worktree shares the *primary* repo's
+    object store, so it is never "just the throwaway worktree".
+  - The cost we accept: we own reachability GC for our store. We already have
+    the reachability walk (`sweave/workspace/retention.py`), and the new
+    version is the simpler question "which recorded trees does no live
+    session reference".
+- **Alternates keep the dedup without the write.** The sidecar is its own
+  object store with `objects/info/alternates` pointing at the user's repo
+  object dir, so reads see their existing blobs and `git add` skips writing
+  anything it can already see. Walking the cases, the store ends up
+  self-sufficient for everything a restore needs:
+  - tracked file, unchanged → our tree references a blob reachable from
+    their history, zero new bytes anywhere;
+  - tracked file, changed by the turn → a new blob, which is not in the
+    alternate, so it lands in **our** store;
+  - untracked non-ignored file → also ours.
+  So dedup is preserved for the bulk (committed content) while every byte we
+  genuinely depend on is ours. Step 0 verifies this rather than trusting the
+  reasoning.
+- **The ledger's own footprint disappears.** With objects in a store rather
+  than files in the worktree, the "exclude the ledger's own root from status
+  and inventory" trap (GOTCHAS, session-lifecycle #2) largely evaporates.
 - **Compatibility.** A session with only `.sweave/snapshots` records stays
   readable; lazy migration, per the standing ruling (nothing rewrites old
   rows, no ledger is destroyed).
+
+## Granularity: agnostic record, turn-end boundaries (user ruling 2026-09-27)
+
+> I think it should be agnostic, also, mid-turn is not really a state, if a
+> turn is interrupted, it is in its own right completed (done but
+> interrupted, if that makes sense), undo while a turn is running is not
+> clean.
+
+Agreed, and it is the right model rather than a compromise:
+
+- **The record is granularity-agnostic.** A log entry is
+  `(turn_id, tree_sha, …)`; *when* to take one is a capture policy, not a
+  schema question. Finer points stay additive without a migration.
+- **The boundary is the end of a turn, whatever ended it.** A turn that was
+  stopped, crashed, or timed out produced work and therefore has a state. A
+  "done but interrupted" turn is a first-class boundary, not a leftover.
+- **Undo during a live turn stays refused** — but for the reason that
+  actually matters (a writer is live under the tree; the state is undefined
+  *now* and defined again when it finishes), not because mid-turn is
+  unrepresentable. Do not conflate the two reasons later.
+
+**What checking the code found** (`sweave/chat/loop.py`), because this
+semantic is *almost* already true and the gap is exactly the kind of thing
+the log should make structural:
+
+- Normal completion captures the `after` state (line 2338), a user Stop does
+  (2351), and a crash/timeout does (2383). Good.
+- **A turn cancelled by anything other than the user's Stop — server
+  shutdown, an external `task.cancel()` — does NOT** (the branch at 2371-2381
+  calls `_crash_finalise` and re-raises without capturing). So the one
+  interruption the user cannot initiate is the one interruption with no
+  boundary.
+- **`_capture_after` swallows every exception** (2319-2320), so a failed
+  capture leaves a `before` with no `after` and the user discovers it later
+  as "Turn snapshots are incomplete for worktree …" when they try to undo.
+
+Both are silent gaps in what is supposed to be a total record. The log's
+design requirement, then: **every turn end writes a boundary, including an
+explicitly incomplete one**, so "we failed to record this" is a state the
+system can state rather than a hole that surfaces later as a confusing
+conflict. That is a small addition to the capture call sites and it is worth
+more than the three lines it costs.
 
 ## Steps and gates
 
@@ -200,8 +270,10 @@ Rough sizes assume the probe confirms the design; re-estimate after Step 0.
   says so.
 
 **Step 1 — Record (1 session).** `sweave/workspace/changes.py`: the
-`SessionChange` record, capture at turn boundaries, the query API, object
-placement. Reads only; nothing applies.
+granularity-agnostic `SessionChange` record, capture at every turn end
+(including the interrupted ones, and including an explicitly incomplete
+capture), the query API, the sidecar store with alternates. Reads only;
+nothing applies.
 
 **Step 2 — Attribute + reconcile (1 session).** Tool-stream attribution into
 `attributed_paths`; the reconciliation diff as the authority; the optional
@@ -216,10 +288,16 @@ copying, the byte caps, `excluded_files`, and the byte-budget machinery go
 away once the log is authoritative. Retention simplifies to "which trees are
 still reachable". Nothing is deleted while a session can still undo.
 
-**Step 5 — Consumers and UI (1+ sessions).** The other tracking the user asked
-for, once the log exists: a faithful "what changed" projection for chat tool
-rows, "what did this turn touch" against "what was it allowed to touch", and
-a degraded-rollback notice in the composer. Each is a separate ruling.
+**Step 5 — The faithful "what changed" projection (1 session).** In the first
+consumer set by ruling (2026-09-27). The log knows exactly what changed, so
+the projection can render real per-path diffs instead of today's capped,
+sampled `metadata.tools` rows, and the session-usage tool breakdown stops
+being an estimate. Two honest limits to state in the plan's own gate: the log
+is faithful about **files**, while "which tool" stays exactly as precise as
+the persisted tool stream is (raising those row caps is a separate decision,
+and those rows are display data, not prompt data); and pre-log turns keep
+their compacted rows, so the projection merges both sources — the same lazy
+shape as the shipped legacy-history handling.
 
 ## Explicit non-goals
 
@@ -244,24 +322,41 @@ a degraded-rollback notice in the composer. Each is a separate ruling.
 - **Attribution is best-effort for `bash`**, which writes wherever it likes —
   the same known limit as the 2026-09-26 tool-ledger idea. Reconciliation
   covers the gap; it cannot attribute, only detect.
-- **Objects in the user's repo** may surprise operators who run `git gc`
-  expecting our data to be untouched. The placement question in §Storage is
-  unresolved for exactly this reason.
+- **A sidecar store means we own its GC.** The ruling removes our data from
+  the user's repo, and with it git's free reachability sweeping. A store that
+  only ever grows is the failure mode, so reachability GC over the log is a
+  requirement of Step 4, not a nice-to-have — and until it lands, the store
+  grows monotonically.
 
-## Open questions for the planning round
+## Rulings and open questions
 
-Each needs a user ruling; none is decided here.
+Answered 2026-09-27 (recorded above, each with its reasoning):
 
-1. **Object placement** — the worktree's own object store (free GC, visible
-   in the user's repo) or a sidecar dir (invisible, needs its own GC).
-2. **Granularity** — one tree per turn boundary, or per significant event
-   within a turn (finer undo points, more objects, more bookkeeping)?
-3. **Scope of the first consumer set** — undo/redo only, or also the chat
-   tool-row projection and the permission-attribution question in Step 5.
+1. **Object placement — SIDECAR, with alternates.** Reasoning in §Storage: our
+   refs would be publishable by `git push --mirror`, our durability would be
+   coupled to the user's ref maintenance, and their `git count-objects` would
+   grow for no reason of theirs. Cost accepted: we own reachability GC.
+2. **Granularity — agnostic record, turn-end boundaries.** Reasoning in
+   §Granularity, including the two code gaps it surfaced in the capture path.
+3. **First consumer set — undo/redo PLUS the faithful "what changed"
+   projection** (Step 5). The permission-attribution comparison ("allowed to
+   touch" vs "did touch") stays a separate ruling when it is cheap to ask,
+   because it is the more interesting one and wants its own yes.
+
+Still open, and deliberately not pre-decided:
+
 4. **Watcher default** — off until a real foreign-write case demands it, or
-   on for Direct worktrees?
-5. **When the copy store retires** — per project on first use of the log, or
-   only once every session on disk has a log record?
+   on for Direct worktrees? **This one belongs to Step 0's numbers, not to
+   this round:** the probe measures what a Windows watcher actually delivers
+   under a burst and what the reconciliation diff catches that it missed. If
+   reconciliation catches everything, the watcher's only remaining value is
+   attributing foreign writes, which is a much smaller thing to want.
+5. **When the copy store retires** — proposed default, for confirmation: per
+   project, gated on the log being authoritative for every live session in
+   that project, with the copy store left on disk and read-only as the
+   fallback for anything not yet migrated, never destroyed. The gate is a
+   correctness condition, not a convenience: the two-sources-of-truth window
+   is the plan's top risk.
 
 ## Relationship to the session lifecycle plan
 
