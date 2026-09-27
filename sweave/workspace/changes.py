@@ -92,6 +92,15 @@ class SessionChange:
     # Branch position this state applies to.
     base_commit: str | None = None
     branch: str | None = None
+    # This turn CREATED the worktree. Apply needs it to choose "remove" over
+    # "restore" for a worktree touched in the range: an undo must delete a
+    # tree the turn brought into existence and rewind its branch, not restore
+    # files into a checkout that did not exist before the turn.
+    #
+    # Added in Step 3 rather than Step 1, and additive: a row written without
+    # it loads as False, which is the safe direction (restore rather than
+    # remove -- never delete a worktree because a field is missing).
+    created: bool = False
     captured_at: datetime = field(default_factory=datetime.now)
     # Step 2 writes these; the fields exist here so Step 1's records are the
     # same shape Step 2 fills in, and no migration is needed to add them.
@@ -114,6 +123,7 @@ class SessionChange:
             "tree_sha": self.tree_sha,
             "base_commit": self.base_commit,
             "branch": self.branch,
+            "created": self.created,
             "captured_at": self.captured_at.isoformat(),
             "attributed_paths": list(self.attributed_paths),
             "attributed_unresolved": self.attributed_unresolved,
@@ -132,6 +142,7 @@ class SessionChange:
             tree_sha=data.get("tree_sha", ""),
             base_commit=data.get("base_commit"),
             branch=data.get("branch"),
+            created=bool(data.get("created", False)),
             captured_at=datetime.fromisoformat(data["captured_at"]),
             attributed_paths=list(data.get("attributed_paths", [])),
             attributed_unresolved=int(data.get("attributed_unresolved", 0)),
