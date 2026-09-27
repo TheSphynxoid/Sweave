@@ -17,10 +17,10 @@ is part of the plan.
 
 | Invariant | Owner after this plan | Today | Moves in |
 |---|---|---|---|
-| The authoritative state of a worktree at a turn boundary | the change log (`sweave/workspace/changes.py`) | `WorktreeSnapshotStore` copy store | Step 1 (log becomes authoritative), Step 4 (store retires) |
+| The authoritative state of a worktree at a turn boundary | the change log (`sweave/workspace/changes.py`) | `WorktreeSnapshotStore` copy store | Step 1 opens the handoff, Step 4 completes it per project (ruling 5) |
 | Which paths a turn actually changed | the log's `attributed_paths`, reconciled against the tree diff | `metadata.tools` rows via `compact_tool_record` — a second, lossy projection of the same question | Step 2 (write), Step 5 (projection supersedes the capped rows) |
 | What the provider was told (history projection) | the engine journal + `historyForRun` (`sweave-engine/src/sessions.js`) — **not ours** | same | never; the commit path only *asks* it to cut a pointer. This is the boundary whose violation shipped as the 2026-09-25 P0 |
-| The permission policy map | the runtime's `ORCHESTRATOR_WRITE_POLICIES` | same — the envelope records only the *name* | never (established by lifecycle ruling 17) |
+| The permission policy map | the runtime's `ORCHESTRATOR_WRITE_POLICIES` (`sweave/runtime/specialist_runtime.py:162`) | same — the envelope records only the *name* | never; lifecycle ruling 17 is what fixed the envelope to carry the name only, so the map's owner is unchanged by this plan |
 | The phase of a multi-target mutation (intent + cursor + resume) | the transaction half, relocating out of `chat/loop.py` into `changes.py` | `ChatLoop` (undo/redo/commit all in one method) | Step 3 |
 | Which recorded states are safe to delete | the log's reachability walk | `sweave/workspace/retention.py`, over the copy store | Step 4 |
 | Who may be written to at all (main-checkout protect) | the apply step in `changes.py` | `WorktreeSnapshotStore.protect_main` | Step 3 |
@@ -42,15 +42,15 @@ measured cost is recorded in the lifecycle plan's snapshot-policy section:
 
 | Site | What it does |
 |---|---|
-| `sweave/chat/loop.py:1299` (`_capture_chat_snapshot`, 1275) | the before/after capture for a chat turn — the boundary the log replaces |
+| `sweave/chat/loop.py:1299` (`_capture_chat_snapshot`, 1276) | the before/after capture for a chat turn — the boundary the log replaces |
 | `sweave/chat/loop.py:974` | the `undo_current` capture that makes redo possible |
 | `sweave/chat/loop.py:522 / 600 / 720` | the undo planner, the validator, the cursor's apply |
-| `sweave/runtime/job_runner.py:494` | the child-worktree capture before settle retires the tree |
+| `sweave/runtime/job_runner.py:480` (`_capture_task_snapshot`, capturing at 497) | the child-worktree capture before settle retires the tree |
 | `sweave/workspace/retention.py:162 / 195` | plan + run GC |
 
 **The capture-path gaps** named in §Granularity: the non-Stop cancel branch at
-`sweave/chat/loop.py:2371-2381` (no `after` capture) and the blanket
-`except Exception: pass` at 2319-2320 (a failed capture is invisible).
+`sweave/chat/loop.py:2372-2382` (no `after` capture) and the blanket
+`except Exception: pass` at 2320-2321 (a failed capture is invisible).
 
 **The attribution source the log will use** — the tool stream:
 `sweave/chat/tools.py` `tool_event` (386) → `build_tool_detail` (261) →
@@ -62,10 +62,10 @@ checked against** is the reconciliation diff, which is the same
 expensive form — a full re-read of every in-scope file.
 
 **The transaction half that survives** — `sweave/chat/loop.py`: the phases and
-`_undo_cursor` (678) / `_apply_undo_pairs` (699) / `_stage_undo_tail` (738) /
-`_resume_session_undo` (809) / `resume_undo_transactions` (891), the receipts in
-`sweave/projects.py` (`begin_session_operation`, 651), and
-`Session.undo_state` (221). This moves in Step 3; it is not being redesigned.
+`_undo_cursor` (679) / `_apply_undo_pairs` (700) / `_stage_undo_tail` (739) /
+`_resume_session_undo` (810) / `resume_undo_transactions` (892), the receipts in
+`sweave/projects.py` (`begin_session_operation`, 649), and
+`Session.undo_state` (219). This moves in Step 3; it is not being redesigned.
 
 **State you can rely on**: the lifecycle plan's Steps 0-4 are closed and
 committed (`16541ae`, `99d08ed`, `4ca0afe`), and this plan's first three
@@ -202,6 +202,50 @@ steps + resume) **survives as the transaction half** and moves here. It is
 correct, it is ~200 tested lines, and it is what makes a partially-applied
 rollback recoverable. It is not the thing being redesigned.
 
+## Authority handoff: one switch, per project
+
+Added 2026-09-27 to close a contradiction in this plan's own text (the owner
+table said the log takes authority at Step 1; §Risks said nothing may read it
+as authoritative until Step 4). The Risks version is correct and is the one the
+rest of the plan implements, so the handoff is stated once, here, and both
+places defer to it.
+
+The invariant — "the authoritative state of a worktree at a turn boundary" —
+has one owner at every moment; what changes is *which* implementation holds
+it, and the transfer is an explicit state rather than an emergent property of
+two subsystems both being able to answer.
+
+**Phase A (Step 1 opens, Step 4 not yet complete).** The copy store is
+authoritative and answers every read. The log *records* and nothing reads it
+for a decision. A log row is not a rollback point yet; it is a record that
+becomes one at handoff. Steps 2 and 3 build and test apply against a *pinned*
+log — reads and writes confined to a project whose switch is set — so the
+log's code path is exercised without ever being the answer to a live question.
+
+**Phase B (Step 4 completes, per project).** One boolean per project flips.
+From that moment the log is authoritative for the project and the copy store
+is read-only legacy, consulted only for rows written before the switch (the
+lazy-migration shape of lifecycle ruling 17).
+
+**The gate.** The switch may be set only when a named query reports that every
+live session in the project has log records covering its undoable range.
+That query is a Step 1 deliverable, not a Step 4 surprise: if it cannot be
+written, the handoff has no gate and the phase does not end. Its output is
+also what the operator is shown — "3 of 3 sessions ready" — because a switch
+whose readiness is invisible is a switch nobody dares flip.
+
+**Why per project and not per session.** A per-session switch is a per-session
+conditional, and every consumer of the invariant then needs the
+"unless" branch, which is the shape AGENTS.md's anti-confusion clause calls
+out as a coupling bug. Per project gives a boundary a human can reason about
+("this project's undo is tree-backed") and keeps exactly one reader decision
+in the codebase: which store answers.
+
+**What is deliberately NOT here:** no dual-read, no "prefer the log, fall back
+to the copy store" merge path. A merged read is two answers wearing one API,
+and the disagreement is invisible exactly when it matters. Phase A reads the
+copy store; Phase B reads the log; no code path does both.
+
 ## Failure policy (replaces lifecycle ruling 22)
 
 > **Reverse what you can attribute, record what you can't, never wedge.**
@@ -300,14 +344,14 @@ Agreed, and it is the right model rather than a compromise:
 semantic is *almost* already true and the gap is exactly the kind of thing
 the log should make structural:
 
-- Normal completion captures the `after` state (line 2338), a user Stop does
-  (2351), and a crash/timeout does (2383). Good.
+- Normal completion captures the `after` state (line 2339), a user Stop does
+  (2352), and a crash/timeout does (2384). Good.
 - **A turn cancelled by anything other than the user's Stop — server
-  shutdown, an external `task.cancel()` — does NOT** (the branch at 2371-2381
+  shutdown, an external `task.cancel()` — does NOT** (the branch at 2372-2382
   calls `_crash_finalise` and re-raises without capturing). So the one
   interruption the user cannot initiate is the one interruption with no
   boundary.
-- **`_capture_after` swallows every exception** (2319-2320), so a failed
+- **`_capture_after` swallows every exception** (2320-2321), so a failed
   capture leaves a `before` with no `after` and the user discovers it later
   as "Turn snapshots are incomplete for worktree …" when they try to undo.
 
@@ -340,8 +384,13 @@ Rough sizes assume the probe confirms the design; re-estimate after Step 0.
 **Step 1 — Record (1 session).** `sweave/workspace/changes.py`: the
 granularity-agnostic `SessionChange` record, capture at every turn end
 (including the interrupted ones, and including an explicitly incomplete
-capture), the query API, the sidecar store with alternates. Reads only;
-nothing applies.
+capture), the query API, the sidecar store with alternates. Phase A
+(§Authority handoff): records are written, nothing reads them for a decision.
+Two deliverables beyond the record itself, both of which the handoff depends
+on and neither of which may be deferred to Step 4: the **readiness query**
+("does every live session in this project have log records covering its
+undoable range?") and the **phase switch** itself. A Step 1 that ships
+without them has built a second source of truth with no way to retire it.
 
 **Step 2 — Attribute + reconcile (1 session).** Tool-stream attribution into
 `attributed_paths`; the reconciliation diff as the authority; the optional
@@ -349,12 +398,15 @@ watcher behind a flag, off by default.
 
 **Step 3 — Apply (1.5 sessions).** Undo/redo over the log, child-worktree
 lifecycle, branch rewind, created-in-range removal. The transaction half
-moves here from `chat/loop.py`.
+moves here from `chat/loop.py`. Built and tested against a project whose
+Phase B switch is set (a scratch project), never against a live one.
 
-**Step 4 — Retire the copy store (1 session).** `WorktreeSnapshotStore`'s file
-copying, the byte caps, `excluded_files`, and the byte-budget machinery go
-away once the log is authoritative. Retention simplifies to "which trees are
-still reachable". Nothing is deleted while a session can still undo.
+**Step 4 — Retire the copy store (1 session).** `WorktreeSnapshotStore`'s
+file copying, the byte caps, `excluded_files`, and the byte-budget machinery
+go away as each project completes the handoff. Retention simplifies to "which
+trees are still reachable". Nothing is deleted while a session can still
+undo, and a project that has not cleared its readiness query keeps the copy
+store exactly as it is.
 
 **Step 5 — The faithful "what changed" projection (1 session).** In the first
 consumer set by ruling (2026-09-27). The log knows exactly what changed, so
@@ -384,9 +436,14 @@ shape as the shipped legacy-history handling.
   copy-based store stays until the log is authoritative, so a bad probe costs
   a plan, not a regression.
 - **Two sources of truth during the overlap** (copy store + tree log) is the
-  dangerous window. It ends only when Step 4 retires the copy store; nothing
-  in Steps 1-3 may treat the log as authoritative for a session that still
-  has copy-store records.
+  dangerous window. It ends only when Step 4 completes the handoff. The
+  overlap is governed by ONE switch, not a per-session exception (see
+  §Authority handoff below): while it is unset, the copy store serves undo
+  everywhere and the log is write-only; the switch is set per project, and
+  only when a named query says every live session in that project has log
+  records. There is deliberately no "the log is authoritative *unless* this
+  session still has copy records" rule — that is a per-session conditional,
+  and a rule that is sometimes false is a rule that stops being read.
 - **Attribution is best-effort for `bash`**, which writes wherever it likes —
   the same known limit as the 2026-09-26 tool-ledger idea. Reconciliation
   covers the gap; it cannot attribute, only detect.
