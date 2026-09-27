@@ -70,6 +70,7 @@ import type { ChatSegment, ChatToolRow, SessionMode } from "@/types";
 import { useWS } from "@/context/WSProvider";
 import { api } from "@/api/client";
 import { useChatActions } from "@/lib/chat/actions";
+import { isStagedUndo } from "@/lib/chat/undoPhase";
 import { shouldShowLanes } from "@/lib/chat/runtime";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AssistantTextPart } from "./markdown/AssistantTextPart";
@@ -1532,7 +1533,10 @@ function Composer({
     queryFn: () => (sessionId ? api.getSession(sessionId) : Promise.resolve(null)),
     enabled: !!sessionId,
   });
-  const stagedUndo = Boolean(session?.undo_state);
+  // The server owns the phase (see isStagedUndo): `applying` is a
+  // rollback still in flight, whose tail is not hidden yet, so it must
+  // not read as staged.
+  const stagedUndo = isStagedUndo(session?.undo_state);
 
   const redo = async () => {
     try {

@@ -442,6 +442,25 @@ async def lifespan(app: FastAPI):
         git_snapshotter=GitSnapshotter(),
     )
 
+    # Staged-rollback recovery (2026-09-27 ruling): a rollback that a
+    # previous process died in the middle of left worktrees half
+    # restored and a durable cursor naming how far it got. Finish those
+    # here, before any request is served, so a restarted server never
+    # sits on a half-applied undo. A session whose recovery is REFUSED
+    # (a worktree drifted during the crash window) is reported, not
+    # raised: one unwedged thread must not stop boot.
+    try:
+        _undo_recovered = await state.chat_loop.resume_undo_transactions()
+    except Exception as exc:  # noqa: BLE001 — recovery never blocks boot
+        logger.warning("Boot recovery: rollback recovery sweep failed: %s", exc)
+        _undo_recovered = {"resumed": [], "blocked": []}
+    if _undo_recovered["resumed"] or _undo_recovered["blocked"]:
+        logger.info(
+            "Boot recovery: finished %d interrupted rollback(s); %d refused",
+            len(_undo_recovered["resumed"]),
+            len(_undo_recovered["blocked"]),
+        )
+
     # Hot-reload wiring for the per-turn cap (2026-09-10 ruling):
     # when the ConfigManager reloads (config.yaml watch), the fresh
     # ``routing.turn_timeout_s`` is pushed into both the JobRunner and

@@ -440,6 +440,37 @@ class WorktreeSnapshotStore:
             return False
         return self._fingerprint_path(target, manifest) == manifest["fingerprint"]
 
+    def at_target(self, snapshot_id: str, *, removed: bool = False) -> bool:
+        """True when the worktree already sits at this snapshot's target.
+
+        The resume path needs this to be idempotent: a crash between the
+        apply and the cursor write leaves the target state in place with
+        the cursor still behind it, and the resume must recognise that
+        instead of applying the same step twice.
+
+        ``removed=True`` is the removal's target, which is NOT "the
+        directory is gone": :meth:`remove_worktree` also rewinds the
+        branch to the recorded head, so a checkout deleted without the
+        rewind is a half-done removal. Only both halves count as done --
+        otherwise a resume would skip the branch rewind and silently keep
+        the work the rollback was supposed to discard.
+        """
+        manifest = self.get(snapshot_id)
+        target = Path(manifest["worktree_path"]).resolve()
+        branch = str(manifest.get("branch") or "")
+        if not removed:
+            if not target.exists():
+                return False
+            return self._fingerprint_path(target, manifest) == manifest["fingerprint"]
+        if target.exists():
+            return False
+        if not branch:
+            return True
+        head = self._optional_git_text(
+            self.project_dir, "rev-parse", f"refs/heads/{branch}"
+        )
+        return head is not None and head == str(manifest["head"])
+
     async def acapture(self, **kwargs: Any) -> dict[str, Any]:
         return await asyncio.to_thread(self.capture, **kwargs)
 

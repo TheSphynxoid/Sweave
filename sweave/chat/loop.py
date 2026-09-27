@@ -77,6 +77,21 @@ from sweave.workspace.snapshots import (
 
 logger = logging.getLogger(__name__)
 
+# Staged-rollback transaction phases (``Session.undo_state["status"]``).
+#
+# ``applying`` is a write-ahead-log state: the plan is durable and some
+# worktrees may already be rolled back, but the conversation tail has not
+# been hidden yet. ``staged`` is the settled, reversible state a redo
+# replays from. ``committing`` is the same WAL discipline on the other
+# side of the ledger -- the engine history cut is in flight, so the
+# staged state must survive a crash until the cut is known to have
+# landed.
+UNDO_APPLYING = "applying"
+UNDO_STAGED = "staged"
+UNDO_COMMITTING = "committing"
+#: Phases that mean "a previous process may have left this half-done".
+UNDO_PENDING_PHASES = (UNDO_APPLYING, UNDO_COMMITTING)
+
 
 class TurnActiveError(RuntimeError):
     """A turn is already active (or in flight) for the session.
@@ -103,6 +118,18 @@ class UndoNotAvailable(ValueError):
 
 class UndoConflict(RuntimeError):
     pass
+
+
+class StaleOperationError(RuntimeError):
+    """A mutating command's receipt exists but the command never finished.
+
+    Raised when a client reuses an ``operation_id`` whose receipt is
+    still in flight while NOTHING is running -- the signature of a
+    process that died between accepting the command and completing it.
+    It is deliberately not a :class:`TurnActiveError`: there is no turn
+    to reconnect to, and answering with a fabricated running-turn
+    snapshot would leave the client retrying a turn that does not exist.
+    """
 
 
 def _normalise_turn_mode(mode: str | None, fallback: str | None = None) -> str:
@@ -409,7 +436,21 @@ class ChatLoop:
                         return message.to_dict()
         if operation.status == "failed":
             raise RuntimeError(operation.error or "The operation already failed")
-        snapshot = self.active_turn_snapshot(session_id) or {
+        # "In flight" is only true while something is actually running.
+        # The receipt is written BEFORE the work, so a process that died
+        # in between leaves a receipt that will never complete and no
+        # live turn behind it. Reporting that as a running turn is a
+        # fiction the client cannot escape -- every retry of that id
+        # would collect the same phantom -- so name the real situation
+        # and point at the one thing that can move it forward.
+        live = self.active_turn_snapshot(session_id)
+        if live is None and session_id not in self._turn_inflight:
+            raise StaleOperationError(
+                f"Operation '{operation.operation_id}' was accepted but never "
+                "completed (the process ended mid-command); retry with a new "
+                "operation_id."
+            )
+        snapshot = live or {
             "session_id": session_id,
             "delegation_id": None,
             "status": "running",
@@ -544,13 +585,18 @@ class ChatLoop:
                 "A delegation in the undo range is still running"
             )
 
-    async def _restore_snapshot_pairs(
+    def _validate_undo_pairs(
         self,
-        *,
         project_dir: Path,
         pairs: list[dict[str, Any]],
         direction: str,
     ) -> None:
+        """Refuse a transaction whose worktrees are not where it expects.
+
+        Run over the WHOLE plan before the first mutation on a fresh
+        command (so a rejected undo changes nothing), and per pair when
+        a resume re-enters mid-transaction.
+        """
         store = WorktreeSnapshotStore(project_dir)
         for pair in pairs:
             path = Path(pair["worktree_path"])
@@ -572,32 +618,303 @@ class ChatLoop:
                     )
             elif not store.matches(pair["before"]):
                 raise UndoConflict(f"Worktree changed since undo: {path}")
-        for pair in pairs:
-            try:
-                if pair.get("action") == "remove":
-                    if direction == "undo":
-                        await store.aremove(
-                            pair["before"],
-                            expected_snapshot_id=pair["after"],
-                        )
-                    else:
-                        await store.arestore(
-                            pair["redo"],
-                            expected_snapshot_id=None,
-                        )
-                elif direction == "undo":
-                    await store.arestore(
+
+    async def _apply_undo_pair(
+        self,
+        store: WorktreeSnapshotStore,
+        pair: dict[str, Any],
+        direction: str,
+    ) -> None:
+        """Restore (or remove/recreate) ONE worktree of the transaction."""
+        try:
+            if pair.get("action") == "remove":
+                if direction == "undo":
+                    await store.aremove(
                         pair["before"],
                         expected_snapshot_id=pair["after"],
-                        allow_missing=bool(pair.get("allow_missing")),
                     )
                 else:
                     await store.arestore(
                         pair["redo"],
-                        expected_snapshot_id=pair["before"],
+                        expected_snapshot_id=None,
                     )
-            except SnapshotRestoreConflict as exc:
-                raise UndoConflict(str(exc)) from exc
+            elif direction == "undo":
+                await store.arestore(
+                    pair["before"],
+                    expected_snapshot_id=pair["after"],
+                    allow_missing=bool(pair.get("allow_missing")),
+                )
+            else:
+                await store.arestore(
+                    pair["redo"],
+                    expected_snapshot_id=pair["before"],
+                )
+        except SnapshotRestoreConflict as exc:
+            raise UndoConflict(str(exc)) from exc
+
+    def _pair_settled(
+        self,
+        store: WorktreeSnapshotStore,
+        pair: dict[str, Any],
+        direction: str,
+    ) -> bool:
+        """True when the worktree already sits at the transaction's target.
+
+        This is what makes a replay idempotent: a crash between the
+        restore and the cursor write leaves the tree at its target with
+        the cursor still behind it, and the resume must recognise that
+        instead of restoring a second time. A removal's target includes
+        the branch rewind, not just the missing checkout.
+        """
+        if pair.get("action") == "remove":
+            if direction == "undo":
+                return store.at_target(str(pair["before"]), removed=True)
+            return store.at_target(str(pair["redo"]))
+        target = pair.get("before") if direction == "undo" else pair.get("redo")
+        if not target:
+            return False
+        return store.matches(str(target))
+
+    def _undo_cursor(self, state: dict[str, Any]) -> int:
+        """Index of the next worktree to apply.
+
+        A state staged before the cursor existed carries none and had
+        already applied every pair, so an absent cursor means "done"
+        for a staged state and "start" for an in-flight one.
+        """
+        pairs = state.get("worktrees") or []
+        cursor = state.get("cursor")
+        if not isinstance(cursor, int):
+            return len(pairs) if state.get("status") == UNDO_STAGED else 0
+        return max(0, min(int(cursor), len(pairs)))
+
+    def _advance_undo_cursor(self, session: Any, cursor: int) -> None:
+        state = session.undo_state
+        if not isinstance(state, dict):
+            return
+        state["cursor"] = int(cursor)
+        state["updated_at"] = datetime.now().isoformat()
+        self.project_manager.save_session(session)
+
+    async def _apply_undo_pairs(
+        self,
+        session: Any,
+        project_dir: Path,
+        direction: str,
+        *,
+        resuming: bool = False,
+    ) -> int:
+        """Apply every remaining worktree, one cursor step at a time.
+
+        The cursor is persisted after each worktree, so a process that
+        dies here leaves a transaction that names exactly how far it
+        got. Pairs already at their target are skipped, so replaying the
+        plan finishes the tail without touching what is done. Returns
+        how many worktrees this call actually mutated.
+        """
+        state = session.undo_state
+        if not isinstance(state, dict):
+            return 0
+        pairs = state.get("worktrees") or []
+        cursor = self._undo_cursor(state)
+        store = WorktreeSnapshotStore(project_dir)
+        applied = 0
+        for index in range(cursor, len(pairs)):
+            pair = pairs[index]
+            if self._pair_settled(store, pair, direction):
+                self._advance_undo_cursor(session, index + 1)
+                continue
+            if resuming:
+                # A resume cannot pre-validate the whole plan (the early
+                # pairs are already rolled back), so each remaining pair
+                # is checked as it is reached. Drift here is the crash
+                # window's human edit: refuse, never repair.
+                self._validate_undo_pairs(project_dir, [pair], direction)
+            await self._apply_undo_pair(store, pair, direction)
+            applied += 1
+            self._advance_undo_cursor(session, index + 1)
+        return applied
+
+    async def _stage_undo_tail(self, session: Any) -> None:
+        """Hide the undone tail, then mark the transaction staged.
+
+        The body write comes BEFORE the status flip, and both steps are
+        idempotent, so a crash between them replays into the same
+        outcome. ``hidden_message_ids`` stays the set this transaction
+        actually hid -- rows hidden by an EARLIER, already-committed
+        rollback are deliberately left out, or a redo would resurrect a
+        tail the user replaced.
+        """
+        state = session.undo_state
+        if not isinstance(state, dict):
+            return
+        hidden_ids: list[str] = list(state.get("hidden_message_ids") or [])
+        target_index = int(state.get("target_index") or 0)
+        for message in session.messages[target_index:]:
+            if message.metadata.get("undo_hidden"):
+                continue
+            message.metadata["undo_hidden"] = True
+            hidden_ids.append(message.id)
+        state["hidden_message_ids"] = hidden_ids
+        self.project_manager.save_messages(session)
+        state["status"] = UNDO_STAGED
+        state["cursor"] = len(state.get("worktrees") or [])
+        state["updated_at"] = datetime.now().isoformat()
+        self.project_manager.save_session(session)
+
+    def _clear_undo_tail(self, session: Any) -> None:
+        """Un-hide exactly what the staged rollback hid, and clear it."""
+        state = session.undo_state if isinstance(session.undo_state, dict) else {}
+        hidden_ids = set(state.get("hidden_message_ids") or [])
+        for message in session.messages:
+            if message.id in hidden_ids:
+                message.metadata.pop("undo_hidden", None)
+        session.undo_state = None
+        self.project_manager.save_messages(session)
+
+    def _pending_undo_transaction(self, session: Any) -> dict[str, Any] | None:
+        state = getattr(session, "undo_state", None)
+        if isinstance(state, dict) and state.get("status") in UNDO_PENDING_PHASES:
+            return state
+        return None
+
+    def _undo_trace_id(self, session_id: str) -> str:
+        return f"undo-{session_id}"
+
+    async def _trace_undo(
+        self,
+        session_id: str,
+        event: str,
+        payload: dict[str, Any],
+        *,
+        publish: bool = False,
+    ) -> None:
+        """Trace a rollback transaction event under the session's own id.
+
+        Undo runs outside any chat turn, so it has no delegation to hang
+        a trace off; ``undo-{session_id}`` gives every rollback of a
+        session one greppable file. ``publish`` also pushes the session
+        invalidation a live client needs to see a recovery land.
+        """
+        from sweave.runtime.trace_log import TraceLog
+
+        record = {"session_id": session_id, **payload}
+        try:
+            TraceLog(self._undo_trace_id(session_id)).append(event, record)
+        except OSError as exc:  # a full disk must not fail a rollback
+            logger.warning("Undo trace append failed (%s): %s", event, exc)
+        if publish:
+            await self._emit("session.undo_changed", {"id": session_id, **record})
+
+    async def _resume_session_undo(self, session_id: str) -> dict[str, Any] | None:
+        """Finish a transaction a previous process left half-applied.
+
+        No-ops unless the session carries an in-flight phase. Refuses
+        (leaving the phase in place, loudly) when a remaining worktree
+        drifted: a guard can refuse, never repair, so a half-applied
+        rollback is surfaced rather than forced through.
+        """
+        session = self.project_manager.get_session(session_id)
+        if self._pending_undo_transaction(session) is None:
+            return None
+        lock = await self._lock_for(session_id)
+        async with lock:
+            session = self.project_manager.get_session(session_id) or session
+            state = self._pending_undo_transaction(session)
+            if state is None:
+                return None
+            direction = str(state.get("direction") or "undo")
+            summary: dict[str, Any] = {
+                "direction": direction,
+                "operation_id": state.get("driving_operation_id"),
+                "resumed_from_cursor": self._undo_cursor(state),
+                "worktrees": len(state.get("worktrees") or []),
+            }
+            await self._trace_undo(session_id, "undo_recovery_started", summary)
+            if state.get("status") == UNDO_COMMITTING:
+                # The engine cut is a pointer set, so replaying it is
+                # idempotent; only the clear was missing.
+                await self._engine_history_cut(session, state)
+                self._clear_undo_tail(session)
+                await self._trace_undo(
+                    session_id,
+                    "undo_recovery_completed",
+                    {**summary, "status": "cleared", "applied": 0},
+                    publish=True,
+                )
+                return {"status": "cleared", "resumed": True, "applied": 0}
+            project_dir = self.project_dir_resolver(session.project_name)
+            if project_dir is None:
+                raise UndoConflict("The project directory is unavailable")
+            try:
+                applied = await self._apply_undo_pairs(
+                    session, project_dir, direction, resuming=True
+                )
+                if direction == "undo":
+                    await self._stage_undo_tail(session)
+                    status = UNDO_STAGED
+                else:
+                    self._clear_undo_tail(session)
+                    status = "cleared"
+            except UndoConflict as exc:
+                await self._trace_undo(
+                    session_id,
+                    "undo_recovery_blocked",
+                    {**summary, "error": str(exc)},
+                    publish=True,
+                )
+                raise
+            await self._trace_undo(
+                session_id,
+                "undo_recovery_completed",
+                {**summary, "status": status, "applied": applied},
+                publish=True,
+            )
+            # Settle the receipt the dead process left in flight, so a
+            # client that retries that operation id replays the finished
+            # answer instead of colliding with it. Only for the undo
+            # directions: a `committing` transaction is driven by a
+            # send/rerun whose result shape is a turn, not a session.
+            driving = state.get("driving_operation_id")
+            if isinstance(driving, str) and driving:
+                self.project_manager.complete_session_operation(
+                    session_id,
+                    driving,
+                    result={
+                        "session": session.to_dict(),
+                        "undo_state": session.undo_state,
+                        "resumed": True,
+                    },
+                )
+            return {"status": status, "resumed": True, "applied": applied}
+
+    async def resume_undo_transactions(self) -> dict[str, Any]:
+        """Boot recovery: finish every rollback a previous process left
+        half-applied, before any new turn can be accepted.
+
+        The per-command resume is the backstop; this is the eager half
+        of the ruling, so a restarted server does not sit on worktrees
+        it already rolled back. A session whose recovery is refused is
+        reported, never raised: one unwedged thread must not stop boot.
+        """
+        resumed: list[str] = []
+        blocked: list[dict[str, str]] = []
+        for project in self.project_manager.list_projects():
+            for shell in self.project_manager.list_sessions(project.name) or []:
+                session = self.project_manager.get_session(shell.id) or shell
+                if self._pending_undo_transaction(session) is None:
+                    continue
+                try:
+                    await self._resume_session_undo(shell.id)
+                    resumed.append(shell.id)
+                except (UndoConflict, UndoNotAvailable, ValueError) as exc:
+                    blocked.append({"session_id": shell.id, "error": str(exc)})
+                    logger.warning(
+                        "Boot recovery: rollback recovery refused for %s: %s",
+                        shell.id,
+                        exc,
+                    )
+        return {"resumed": resumed, "blocked": blocked}
 
     async def undo_turn(
         self,
@@ -611,6 +928,18 @@ class ChatLoop:
         session = self.project_manager.get_session(session_id)
         if session is None:
             raise ValueError(f"Session '{session_id}' not found")
+        # A rollback this process never finished owns the command: the
+        # client that retries it (or a user clicking undo again) gets
+        # the finished transaction back, not a second rollback. In
+        # process this branch is only reachable after a crash, because a
+        # live apply holds the session for its whole duration.
+        if self._pending_undo_transaction(session) is not None:
+            await self._resume_session_undo(session_id)
+            return {
+                "session": session.to_dict(),
+                "undo_state": session.undo_state,
+                "resumed": True,
+            }
         target_index, target = next(
             (
                 (index, message)
@@ -662,42 +991,64 @@ class ChatLoop:
         )
         if operation.duplicate:
             return self._resolve_duplicate_operation(session_id, operation)
+        # Refuse the whole plan before touching anything, so a rejected
+        # undo is not a half-applied one.
+        self._validate_undo_pairs(project_dir, pairs, "undo")
+        now = datetime.now().isoformat()
+        state = {
+            # Write-ahead log: the plan and the phase are durable BEFORE
+            # the first worktree moves. Everything below is replayable
+            # from here; nothing above mutated anything but a snapshot.
+            "status": UNDO_APPLYING,
+            "direction": "undo",
+            "operation_id": operation_id,
+            "driving_operation_id": operation_id,
+            "target_message_id": target.id,
+            "target_index": target_index,
+            "prompt": target.content,
+            "hidden_message_ids": [],
+            "worktrees": pairs,
+            "turn_ids": turn_ids,
+            "engine_message_id": target.metadata.get("engine_message_id"),
+            "cursor": 0,
+            "started_at": now,
+            "updated_at": now,
+        }
+        session.undo_state = state
+        self.project_manager.save_session(session)
         try:
-            await self._restore_snapshot_pairs(
-                project_dir=project_dir, pairs=pairs, direction="undo"
-            )
-            hidden_ids: list[str] = []
-            for message in session.messages[target_index:]:
-                if not message.metadata.get("undo_hidden"):
-                    message.metadata["undo_hidden"] = True
-                    hidden_ids.append(message.id)
-            state = {
-                "status": "staged",
-                "target_message_id": target.id,
-                "target_index": target_index,
-                "prompt": target.content,
-                "hidden_message_ids": hidden_ids,
-                "worktrees": pairs,
-                "turn_ids": turn_ids,
-                "engine_message_id": target.metadata.get("engine_message_id"),
-            }
-            session.undo_state = state
-            self.project_manager.save_messages(session)
-            result = {
-                "session": session.to_dict(),
-                "undo_state": state,
-            }
-            self.project_manager.complete_session_operation(
+            await self._apply_undo_pairs(session, project_dir, "undo")
+            await self._stage_undo_tail(session)
+        except UndoConflict as exc:
+            await self._trace_undo(
                 session_id,
-                operation_id,
-                result=result,
+                "undo_conflict",
+                {
+                    "operation_id": operation_id,
+                    "cursor": self._undo_cursor(state),
+                    "worktrees": len(pairs),
+                    "error": str(exc),
+                },
             )
-            return result
+            self.project_manager.complete_session_operation(
+                session_id, operation_id, error=str(exc)
+            )
+            raise
         except Exception as exc:
             self.project_manager.complete_session_operation(
                 session_id, operation_id, error=str(exc)
             )
             raise
+        result = {
+            "session": session.to_dict(),
+            "undo_state": session.undo_state,
+        }
+        self.project_manager.complete_session_operation(
+            session_id,
+            operation_id,
+            result=result,
+        )
+        return result
 
     async def redo_turn(
         self,
@@ -710,8 +1061,15 @@ class ChatLoop:
         session = self.project_manager.get_session(session_id)
         if session is None:
             raise ValueError(f"Session '{session_id}' not found")
+        if self._pending_undo_transaction(session) is not None:
+            await self._resume_session_undo(session_id)
+            return {
+                "session": session.to_dict(),
+                "undo_state": session.undo_state,
+                "resumed": True,
+            }
         state = session.undo_state
-        if not isinstance(state, dict) or state.get("status") != "staged":
+        if not isinstance(state, dict) or state.get("status") != UNDO_STAGED:
             raise UndoNotAvailable("There is no staged undo to redo")
         project_dir = self.project_dir_resolver(session.project_name)
         pairs = state.get("worktrees") or []
@@ -726,16 +1084,20 @@ class ChatLoop:
         )
         if operation.duplicate:
             return self._resolve_duplicate_operation(session_id, operation)
+        self._validate_undo_pairs(project_dir, pairs, "redo")
+        # Same write-ahead log as the undo direction, over the same plan:
+        # the staged state is re-stamped as in-flight and its cursor
+        # restarts at 0, so a crash mid-redo resumes the redo (not the
+        # rollback that is being undone).
+        state["status"] = UNDO_APPLYING
+        state["direction"] = "redo"
+        state["driving_operation_id"] = operation_id
+        state["cursor"] = 0
+        state["updated_at"] = datetime.now().isoformat()
+        self.project_manager.save_session(session)
         try:
-            await self._restore_snapshot_pairs(
-                project_dir=project_dir, pairs=pairs, direction="redo"
-            )
-            hidden_ids = set(state.get("hidden_message_ids") or [])
-            for message in session.messages:
-                if message.id in hidden_ids:
-                    message.metadata.pop("undo_hidden", None)
-            session.undo_state = None
-            self.project_manager.save_messages(session)
+            await self._apply_undo_pairs(session, project_dir, "redo")
+            self._clear_undo_tail(session)
             result = {"session": session.to_dict(), "undo_state": None}
             self.project_manager.complete_session_operation(
                 session_id,
@@ -743,17 +1105,36 @@ class ChatLoop:
                 result=result,
             )
             return result
+        except UndoConflict as exc:
+            await self._trace_undo(
+                session_id,
+                "undo_conflict",
+                {
+                    "operation_id": operation_id,
+                    "direction": "redo",
+                    "cursor": self._undo_cursor(state),
+                    "worktrees": len(pairs),
+                    "error": str(exc),
+                },
+            )
+            self.project_manager.complete_session_operation(
+                session_id, operation_id, error=str(exc)
+            )
+            raise
         except Exception as exc:
             self.project_manager.complete_session_operation(
                 session_id, operation_id, error=str(exc)
             )
             raise
 
-    async def _commit_staged_undo(self, session_id: str) -> None:
-        session = self.project_manager.get_session(session_id)
-        if session is None or not isinstance(session.undo_state, dict):
-            return
-        state = session.undo_state
+    async def _engine_history_cut(
+        self, session: Any, state: dict[str, Any]
+    ) -> None:
+        """Cut the engine's view of history at the staged rollback point.
+
+        Idempotent by construction: the sidecar's ``/revert`` only sets a
+        pointer, so replaying it after a crash reaches the same history.
+        """
         engine_message_id = state.get("engine_message_id")
         rewriter = getattr(self.runtime, "rewrite_history_before", None)
         if session.orchestrator_session_id and callable(rewriter) and not engine_message_id:
@@ -772,6 +1153,35 @@ class ChatLoop:
             )
             if result != "reverted":
                 raise UndoConflict(f"Engine history rollback failed: {result}")
+
+    async def _commit_staged_undo(self, session_id: str) -> None:
+        """Commit a staged rollback because a new message arrived.
+
+        Crash-safe in the same direction as the apply: a rollback left
+        in flight is finished first, the engine cut is bracketed by a
+        durable ``committing`` phase, and the staged state is cleared
+        only once the cut is known to have landed.
+        """
+        await self._resume_session_undo(session_id)
+        session = self.project_manager.get_session(session_id)
+        if session is None or not isinstance(session.undo_state, dict):
+            return
+        state = session.undo_state
+        if state.get("status") != UNDO_STAGED:
+            return
+        state["status"] = UNDO_COMMITTING
+        state["updated_at"] = datetime.now().isoformat()
+        self.project_manager.save_session(session)
+        try:
+            await self._engine_history_cut(session, state)
+        except Exception:
+            # The cut never landed, so the rollback is still staged and
+            # the next message retries it. The engine pointer is a set,
+            # not an append, so the retry is the same operation.
+            state["status"] = UNDO_STAGED
+            state["updated_at"] = datetime.now().isoformat()
+            self.project_manager.save_session(session)
+            raise
         session.undo_state = None
         self.project_manager.save_session(session)
 

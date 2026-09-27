@@ -31,6 +31,7 @@ from sweave.api.projects import (
     update_permission_roots,
 )
 from sweave.chat.loop import (
+    StaleOperationError,
     TurnActiveError,
     UndoConflict,
     UndoNotAvailable,
@@ -400,6 +401,8 @@ async def api_cancel_session_turn(
                 "current": e.actual,
             },
         ) from e
+    except StaleOperationError as e:
+        raise _stale_operation_409_err(e) from e
     except TurnActiveError as e:
         raise _turn_active_409_err(e) from e
     except ValueError as e:
@@ -422,6 +425,20 @@ def _turn_active_409_err(e: Exception) -> HTTPException:
             "message": str(e),
             "turn": snapshot,
         },
+    )
+
+
+def _stale_operation_409_err(e: Exception) -> HTTPException:
+    """Map ChatLoop.StaleOperationError to HTTP 409.
+
+    The receipt is in flight but no turn is running: the process that
+    accepted the command ended before completing it. There is nothing to
+    reconnect to, so the answer names the remedy (a fresh operation id)
+    instead of a turn snapshot that does not exist.
+    """
+    return HTTPException(
+        409,
+        detail={"error": "operation_stale", "message": str(e)},
     )
 
 
@@ -590,6 +607,8 @@ async def api_add_message(
             raise HTTPException(409, str(e)) from e
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
+        except StaleOperationError as e:
+            raise _stale_operation_409_err(e) from e
         except TurnActiveError as e:
             # Double-send guard: a turn is already running for this
             # session; the 409 payload carries the active turn's
@@ -657,6 +676,8 @@ async def api_rerun_turn(
         raise HTTPException(404, str(e)) from e
     except TypeError as e:
         raise HTTPException(400, str(e)) from e
+    except StaleOperationError as e:
+        raise _stale_operation_409_err(e) from e
     except TurnActiveError as e:
         raise _turn_active_409_err(e) from e
     except Exception as e:  # noqa: BLE001
@@ -693,6 +714,8 @@ async def api_undo_turn(
         raise HTTPException(409, str(e)) from e
     except UndoConflict as e:
         raise HTTPException(409, str(e)) from e
+    except StaleOperationError as e:
+        raise _stale_operation_409_err(e) from e
     except TurnActiveError as e:
         raise _turn_active_409_err(e) from e
     except UndoNotAvailable as e:
@@ -724,6 +747,8 @@ async def api_redo_turn(
         raise HTTPException(409, str(e)) from e
     except UndoConflict as e:
         raise HTTPException(409, str(e)) from e
+    except StaleOperationError as e:
+        raise _stale_operation_409_err(e) from e
     except TurnActiveError as e:
         raise _turn_active_409_err(e) from e
     except UndoNotAvailable as e:
