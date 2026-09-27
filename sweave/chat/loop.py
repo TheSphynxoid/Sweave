@@ -2389,6 +2389,27 @@ class ChatLoop:
                     )
                 raise
             finally:
+                # The change log records its boundary HERE, in the finally,
+                # rather than at a fourth call site beside the existing three.
+                # The copy store's after-capture is reached from success, a
+                # user Stop, and a crash -- and NOT from a cancel the user did
+                # not initiate (server shutdown, an external task.cancel()),
+                # which is the one interruption with no boundary. A finally
+                # covers every exit path by construction, so the gap cannot
+                # reopen when someone adds a fifth. Ordering: before
+                # _unregister_active_turn, so the session is still ours.
+                #
+                # Guarded because a raise in a finally REPLACES whatever was
+                # propagating -- a log hiccup must not be able to convert a
+                # provider error into an unrelated one.
+                try:
+                    await self._capture_change_log_after(
+                        session_id=session_id,
+                        turn_id=delegation_id,
+                        requested_mode=requested_mode,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
                 if coalescer_box[0] is not None:
                     await coalescer_box[0].close_and_flush()
                 if thinking_box[0] is not None:
@@ -2400,6 +2421,122 @@ class ChatLoop:
             # already finalized, so this never fails it.
             await self._backstop_uncovered_reviews(session_id, delegation_id)
             return result
+
+    async def _capture_change_log_after(
+        self,
+        *,
+        session_id: str,
+        turn_id: str,
+        requested_mode: str | None,
+    ) -> None:
+        """Record the turn's ``after`` boundary in the change log.
+
+        A sibling of the ``_capture_after`` closure, resolving the session the
+        same way. Split out as a method because the ``finally`` block needs it
+        and a closure defined inside the try body is not in scope there in a
+        way worth reading. Never raises.
+        """
+        try:
+            session = self.project_manager.get_session(session_id)
+            if session is None:
+                return
+            effective_mode = requested_mode or getattr(
+                session, "mode", "orchestrate"
+            )
+            await self._capture_change_log(
+                session=session,
+                project_dir=self.project_dir_resolver(session.project_name),
+                turn_id=turn_id,
+                phase="after",
+                mode=effective_mode,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _capture_change_log(
+        self,
+        *,
+        session: Any,
+        project_dir: Path | None,
+        turn_id: str,
+        phase: str,
+        mode: str,
+    ) -> bool:
+        """Record this turn boundary in the per-session change log.
+
+        Sits BESIDE ``_capture_chat_snapshot``, not instead of it: this is
+        Phase A of ``docs/SESSION_CHANGE_LOG_PLAN.md``, where the copy store
+        still answers every undo and the log only records. A record nothing
+        writes is not a record, so the call sites are wired now; nothing
+        reads from this log until a project flips its phase switch.
+
+        Never raises and never returns a manifest. The log costs ~3% of what
+        the copy store costs for the same boundary (203 ms vs 5,871 ms at 548
+        files, measured), which is what makes running both during the overlap
+        affordable.
+
+        A failure is recorded as an EXPLICITLY INCOMPLETE boundary rather than
+        swallowed: the plan's requirement is that "we failed to record this"
+        is a state the system can state, instead of a hole that surfaces later
+        as a confusing conflict when the user tries to undo.
+        """
+        if mode != "direct":
+            return False
+        worktree = getattr(session, "direct_worktree_path", None)
+        if not project_dir or not worktree:
+            return False
+        try:
+            from sweave.runtime.trace_log import TraceLog
+            from sweave.workspace.changes import ChangeLog
+
+            log = ChangeLog(
+                session.project_name,
+                project_dir,
+                metadata_dir=(
+                    self.project_manager.projects_dir
+                    / session.project_name
+                    / "changes"
+                ),
+            )
+            with TraceLog(turn_id) as change_trace:
+                change = await asyncio.to_thread(
+                    log.capture_or_incomplete,
+                    session_id=session.id,
+                    turn_id=turn_id,
+                    worktree_path=Path(worktree),
+                    phase=phase,
+                    branch=getattr(session, "direct_branch", None),
+                )
+                try:
+                    change_trace.append(
+                        "chat_worktree_change"
+                        if change.complete
+                        else "chat_worktree_change_incomplete",
+                        {
+                            "phase": phase,
+                            "tree": change.tree_sha or None,
+                            "worktree": str(worktree),
+                            "reason": change.incomplete_reason,
+                        },
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            return bool(change.complete)
+        except Exception:  # noqa: BLE001
+            # Phase A reads nothing from the log, so this must not be able to
+            # fail a turn. And a log that could not even be opened has nothing
+            # to record the gap in -- so say so once, in the turn's own trace.
+            try:
+                from sweave.runtime.trace_log import TraceLog
+
+                with TraceLog(turn_id) as change_trace:
+                    change_trace.append(
+                        "chat_worktree_change_failed",
+                        {"phase": phase, "worktree": str(worktree)},
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+            return False
 
     async def _crash_finalise(
         self,
@@ -3216,6 +3353,29 @@ class ChatLoop:
                         delegation_id=delegation.delegation_id,
                         error_text=error,
                     )
+
+                # Change log, Phase A: record the same boundary beside the
+                # copy store's, and only once the turn is definitely going
+                # ahead -- after the budget refusal and the "snapshot
+                # unavailable" bail-out above, since a turn that never reaches
+                # the provider has no work worth a boundary.
+                #
+                # Guarded HERE as well as inside the helper, on purpose. The
+                # guarantee is "a log failure can never fail a turn", and a
+                # guarantee that lives only inside one method stops holding
+                # the moment a test, a subclass, or a future edit calls it
+                # directly. Phase A reads nothing from this log, so it is a
+                # passenger; a passenger cannot break the flight.
+                try:
+                    await self._capture_change_log(
+                        session=session,
+                        project_dir=project_dir,
+                        turn_id=delegation.delegation_id,
+                        phase="before",
+                        mode=mode,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
 
             # The resolved envelope (plan §2): ONE place that knows what
             # this turn actually runs as — mode, profile, model, the cwd
