@@ -27,12 +27,12 @@ import argparse
 import json
 import os
 import shutil
-import statistics
 import stat
+import statistics
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -226,7 +226,7 @@ class Scratch:
                       cwd=at)
         return Path(out) / "objects"
 
-    def build(self, *, files: int, payload_bytes: int = 0, name: str = "scratch") -> "Scratch":
+    def build(self, *, files: int, payload_bytes: int = 0, name: str = "scratch") -> Scratch:
         rmtree_strict(self.root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.files, self.payload_bytes = files, payload_bytes
@@ -571,8 +571,7 @@ def section_b() -> None:
     (lw / "crlf_probe.txt").write_bytes(b"alpha\r\nbeta\r\ngamma\r\n")
     (lw / "lf_probe.txt").write_bytes(b"one\ntwo\n")
     before_bytes = {p.name: p.read_bytes() for p in (lw / "crlf_probe.txt", lw / "lf_probe.txt")}
-    rt_sha = s.shadow_tree("empty", lidx, at=lw)
-
+    s.shadow_tree("empty", lidx, at=lw)
     # restore that tree into a clean directory, as an undo would
     clean = s.root / "restored"
     shutil.rmtree(clean, ignore_errors=True)
@@ -677,13 +676,15 @@ def section_c(files: int = 2000) -> None:
     out["numstat"] = sorted(numstat.splitlines())
     out["numstat_ms"] = ms_num
     ren, ms_ren = timed(lambda: d(["diff", "--name-status", "-M", t_before, t_after]), 3)
-    out["renames_detected"] = [l for l in ren.splitlines() if "R" in l.split("\t")[0]]
+    out["renames_detected"] = [
+        row for row in ren.splitlines() if "R" in row.split("\t")[0]]
     out["renames_ms"] = ms_ren
     raw, ms_raw = timed(lambda: d(["diff", "--raw", t_before, t_after]), 3)
     out["raw_ms"] = ms_raw
     out["untracked_added_visible"] = "src/brand_new.txt" in ns
-    out["deletion_visible"] = any(l.startswith("D") for l in ns.splitlines())
-    out["tree_count"] = len(d(["ls-tree", "-r", "--name-only", t_after]).splitlines())
+    out["deletion_visible"] = any(
+        row.startswith("D") for row in ns.splitlines())
+    out["tree_count"] = len(tree_paths(t_after, s.repo, env))
     RESULTS["C"] = out
 
 

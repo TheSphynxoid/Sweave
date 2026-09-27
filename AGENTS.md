@@ -243,7 +243,8 @@ read that whole group first.
 |---|---|
 | start/stop/restart the server, or config edits aren't applying | Server ops |
 | touch `sweave/harness/` or mock the opencode v2 wire | Opencode harness & wire protocol |
-| add a test that drives `SpecialistRuntime.run` end-to-end | Writing runtime tests |
+| add a test that drives `SpecialistRuntime.run` end-to-end | Vitest: a green suite that exits 1 (holds the runtime-test items; there is no "Writing runtime tests" heading) |
+| touch the snapshot ledger, worktree undo/redo, or the change log | Session lifecycle and worktree snapshots |
 | touch the MCP surface (`sweave/mcp/`, `/api/mcp/specialists`, per-project opencode.json) | MCP surface |
 | add a field to a Delegation or Session record | Delegation & Session schema |
 | wire a new orchestrator surface or add a new engine | Lifecycle & engine contracts |
