@@ -1,16 +1,17 @@
 # Session change log: one record of what a session changed, and what undoes it
 
-Status: **Step 0 closed (gate PASSED), Step 1 closed (done); Step 2 next.**
+Status: **Steps 0-2 closed (Step 0 gate PASSED, Steps 1-2 done); Step 3 next.**
 Proposed by the user during the Step 4 close; supersedes ruling 22 of
 `docs/SESSION_LIFECYCLE_PLAN.md` (§Failure policy). The probe ran and the
 design survives it — see §Step 0 close for the measured table. The three
 corrections it forced were put to the user and **ruled** (3a persist the index,
 3c watcher off, 3d accept and declare the limits, 3e drop-and-count
 unresolvable paths), so nothing from the probe is left open. Step 1 shipped
-`changes.py` and the turn-end wiring in Phase A — records only, nothing reads
-them — plus ruling 5's readiness query and phase switch. Still open by choice:
-**ruling 5**, the copy-store retirement *policy*, which Step 1 made possible
-rather than decided.
+`changes.py` and the turn-end wiring; Step 2 shipped attribution and
+reconciliation. All of it is Phase A — records are written and computed, and
+**nothing reads them for a decision**, so no undo behaviour has changed and no
+invariant owner has moved. Still open by choice: **ruling 5**, the copy-store
+retirement *policy*, which Step 1 made possible rather than decided.
 
 ## Starting point (verified against the code 2026-09-27)
 
@@ -626,6 +627,52 @@ is all it needed to ship.
 **Step 2 — Attribute + reconcile (1 session).** Tool-stream attribution into
 `attributed_paths`; the reconciliation diff as the authority; the optional
 watcher behind a flag, off by default.
+
+### Step 2 close — DONE (2026-09-27)
+
+`5221201`. **Status: done.** The watcher clause is **not** built, by ruling 3c
+(off) — "behind a flag" was the plan's phrasing and the ruling superseded it,
+so there is no flag and no dead code to maintain.
+
+| Deliverable | Where | Gate |
+|---|---|---|
+| `TurnAttributor`, fed from the real `on_tool` chain | `sweave/chat/attribution.py` | one reader of the harness wire; both wire shapes (opencode nests under `state`, the engine flattens) |
+| `attributed_paths` / `attributed_unresolved` on the record | `ChangeLog.capture(attribution=…)` | rides the **after** boundary only — the `before` describes where the turn started and has nothing to attribute |
+| `Reconciliation` — the authority | `ChangeLog.reconcile` / `reconcile_turn` | `changed_paths` + `unattributed` + `phantom`; renames name both paths; a missing/incomplete boundary or a cross-worktree turn returns `complete: False`, never a half-answer |
+
+**The distinction this step exists to keep.** Attribution is a *belief*; the
+tree diff is the *authority*. Step 0 measured the gap — of 4 changed paths the
+tool stream named 2, missing everything `bash` touched — and the answer is not
+to close the gap but to make it a **visible quantity per turn**
+(`unattributed`, `pathless_writes`) instead of a property anyone has to
+remember. An attribution claiming full coverage would be the more dangerous
+artifact.
+
+**The diff is NOT stored on the record.** Both tree shas are, so the diff is
+derivable, and persisting it would be a second copy of something the log can
+already answer. Reconciliation is a *query* over two recorded rows, which is
+also why it runs after the write rather than during it: the `after` tree does
+not exist until the capture has written it.
+
+**One design error, corrected, and worth the record.** `bash` was first placed
+in the non-attributing set, so it returned *before* the pathless-write counter
+— which would have read **zero on every ordinary turn** while the turn quietly
+changed files. A visibility counter that ignores the main cause of the blind
+spot does not make it visible. The vocabulary is now three sets, because "can
+change the filesystem" and "names what it wrote" are different facts:
+`WRITE_TOOLS` (includes `bash`), `PATH_BEARING_WRITE_TOOLS` (the subset that
+names a path), `NON_ATTRIBUTING_TOOLS` (reads only). Its own test caught it.
+
+**Gates:** pytest **1582 passed** (1559 before, +23 new), ruff 0 errors. One
+end-to-end test drives a real turn whose runtime writes files and fires the
+real `tool_event` shape, and asserts all three halves: `write`/`edit` land on
+the record, a `read` does **not** attribute, and the bash-written file appears
+in `unattributed`.
+
+**Still Phase A.** Attribution and reconciliation are computed and stored, and
+still nothing *reads* them for a decision — that is Step 5's projection and
+Step 3's apply. Ruling 3's permission comparison ("allowed to touch" vs "did
+touch") now has both inputs and stays its own ruling.
 
 **Step 3 — Apply (1.5 sessions).** Undo/redo over the log, child-worktree
 lifecycle, branch rewind, created-in-range removal. The transaction half

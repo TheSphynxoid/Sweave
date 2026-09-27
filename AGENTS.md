@@ -233,6 +233,7 @@ amendments.
 | `sweave/runtime/` | delegation store (schema-versioned), JobRunner, SpecialistRuntime (sessions, per-turn prompts), ServeRunner (per-specialist serve), specialist store, escalation store, trace logs |
 | `sweave/chat/loop.py` | ChatLoop: chat-turn delegations, transcript composition (M1.7), synthesis, streaming coalescer |
 | `sweave/chat/envelope.py` | Per-turn execution envelope + context-epoch fingerprint (`context_epoch`, `build_turn_envelope`, `envelope_facts`) — read before touching turn resolution |
+| `sweave/chat/attribution.py` | `TurnAttributor`: tool-stream → `attributed_paths` (a *belief*; `bash` is the measured blind spot, reconciliation is the authority) |
 | `sweave/mcp/` | MCP server exposing `defer` + `list_specialists` + `ask_human` (blocking Q) + `escalate` (specialist notice); native `question` denied on both managed agents |
 | `sweave/agents/*/config.yaml` | Omnigent-spec seed agents — LIVE via `sweave/agents/loader.py` (M0); FALLBACK_PROMPTS in tools/ for gaps |
 
