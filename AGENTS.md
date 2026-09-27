@@ -226,6 +226,7 @@ amendments.
 | `sweave/chat/context.py` | build_context(): AGENTS.md chain + skill index + section budget + context.built audit |
 | `sweave/workspace/manager.py` | git worktrees `.worktrees/{task_id}/{agent}` + PR |
 | `sweave/workspace/snapshots.py` | Lossless Git/worktree snapshot ledger, restore/remove, fingerprint guards (session lifecycle plan) |
+| `sweave/workspace/changes.py` | Per-session change log: `SessionChange`, per-project sidecar store with alternates, persisted shadow index, readiness query + phase switch (change-log Step 1; **Phase A = records only, nothing reads it yet**) |
 | `sweave/projects.py` + `sweave/api/projects.py` | Project/Session/ChildSession model + endpoints |
 | `sweave/config/` | pydantic schemas, ConfigManager (hot reload) |
 | `sweave/memory/backends.py` | hindsight embedded/docker/cloud |

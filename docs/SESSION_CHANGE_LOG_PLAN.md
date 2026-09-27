@@ -1,13 +1,16 @@
 # Session change log: one record of what a session changed, and what undoes it
 
-Status: **Step 0 closed, gate PASSED (2026-09-27); Step 1 unblocked.**
+Status: **Step 0 closed (gate PASSED), Step 1 closed (done); Step 2 next.**
 Proposed by the user during the Step 4 close; supersedes ruling 22 of
 `docs/SESSION_LIFECYCLE_PLAN.md` (§Failure policy). The probe ran and the
 design survives it — see §Step 0 close for the measured table. The three
 corrections it forced were put to the user and **ruled** (3a persist the index,
 3c watcher off, 3d accept and declare the limits, 3e drop-and-count
-unresolvable paths), so nothing from the probe is left open. Still open by
-choice: ruling 5, the copy-store retirement gate.
+unresolvable paths), so nothing from the probe is left open. Step 1 shipped
+`changes.py` and the turn-end wiring in Phase A — records only, nothing reads
+them — plus ruling 5's readiness query and phase switch. Still open by choice:
+**ruling 5**, the copy-store retirement *policy*, which Step 1 made possible
+rather than decided.
 
 ## Starting point (verified against the code 2026-09-27)
 
@@ -567,6 +570,58 @@ worktree (ruling 3a); read every path out of git as **bytes** decoded UTF-8,
 never as locale-decoded text, or a non-ASCII filename compares unequal to
 itself (GOTCHAS #20); and declare the two substrate limits in the ledger's own
 contract rather than engineering around them (ruling 3d).
+
+### Step 1 close — DONE (2026-09-27)
+
+`034a66a` (module + tests), `4c33481` (turn-end wiring). **Status: done.**
+
+| Deliverable | Where | Gate |
+|---|---|---|
+| `SessionChange`, granularity-agnostic | `sweave/workspace/changes.py` | round-trips; a pre-attribution row loads without migration |
+| Capture, incl. explicitly incomplete | `ChangeLog.capture` / `record_incomplete` / `capture_or_incomplete` | a failed capture is a recorded row naming the exception, and `capture_or_incomplete` never raises |
+| Sidecar + alternates, persisted index | `ensure_store`, `capture_tree`, `_shadow_index_path` | fresh sidecar weighs 0 objects; an unchanged committed capture adds **0 bytes**; one index per worktree, swept with the worktree |
+| Query API | `changes`, `boundary`, `state_before/after`, `diff_paths`, `trees_exist` | tree-to-tree diff sees added *and* deleted paths; a torn JSONL line is skipped, not fatal |
+| Readiness query (ruling 5's gate) | `ChangeLog.readiness` | definition: the log's boundary set must **cover every boundary the copy store knows about, for every live session**. Fails closed — no enumerated inputs ⇒ undecidable, never ready |
+| Phase switch | `set_phase`, `is_authoritative` | defaults to Phase A; an unreadable `phase.json` reads as Phase A; Phase B is refused unless both inputs are supplied and clean |
+
+**Turn-end wiring, and the two gaps.** The after-boundary is recorded in the
+turn's **`finally`**, not at a fourth call site beside the copy store's three.
+The copy store's after-capture is reached from success, a user Stop, and a
+crash, but not from a cancel the user did not initiate — which is exactly why
+the one interruption nobody chose was the one with no boundary. A `finally`
+covers every exit path by construction, so the gap cannot reopen when a fifth
+is added. The before-boundary sits beside the copy store's, after the budget
+refusal and the "snapshot unavailable" bail-out, since a turn that never
+reaches the provider has no work worth a boundary.
+
+Both call sites are guarded, not only the helper: a raise inside a `finally`
+replaces whatever was propagating, so a log hiccup must not be able to convert
+a provider error into an unrelated one. Phase A reads nothing from the log, so
+it is a passenger; a passenger cannot break the flight. Pinned by tests, not by
+a comment — including one that replaces the whole helper with a raising stub.
+
+**A deviation from the plan's letter, and why.** The plan said "capture at
+every turn end (including the interrupted ones)" as an addition to the capture
+call sites. Doing it in the `finally` is a better version of the same intent:
+it satisfies the requirement and makes the gap non-reintroducible, where a
+fourth call site would satisfy today's requirement and invite the same omission
+at the next exit path. The copy store's own asymmetry is untouched — closing it
+is Step 4's business, not a quiet extra inside Step 1.
+
+**Cost of Phase A, stated because it is the whole reason the overlap is
+affordable:** the log adds ~430 ms to a turn that already spends ~5.9 s in the
+copy store at 548 files (measured), so recording during the overlap is a low
+single-digit percentage, not a doubling.
+
+**Gates:** pytest **1559 passed** (1526 before, +33 new), ruff 0 errors,
+`run.py --check` 14/14. The gap test was verified to FAIL with the `finally`
+call removed (3 of 5 fail) before being accepted.
+
+**Not done, and not Step 1's:** attribution and reconciliation (Step 2 — the
+`attributed_paths` field exists and is empty); apply (Step 3); retiring the
+copy store (Step 4); the faithful projection (Step 5). Ruling 5's *policy* is
+still open — this step shipped the seam it needs, defaulted to Phase A, which
+is all it needed to ship.
 
 **Step 2 — Attribute + reconcile (1 session).** Tool-stream attribution into
 `attributed_paths`; the reconciliation diff as the authority; the optional
