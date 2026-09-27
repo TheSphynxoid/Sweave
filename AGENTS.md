@@ -20,6 +20,43 @@ FastAPI backend, React SPA (`sweave-web/`), OpenCode as first harness. Windows-f
 - New dependency? Check DESIGN.md §8 policy first: small, maintained, permissive license;
    no framework that owns the agent loop. Record every adoption in §8.
 
+## Anti-confusion — binds every session (planning and execution)
+
+The most expensive defect in this repo is not a bug; it is a **question framed
+wrong and discovered three steps later**. Both recent tracks started that way,
+so this is a gate, not advice.
+
+1. **Name the question before the mechanism.** Before adding anything, write
+   the question it answers and check the room first: git already answers "what
+   is this tree's state", the engine journal already answers "what history did
+   the provider see", the delegation record already answers "what work ran". A
+   hand-rolled copy of a primitive that is already sitting there is the
+   costliest mistake available here — the snapshot ledger's copy store, its byte
+   caps and its retention policy were all downstream of asking "how do we copy a
+   tree" instead of "how do we address one".
+2. **One word, one referent.** If a noun carries two meanings in the same
+   conversation, the record or type must carry the distinction and the doc must
+   define it once. All three of these were real defects here: `turn` means the
+   **finished** unit whatever ended it (not the running thing); `accepted`
+   means *a receipt exists, outcome unknown* (not "running"); `undo` means the
+   **conversation** rollback, which is not file restoration.
+3. **Name the owner.** Two places able to answer one question is a coupling bug.
+   Pick one, record it, and make the other a consumer. A fix that needs a
+   "but only if X" branch is the smell that the invariant has no owner. "X is
+   broken" is not a diagnosis: say which layer owns the invariant before touching
+   code.
+4. **Policy or mechanism?** A new cap, threshold, or budget means someone is
+   tuning something that may not deserve to exist. Ask that first.
+5. **Read the evidence before naming a culprit.** A slow, bimodal test is a real
+   call, not the machine — one was carried as a "pre-existing flake" until
+   `--durations` plus the test's own trace timestamps showed an unfaked HTTP
+   request. The environment is the comfortable explanation; earn it.
+
+**Required artifact.** A plan's *Starting point* names the **owner of each
+invariant it touches**, not just the files. The planning audit (step 2) treats a
+plan that does not as *stale-fix-now*; the execution audit (step 2) checks it
+before running anything.
+
 ## How we plan — planning session method
 
 The planning session's job is to **produce and keep current the plan of record**
@@ -34,7 +71,9 @@ in parallel elsewhere. Planning sessions do not implement.
 2. **Consistency audit.** Reconcile plans, `DESIGN.md`, `PROJECT_STATE.md`, and
    `AGENTS.md` against the code. Classify findings: *accurate* / *stale-fix-now* /
    *amend-plan* / *ask-user*. Fix stale cross-refs immediately (small commit);
-   never let the context docs contradict the code for a full round.
+   never let the context docs contradict the code for a full round. A plan whose
+   *Starting point* does not name the owner of each invariant it touches is
+   *stale-fix-now* (see the anti-confusion clause above).
 3. **Report the state** to the user compactly: what landed, what drifted, what
    you verified, what contradicts what.
 4. **Discuss forks with the user, get rulings.** Present options as tables with
@@ -42,10 +81,11 @@ in parallel elsewhere. Planning sessions do not implement.
    into the plan + `DESIGN.md` (not just chat). Questions of principle (merge
    policy, promotion policy, LLM-context ownership) always go to the user.
 5. **Detail the next step** into `docs/M{X}_PLAN.md`: *Starting point* (what
-   exists now — re-verify against code, not against older plan bullets), *goal
-   state*, numbered steps with estimates and done-gates, *explicit non-goals*,
-   *risks*. A plan re-scopes against what previous milestones actually built;
-   stale assumptions are the planner's failure, not the executor's.
+   exists now — re-verify against code, not against older plan bullets, and name
+   the **owner of each invariant the step touches**), *goal state*, numbered steps
+   with estimates and done-gates, *explicit non-goals*, *risks*. A plan re-scopes
+   against what previous milestones actually built; stale assumptions are the
+   planner's failure, not the executor's.
 6. **Absorb executor amendments.** Execution sessions may amend plans with
    justification (their right, per the execution method). The planning session
    audits each amendment for consistency, reconciles the context docs if the
@@ -84,7 +124,9 @@ The planning session's method is the section above.
    "Starting point" section tells you what to read.
 2. **Check the plan for coherence and consistency against current state.**
    Run a consistency audit before executing: verify the "starting point"
-   still holds; the rulings still hold; the file paths and module names
+   still holds — including that it names the **owner of each invariant the
+   step touches**, and that you can name it too (anti-confusion clause
+   above); the rulings still hold; the file paths and module names
    still match; the test counts in the gate still match; the explicit
    non-goals still hold. Classify every finding as *accurate* /
    *amend-plan* / *ask-user* and report with file:line evidence. If

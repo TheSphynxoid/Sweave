@@ -9,6 +9,28 @@ No code changes until Step 0's probe gate passes.
 Re-verify these before Step 0; they are the surface the log replaces, not a
 description of it.
 
+### Invariant owners (required by the AGENTS.md anti-confusion clause)
+
+Naming the files is not enough — these are the questions this track moves, and
+each has exactly one owner. Where two places could answer today, the transfer
+is part of the plan.
+
+| Invariant | Owner after this plan | Today | Moves in |
+|---|---|---|---|
+| The authoritative state of a worktree at a turn boundary | the change log (`sweave/workspace/changes.py`) | `WorktreeSnapshotStore` copy store | Step 1 (log becomes authoritative), Step 4 (store retires) |
+| Which paths a turn actually changed | the log's `attributed_paths`, reconciled against the tree diff | `metadata.tools` rows via `compact_tool_record` — a second, lossy projection of the same question | Step 2 (write), Step 5 (projection supersedes the capped rows) |
+| What the provider was told (history projection) | the engine journal + `historyForRun` (`sweave-engine/src/sessions.js`) — **not ours** | same | never; the commit path only *asks* it to cut a pointer. This is the boundary whose violation shipped as the 2026-09-25 P0 |
+| The permission policy map | the runtime's `ORCHESTRATOR_WRITE_POLICIES` | same — the envelope records only the *name* | never (established by lifecycle ruling 17) |
+| The phase of a multi-target mutation (intent + cursor + resume) | the transaction half, relocating out of `chat/loop.py` into `changes.py` | `ChatLoop` (undo/redo/commit all in one method) | Step 3 |
+| Which recorded states are safe to delete | the log's reachability walk | `sweave/workspace/retention.py`, over the copy store | Step 4 |
+| Who may be written to at all (main-checkout protect) | the apply step in `changes.py` | `WorktreeSnapshotStore.protect_main` | Step 3 |
+
+Two couplings this table exposes that the plan previously left implicit: the
+tool rows and the change log are two answers to ONE question (so Step 5 is an
+owner *transfer*, not a new feature sitting beside the old one), and
+`chat/loop.py` currently owns git semantics (so the Step 3 relocation is a
+deliberate unmixing, not a refactor for tidiness).
+
 **The copy-based store that gets replaced** — `sweave/workspace/snapshots.py`:
 `WorktreeSnapshotStore` (41), `capture` copying files (58), `matches` (436),
 `at_target` (443, added by the Step 4 cursor), `restore` (500), `remove_worktree`
