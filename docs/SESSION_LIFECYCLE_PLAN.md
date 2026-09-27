@@ -71,9 +71,10 @@ turns, server restarted on the new code):
     record in the subtree, **including the root chat turn**
     (`sweave/runtime/job_runner.py`, "Best-effort engine abort per live engine
     session"). That is the abort that ends a live provider call, and
-    `cancel_subtree` is awaited at `loop.py:2406` — twenty lines AFTER the
-    cancel flag is now added (it used to sit at 2402, directly above
-    `_kill_parent_turn`, i.e. after this call). The 2026-09-17 fix guarded the
+    `cancel_subtree` is awaited at `loop.py:2436` — the cancel flag is now
+    added at 2432, immediately above it (it used to sit twenty lines further
+    down, directly above `_kill_parent_turn`, i.e. after this call). The
+    2026-09-17 fix guarded the
     *second* kill and missed the *first*. The live ordering proves the window:
     the subtree abort's ~20 ms sidecar round trip let the body wake, return
     `provider_error: user-abort`, and reach its gate while the flag was still
@@ -101,7 +102,7 @@ Focused evidence (2026-09-26, refreshed after the scope revision; per-file count
 The current code has the following durable lifecycle primitives:
 
 - `Session.orchestrator_session_id` survives turns and restarts
-  (`sweave/projects.py:204`, `sweave/chat/loop.py:2807-2812`).
+  (`sweave/projects.py:204`, `sweave/chat/loop.py:2868-2873`).
 - Engine sessions have durable journals and a history pointer
   (`sweave-engine/src/sessions.js:276-310`).
 - `/run` receives a per-run `cwd`, permission map, model, and optional
@@ -111,7 +112,7 @@ The current code has the following durable lifecycle primitives:
   per-message mode is now the authoritative turn-selection path.
 - The Direct worktree now has snapshot, restore, conflict, and staged
   undo/redo lifecycle coverage (`sweave/workspace/snapshots.py`,
-  `sweave/chat/loop.py:437-853` — `_undo_turn_ids`,
+  `sweave/chat/loop.py:449-777` — `_undo_turn_ids`,
   `_plan_snapshot_rollback`, `_restore_snapshot_pairs`, `undo_turn`,
   `redo_turn`, `_commit_staged_undo`).
 - Rerun/edit remains a separate branch/supersede operation; it is not
@@ -274,17 +275,29 @@ Introduce a server/engine-owned snapshot record for every isolated turn:
 - worktree identity and branch
 - base and resulting commit
 - tracked diff and index state
-- untracked files
-- ignored files within the session's supported snapshot scope
+- untracked, NOT-ignored files (the turn's own new source)
 - deletions, renames, and modes
 - parent turn/branch identity
 
-Snapshots are immutable and retained until an explicit retention policy
-expires them. The active worktree is never restored by mutating an unrelated
-checkout. Dirty external changes are detected and never silently discarded.
-Settled child worktrees follow the existing remove-after-settle lifecycle:
-capture the immutable snapshot first, then remove the checkout; undo/redo
-recreates the checkout from that snapshot when needed.
+**Scope is gitignore-adherent (ruling 18).** Gitignored entries are not part
+of the record's content: they are declared out of scope in
+`manifest.out_of_scope` (count + bytes) and are never copied, never restored,
+and never watched by the change guard. The project already wrote that rule in
+`.gitignore`, so this is a scope decision rather than a budget one. In-scope
+extras are additionally bounded by a per-file cap and a per-snapshot budget,
+with every drop declared in `manifest.excluded_files` and the limits recorded
+in `manifest.policy`. The caps are high on purpose — see ruling 18.
+
+Snapshots are immutable. They are never *expired* while a live session could
+still undo or redo to them: retention collects only what is unreachable, and a
+project over its byte budget refuses new snapshots loudly instead (ruling 19).
+The active worktree is never restored by mutating an unrelated checkout. Dirty
+external changes *within scope* are detected and never silently discarded;
+changes to out-of-scope paths are neither detected nor restored, because a
+restore cannot discard what it never writes. Settled child worktrees follow the
+existing remove-after-settle lifecycle: capture the immutable snapshot first,
+then remove the checkout; undo/redo recreates the checkout from that snapshot
+when needed.
 
 The ledger records commit ranges separately from snapshots. If a turn
 created commits, undo moves the active branch pointer to the pre-turn commit;
@@ -497,6 +510,14 @@ item left), or Step 5's recovery/conflict events. Step 3 is done.
 - No forced commit, merge, push, or automatic PR creation.
 - No destructive Git garbage collection as part of undo/redo.
 - No UI-only branch, permission, or commit authority.
+- **No capture, restore, or change-guard coverage of gitignored paths**
+  (ruling 18). An ignored file the turn deleted is not brought back, and an
+  ignored file the turn changed is not reverted. This is the declared scope
+  boundary, not an oversight: the ledger is a per-session rollback of the
+  worktree, not a VCS, and `.gitignore` is the project's own statement about
+  what is not source.
+- **No age-based expiry of undo points** (ruling 19). Retention collects
+  unreachable snapshots only; a live session's reach is never traded for disk.
 
 ## Snapshot policy and retention (ruling 2026-09-26, Step 3 close)
 
