@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import uuid
 from pathlib import Path
-from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,6 +20,7 @@ def _build_state(monkeypatch, tmp_path: Path):
     """Same conftest pattern: stub Path.home + AppState.build with a stubbed
     delegate_tool so the v2 task endpoint doesn't try to spawn opencode."""
     from pathlib import Path as PathCls
+
     from sweave.web import state as state_mod
 
     monkeypatch.setattr(PathCls, "home", classmethod(lambda cls: tmp_path))

@@ -12,22 +12,15 @@ Covers:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from sweave.runtime.delegation_store import (
-    DelegationStore,
-    PerProjectDelegationStores,
-)
 from sweave.runtime.job_runner import JobRunner
-from sweave.runtime.serve_runner import ServeRunner, ServeRunnerRegistry
+from sweave.runtime.serve_runner import ServeRunnerRegistry
 from sweave.runtime.specialist_runtime import SpecialistRuntime
 from sweave.runtime.specialist_store import (
-    ModelRef,
     Specialist,
 )
 from tests.conftest import fake_worktree_manager_factory

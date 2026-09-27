@@ -294,7 +294,11 @@ async function providerChatStream({ baseURL, key, provider, modelId, modelVarian
   }
   if (!resp.ok || !resp.body) {
     const text = await resp.text().catch(() => "");
-    throw providerHttpError(resp.status, resp.headers, text.slice(0, 300));
+    throw providerHttpError(resp.status, resp.headers, text.slice(0, 300), {
+      flavor: "chat",
+      path: "/chat/completions",
+      modelId,
+    });
   }
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();

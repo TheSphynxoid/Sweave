@@ -189,7 +189,6 @@ async def test_existing_question_blocks_second_filing(tmp_path: Path):
 
 
 def test_last_pulse_unit(tmp_path: Path):
-    from datetime import datetime, timedelta
 
     from sweave.runtime.trace_log import TraceLog
 
@@ -197,7 +196,6 @@ def test_last_pulse_unit(tmp_path: Path):
     trace.append("status_changed", {"status": "running"})
     trace.append("tool.completed", {"tool": "bash"})
     trace.close()
-    from sweave.runtime.job_runner import JobRunner
 
     runner = _runner(tmp_path, _ScriptedRuntime([_ok]))
     pulsed = runner._last_pulse(trace)
@@ -210,8 +208,6 @@ def test_last_pulse_unit(tmp_path: Path):
 def test_last_pulse_none_without_pulses(tmp_path: Path):
     from sweave.runtime.trace_log import TraceLog
 
-    from sweave.runtime.job_runner import JobRunner
-
     trace = TraceLog("pulse-none", base_dir=tmp_path / "traces")
     trace.append("status_changed", {"status": "running"})
     trace.close()
@@ -222,8 +218,6 @@ def test_last_pulse_none_without_pulses(tmp_path: Path):
 def test_last_pulse_none_on_missing_trace(tmp_path: Path):
     from sweave.runtime.trace_log import TraceLog
 
-    from sweave.runtime.job_runner import JobRunner
-
     trace = TraceLog("pulse-ghost", base_dir=tmp_path / "traces")
     runner = _runner(tmp_path, _ScriptedRuntime([_ok]))
     assert runner._last_pulse(trace) is None
@@ -233,7 +227,6 @@ def test_last_pulse_reports_old_age(tmp_path: Path):
     """Ancient pulses report honestly (the gate compares the age)."""
     from datetime import datetime, timedelta
 
-    from sweave.runtime.job_runner import JobRunner
 
     traces = tmp_path / "traces"
     traces.mkdir(parents=True, exist_ok=True)

@@ -294,14 +294,12 @@ export async function providerMessagesStream({
     });
     if (!resp.ok || !resp.body) {
       const text = await resp.text().catch(() => "");
-      const err = new Error(
-        `provider ${resp.status}: ${extractAnthropicError(text).slice(0, 300)}`
+      const err = providerHttpError(
+        resp.status,
+        resp.headers,
+        extractAnthropicError(text).slice(0, 300),
+        { flavor: "messages", path: "/messages", modelId },
       );
-      err.status = resp.status;
-      try {
-        err.headers = resp.headers;
-      } catch {}
-      err.body = text.slice(0, 500);
       err.sentThinking = sentThinking;
       throw err;
     }

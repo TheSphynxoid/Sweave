@@ -41,7 +41,6 @@ from __future__ import annotations
 
 from typing import Any
 
-
 # The orchestrator's git-mutation deny list. Globs are matched by
 # opencode's permission system against the parsed command; the list
 # below covers every git mutation the orchestrator must NOT perform

@@ -22,7 +22,6 @@ from sweave.config.schemas import AgentSpec
 if TYPE_CHECKING:
     from sweave.memory.backends import MemoryFactory  # noqa: F401
     from sweave.router.router import RuleRouter
-    from sweave.runtime.delegation_manager import DelegationManager
     from sweave.runtime.job_runner import JobRunner
     from sweave.runtime.locking import ProjectLockRegistry
     from sweave.runtime.specialist_store import SpecialistResolver
@@ -56,14 +55,14 @@ class AppState:
     """
 
     config_manager: ConfigManager
-    router: "RuleRouter"
-    worktree_manager: "WorktreeManager"
-    delegate_tool: "DelegateTaskTool"
-    route_tool: "RouteTaskTool"
-    worktree_tool: "WorktreeTool"
-    memory_tool: "MemoryTool"
+    router: RuleRouter
+    worktree_manager: WorktreeManager
+    delegate_tool: DelegateTaskTool
+    route_tool: RouteTaskTool
+    worktree_tool: WorktreeTool
+    memory_tool: MemoryTool
 
-    project_locks: "ProjectLockRegistry"
+    project_locks: ProjectLockRegistry
 
     # Legacy dynamic-agents mechanism (M1.prep era). Kept as a *derived view*
     # for the existing routers and the rule-router until R4 folds them. The
@@ -77,7 +76,7 @@ class AppState:
     # connected WebSocket clients. Constructed in lifespan and assigned to
     # ``event_bus``; routers always read it from the state object.
     event_bus: Any = None  # type: ignore[assignment]
-    job_runner: "JobRunner | None" = None  # set in lifespan
+    job_runner: JobRunner | None = None  # set in lifespan
     # Per-project delegation store registry (M1.1 step 2). Lazy: no
     # project files are opened at startup; a store is constructed on
     # first delegation for that project. ``delegation_stores_for()`` is
@@ -124,7 +123,7 @@ class AppState:
     archive_index: Any = None  # type: ignore[assignment]
 
     @classmethod
-    def build(cls, config_manager: ConfigManager) -> "AppState":
+    def build(cls, config_manager: ConfigManager) -> AppState:
         """Construct an :class:`AppState` from a loaded config manager.
 
         Tools are constructed here so all the wiring is in one place; the
@@ -164,7 +163,6 @@ class AppState:
         ``dynamic_agents`` dict as a *derived view* for the legacy
         router; the source of truth is the resolver.
         """
-        from dataclasses import asdict
         import yaml
 
         if not self.dynamic_agents_path.exists():
@@ -189,7 +187,6 @@ class AppState:
         ``atomic_write_json`` (yaml mode) so the file is replaced atomically.
         """
         from dataclasses import asdict
-        import yaml
 
         from sweave.runtime.locking import atomic_write_json
 
@@ -202,7 +199,7 @@ class AppState:
             self.dynamic_agents_path, {"agents": agents_data}, use_yaml=True
         )
 
-    def ensure_specialist_resolver(self) -> "SpecialistResolver":
+    def ensure_specialist_resolver(self) -> SpecialistResolver:
         """Return the resolver, constructing it on first call.
 
         The resolver uses the same ``dynamic_agents_path`` as the legacy

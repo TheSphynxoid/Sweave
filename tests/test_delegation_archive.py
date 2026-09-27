@@ -193,7 +193,7 @@ async def test_index_entry_shape(tmp_path):
         ],
     )
     index = ArchiveIndexStore(base_dir=tmp_path / "archived")
-    stats = await sweep_archive_delegations(
+    await sweep_archive_delegations(
         stores, index, fallback_dir=Path(pm.base_path)
     )
     entries = index.list_entries()

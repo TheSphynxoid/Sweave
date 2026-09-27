@@ -47,8 +47,8 @@ sys.path.insert(0, str(os.path.dirname(os.path.abspath(__file__))))
 from m1_12_permission_wire_probe import (  # noqa: E402
     PermissionWatch,
     _free_port,
-    _resolve_command,
     _kill_tree,
+    _resolve_command,
     _wait_ready,
 )
 
@@ -63,7 +63,6 @@ from sweave.runtime.permission_bridge import (  # noqa: E402
 from sweave.runtime.permission_watch import (  # noqa: E402
     fetch_messages,
     final_assistant_text,
-    reply_permission_request,
 )
 
 TURN_T = 300.0
@@ -290,7 +289,7 @@ async def _run_scene(
         print(f"scene {scene}: ask pinned {ask['id']}; auto-answer={expected_answer!r}")
     try:
         text, notes, done = await asyncio.wait_for(turn, POST_RES_WAIT)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         text, notes, done = "", ["timeout"], False
     fetched = await _fetch_text(base, sid)
     joined = text + fetched
@@ -352,7 +351,7 @@ async def main() -> int:
         app, host="127.0.0.1", port=mini_port, log_level="warning"
     )
     server = uvicorn.Server(config)
-    server_task = asyncio.create_task(server.serve())
+    asyncio.create_task(server.serve())
     await asyncio.sleep(1.0)
 
     port = _free_port()

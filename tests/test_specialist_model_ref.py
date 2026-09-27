@@ -3,10 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
-from typing import Any
-
-import pytest
 
 from sweave.runtime.specialist_store import (
     ModelRef,
@@ -15,7 +11,6 @@ from sweave.runtime.specialist_store import (
     model_ref_to_wire,
     parse_model_ref,
 )
-
 
 # --- parse_model_ref / model_ref_to_wire -------------------------------
 

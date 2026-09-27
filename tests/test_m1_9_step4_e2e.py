@@ -15,7 +15,6 @@ import shutil as _shutil
 import subprocess
 from pathlib import Path
 
-
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SWEAVE_WEB = _REPO_ROOT / "sweave-web"
 
@@ -82,7 +81,6 @@ def test_sweave_web_e2e_suite_is_registered():
         to force TypeScript resolution; the list command
         exercises the full TS path without launching a browser.
     """
-    import shutil as _shutil
     npx_cmd = "npx.cmd" if _shutil.which("npx.cmd") else "npx"
     proc = subprocess.run(
         [npx_cmd, "playwright", "test", "--list"],

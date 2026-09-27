@@ -38,7 +38,6 @@ import re
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -480,7 +479,7 @@ async def _scene(
                 cap, SCENE_ATTEMPT_TIMEOUT
             )
             break
-        except asyncio.TimeoutError:
+        except TimeoutError:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             # a previous attempt's permission may have been pinned
@@ -539,7 +538,7 @@ async def main() -> int:
                 for n in notes:
                     print(f"  [turn1] {n}")
                 print(f"turn1 final ({len(text)} chars): {text[:300]!r}")
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 print("turn1 still streaming 60s after reject (hang shape)")
         await asyncio.sleep(2.0)
         await _fetch_messages(base, sid)
@@ -567,7 +566,7 @@ async def main() -> int:
                 for n in notes2:
                     print(f"  [turn2] {n}")
                 print(f"turn2 final ({len(text2)} chars): {text2[:300]!r}")
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 ok = False
                 print("turn2 still streaming 90s after once-reply")
         await asyncio.sleep(2.0)

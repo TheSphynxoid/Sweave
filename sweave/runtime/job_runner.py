@@ -35,9 +35,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from sweave.runtime.delegation_store import (
     CANCELLED_BY_USER_ERROR,
@@ -58,9 +59,10 @@ from sweave.runtime.trace_log import TraceLog
 from sweave.workspace.snapshots import WorktreeSnapshotStore
 
 if TYPE_CHECKING:
-    from sweave.tools import DelegateTaskTool
+    from sweave.runtime.delegation_manager import DelegationManager
     from sweave.runtime.specialist_runtime import SpecialistRuntime
     from sweave.runtime.specialist_store import Specialist
+    from sweave.tools import DelegateTaskTool
     from sweave.web.events import WSEventBus
 
 logger = logging.getLogger(__name__)
@@ -174,18 +176,18 @@ class JobRunner:
 
     def __init__(
         self,
-        delegate_tool: "DelegateTaskTool",
+        delegate_tool: DelegateTaskTool,
         delegation_stores: PerProjectDelegationStores,
-        event_bus: "WSEventBus | None" = None,
+        event_bus: WSEventBus | None = None,
         traces_dir: Any = None,
         project_dir_resolver: Callable[[str | None], Path | None] | None = None,
         child_session_adder: Callable[[Any], None] | None = None,
-        specialist_runtime: "SpecialistRuntime | None" = None,
-        specialist_factory: "Callable[[str, str | None], Specialist | None] | None" = None,
+        specialist_runtime: SpecialistRuntime | None = None,
+        specialist_factory: Callable[[str, str | None], Specialist | None] | None = None,
         turn_timeout: float | None = None,
         turn_retries: int | None = None,
-        specialist_saver: "Callable[[Specialist, str | None], None] | None" = None,
-        delegation_manager: "DelegationManager | None" = None,
+        specialist_saver: Callable[[Specialist, str | None], None] | None = None,
+        delegation_manager: DelegationManager | None = None,
         # Step 4: resolves a project name to its human-declared
         # permission roots (for the engine-turn permission map).
         # The AppState supplies a closure over the ProjectManager,
@@ -478,7 +480,7 @@ class JobRunner:
     async def _capture_task_snapshot(
         self,
         delegation: Delegation,
-        trace: "TraceLog",
+        trace: TraceLog,
         phase: str,
         created: bool = False,
     ) -> bool:
@@ -527,7 +529,7 @@ class JobRunner:
         return True
 
     async def _remove_task_worktree(
-        self, delegation: Delegation, trace: "TraceLog"
+        self, delegation: Delegation, trace: TraceLog
     ) -> None:
         """Best-effort removal of the task worktree at settle.
 
@@ -770,7 +772,7 @@ class JobRunner:
         if task is not None:
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 return await self._find(delegation_id)
         return await self._find(delegation_id)
 
@@ -876,7 +878,7 @@ class JobRunner:
                         asyncio.gather(*live_tasks, return_exceptions=True),
                         timeout=10.0,
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     logger.warning(
                         "JobRunner: %d task(s) did not settle after cancel of %s",
                         len(live_tasks), root_delegation_id,
@@ -938,7 +940,7 @@ class JobRunner:
     MAX_TURN_EXTENSIONS = 3
     BEACON_WINDOW_SECONDS = 300.0
 
-    def _beacon_file(self, delegation_id: str) -> "Path | None":
+    def _beacon_file(self, delegation_id: str) -> Path | None:
         """The delegation's own trace file (beacon + turn activity)."""
         base = self.traces_dir or (
             Path.home() / ".sweave" / "traces"
@@ -967,9 +969,9 @@ class JobRunner:
         self,
         coro,
         delegation: Delegation,
-        trace: "TraceLog",
+        trace: TraceLog,
         budget_override: float | None = None,
-    ) -> "tuple[bool, str | object]":
+    ) -> tuple[bool, str | object]:
         """Run one agent turn under ``turn_timeout`` with a shielded
         re-arm: a turn exceeding the cap is NOT silently killed —
         when a fresh defer beacon proves it alive, a full fresh
@@ -1032,7 +1034,7 @@ class JobRunner:
                         _aio.shield(task), timeout=slice_s
                     )
                     return True, output
-                except _aio.TimeoutError:
+                except TimeoutError:
                     now = _aio.get_running_loop().time()
                     # Corpse guard (supervisor step 1, incident
                     # f774d84b): the inner attempt can die on its own
@@ -1330,7 +1332,7 @@ class JobRunner:
         except Exception:  # noqa: BLE001
             return None
 
-    def _last_pulse(self, trace: "TraceLog") -> "tuple[float, str] | None":
+    def _last_pulse(self, trace: TraceLog) -> tuple[float, str] | None:
         """Age (seconds) + description of the latest pulse, or None.
 
         Supervisor step 2: scans the trace tail for PULSE_EVENTS
@@ -1378,7 +1380,7 @@ class JobRunner:
     async def _ask_pulsed_rerun(
         self,
         delegation: Delegation,
-        trace: "TraceLog",
+        trace: TraceLog,
         failure_error: str,
         last_pulse_age: float,
         last_pulse_desc: str,
@@ -1475,7 +1477,7 @@ class JobRunner:
         return rec if isinstance(rec, dict) else None
 
     async def _ask_soft_limit(
-        self, delegation: Delegation, trace: "TraceLog", budget: float
+        self, delegation: Delegation, trace: TraceLog, budget: float
     ) -> bool:
         """File the one-per-turn keep/stop question. False when there
         is no store to ask through (caller falls back to fail-fast).
@@ -1529,7 +1531,7 @@ class JobRunner:
         return True
 
     async def _ceiling_hold(
-        self, delegation: Delegation, trace: "TraceLog", wire_error: str
+        self, delegation: Delegation, trace: TraceLog, wire_error: str
     ) -> str:
         """Keep/stop/bypass for an iteration-ceiling trip.
 

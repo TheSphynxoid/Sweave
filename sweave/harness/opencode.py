@@ -9,22 +9,22 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 
 from sweave.platform import creationflags_no_window
 
 from .base import (
-    Harness,
-    AgentSpec,
     AgentProcess,
-    Message,
     AgentResult,
-    ModelRef,
-    model_ref_to_wire,
+    AgentSpec,
+    Harness,
+    Message,
     harness_registry,
+    model_ref_to_wire,
 )
 
 logger = logging.getLogger(__name__)
@@ -335,10 +335,10 @@ class OpenCodeProcess:
     async def send(
         self,
         message: Message,
-        on_chunk: "Callable[[str], Any] | None" = None,
+        on_chunk: Callable[[str], Any] | None = None,
         trace: Any = None,
         trace_reasoning: bool = False,
-        on_tool: "Callable[[dict[str, Any]], Any] | None" = None,
+        on_tool: Callable[[dict[str, Any]], Any] | None = None,
     ) -> AgentResult:
         """Send a message via v2 ``POST /session/{id}/message``.
 
@@ -662,7 +662,7 @@ class OpenCodeProcess:
                                                 {
                                                     "type": str(ptype),
                                                     "raw": {
-                                                        k: (v if v is None or isinstance(v, (str, int, float, bool)) else str(v)[:300])
+                                                        k: (v if v is None or isinstance(v, str | int | float | bool) else str(v)[:300])
                                                         for k, v in part.items()
                                                     },
                                                 },
@@ -755,7 +755,7 @@ class OpenCodeProcess:
             return AgentResult(success=True, output=output, metadata={})
         except Exception as e:
             return AgentResult(success=False, output="", error=str(e))
-    
+
     async def terminate(self) -> None:
         """Terminate the OpenCode process."""
         try:
@@ -768,7 +768,7 @@ class OpenCodeProcess:
             if process.returncode is None:
                 process.terminate()
                 await asyncio.wait_for(process.wait(), timeout=10.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             process.kill()
             try:
                 await process.wait()
@@ -815,21 +815,21 @@ concatenates any text parts, and returns the joined text as
 Cannot connect to API``) are surfaced verbatim so the M1.prep trace
 captures the real failure.
 """
-    
+
     name = "opencode"
-    
+
     def __init__(self, command: str = "opencode", serve_args: list[str] | None = None):
         self.command = command
         self.serve_args = serve_args or ["--port", "0"]
         self._processes: dict[str, OpenCodeProcess] = {}
-    
+
     def get_default_tools(self) -> list[str]:
         return [
             "bash", "read", "write", "edit", "glob", "grep",
             "task", "webfetch", "websearch", "todo", "skill",
             "patch", "lsp", "plan",
         ]
-    
+
     async def health_check(self) -> bool:
         """Check if OpenCode is available."""
         try:
@@ -843,7 +843,7 @@ captures the real failure.
             return proc.returncode == 0
         except Exception:
             return False
-    
+
     def _spawn_mock(self, spec: AgentSpec) -> AgentProcess:
         """Build a stub :class:`OpenCodeProcess` for tests.
 
@@ -855,9 +855,7 @@ captures the real failure.
         a second delegation to the same specialist hits GET
         /session/{id} -> 200 (reuse), not POST /session (create).
         """
-        import asyncio
         import json as _json
-        import uuid as _uuid
 
         # Lazy import of httpx to keep the production import graph
         # minimal (the mock path is test-only).
@@ -874,7 +872,6 @@ captures the real failure.
         # assertion passes and the mock matches the real serve's id
         # shape.
         session_id = f"ses_mock_{spec.name}"
-        captured_session_id: list[str] = [session_id]
 
         class _StubResponse:
             def __init__(self, status_code: int, body: str) -> None:
@@ -939,7 +936,7 @@ captures the real failure.
                     return self._error_body
                 return b"".join(self._chunks).decode("utf-8")
 
-            async def __aenter__(self) -> "_StubStreamResponse":
+            async def __aenter__(self) -> _StubStreamResponse:
                 return self
 
             async def __aexit__(self, *exc: Any) -> None:
@@ -991,7 +988,7 @@ captures the real failure.
 
             def stream(
                 self, method: str, url: str, json: Any = None, headers: Any = None, **kw: Any
-            ) -> "_StubStreamResponse":
+            ) -> _StubStreamResponse:
                 """Regular (non-async) method returning an async context
                 manager -- the same shape as the real httpx
                 ``AsyncClient.stream``. An ``async def`` here would

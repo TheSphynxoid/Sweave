@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from typing import Any
 
-
 #: Protocol version. Bumped only with a user-locked ruling; mismatches
 #: refuse loudly at connect (``ProtocolMismatch``), never fail turns
 #: cryptically. Carried as ``GET /health`` ``protocol_version`` AND the
@@ -182,7 +181,7 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(model, dict):
         raise ValueError("bad:model (must be a ModelRef object)")
     turn_timeout = body["turn_timeout"]
-    if not isinstance(turn_timeout, (int, float)) or not turn_timeout > 0:
+    if not isinstance(turn_timeout, int | float) or not turn_timeout > 0:
         raise ValueError("bad:turn_timeout (must be > 0 seconds)")
     if "delegation_id" in body and not isinstance(body["delegation_id"], str):
         raise ValueError("bad:delegation_id (must be a string when present)")
@@ -197,7 +196,7 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
     if "role" in body and body["role"] not in (ROLE_ORCHESTRATOR, ROLE_SPECIALIST):
         raise ValueError("bad:role (must be orchestrator|specialist when present)")
     if "max_retries" in body and (
-        not isinstance(body["max_retries"], (int, float))
+        not isinstance(body["max_retries"], int | float)
         or not body["max_retries"] >= 0
     ):
         raise ValueError("bad:max_retries (must be >= 0 when present)")

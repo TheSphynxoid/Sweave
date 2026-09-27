@@ -7,8 +7,9 @@ shape the real one does.
 
 from __future__ import annotations
 
+import asyncio
 import json
-from contextlib import asynccontextmanager
+import time
 from pathlib import Path
 from typing import Any
 
@@ -412,8 +413,8 @@ async def test_run_emits_structured_model_with_k_revised(tmp_path: Path):
         self.log_path = tmp_path / "serve.log"
         self.touch()
 
-    from sweave.runtime.serve_runner import ServeRunner as SR
     from sweave.runtime import specialist_runtime as sr_mod
+    from sweave.runtime.serve_runner import ServeRunner as SR
     orig_start = SR.start
     orig_send = sr_mod.SpecialistRuntime._send_message
     SR.start = fake_start  # type: ignore[assignment]
@@ -515,8 +516,8 @@ async def test_run_legacy_bare_model_emits_no_structured_body(tmp_path: Path):
         self.log_path = tmp_path / "serve.log"
         self.touch()
 
-    from sweave.runtime.serve_runner import ServeRunner as SR
     from sweave.runtime import specialist_runtime as sr_mod
+    from sweave.runtime.serve_runner import ServeRunner as SR
     orig_start = SR.start
     orig_send = sr_mod.SpecialistRuntime._send_message
     SR.start = fake_start  # type: ignore[assignment]
@@ -600,8 +601,8 @@ async def test_run_with_fresh_creates_new_session_each_time(tmp_path: Path):
         self.log_path = tmp_path / "serve.log"
         self.touch()
 
-    from sweave.runtime.serve_runner import ServeRunner as SR
     from sweave.runtime import specialist_runtime as sr_mod
+    from sweave.runtime.serve_runner import ServeRunner as SR
     orig_start = SR.start
     orig_send = sr_mod.SpecialistRuntime._send_message
     SR.start = fake_start  # type: ignore[assignment]
@@ -864,10 +865,6 @@ async def test_different_keys_run_in_parallel(tmp_path: Path):
         SR.shutdown = orig_shutdown  # type: ignore[assignment]
 
 
-# (imports used by the parallel-timing test above)
-import asyncio
-import time
-
 # ---------------------------------------------------------------------------
 # info.error surfacing (2026-09-10 rerun incident)
 # ---------------------------------------------------------------------------
@@ -1023,7 +1020,6 @@ async def test_send_message_glues_split_objects(tmp_path: Path):
     silently dropped, losing the object)."""
     import json as _json
 
-    seen: list[str] = []
 
     class _SplitClient:
         def stream(self, method: str, url: str, **kwargs: Any) -> Any:

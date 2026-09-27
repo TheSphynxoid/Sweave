@@ -29,7 +29,6 @@ from pathlib import Path
 
 import httpx
 
-
 BASE = os.environ.get("SWEAVE_BASE", "http://127.0.0.1:8100")
 
 
@@ -220,8 +219,8 @@ async def main() -> int:
         # state, freeing the active set; that's the expected
         # "no longer a loop" case. Surface both as valid outcomes.
         print(
-            f"third defer accepted (200) -- first child already "
-            f"reached terminal and freed the active set"
+            "third defer accepted (200) -- first child already "
+            "reached terminal and freed the active set"
         )
 
     print("\nALL GREEN: chain end-to-end works as expected")

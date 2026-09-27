@@ -13,17 +13,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import pytest
-
 from sweave.config.manager import ConfigManager
 from sweave.runtime.specialist_store import (
-    ORCHESTRATOR_NAME,
     GlobalSpecialistStore,
     Specialist,
     SpecialistResolver,
 )
 from sweave.tools import DelegateTaskTool
-
 
 # ---- helpers -------------------------------------------------------------
 
@@ -224,6 +220,7 @@ def test_bootstrap_specialists_imports_when_file_absent(monkeypatch, tmp_path: P
     state = AppState.build(_make_config_manager(tmp_path))
     state.dynamic_agents_path = Path.home() / ".sweave" / "agents.yaml"
     from pathlib import Path as P
+
     from sweave.config.schemas import AgentSpec
 
     state.dynamic_agents["alpha"] = AgentSpec(
@@ -254,6 +251,7 @@ def test_bootstrap_skips_when_anchored_file_present(monkeypatch, tmp_path: Path)
     state = AppState.build(_make_config_manager(tmp_path))
     state.dynamic_agents_path = anchored
     from pathlib import Path as P
+
     from sweave.config.schemas import AgentSpec
     state.dynamic_agents["alpha"] = AgentSpec(
         name="alpha", role="backend", model="alpha-model",

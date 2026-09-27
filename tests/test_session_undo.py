@@ -10,8 +10,8 @@ from sweave.chat.loop import ChatLoop, UndoConflict
 from sweave.projects import ProjectManager
 from sweave.runtime.delegation_store import Delegation, PerProjectDelegationStores
 from sweave.runtime.specialist_store import Specialist
-from sweave.workspace.snapshots import WorktreeSnapshotStore
 from sweave.web.routers.projects import MessageCreate, api_add_message
+from sweave.workspace.snapshots import WorktreeSnapshotStore
 
 
 def _git(path: Path, *args: str) -> str:
@@ -173,7 +173,7 @@ async def test_undo_aggregates_later_turns_and_removes_created_worktrees(tmp_pat
     )
 
     store = WorktreeSnapshotStore(project)
-    direct_before = store.capture(
+    store.capture(
         session_id=session.id,
         turn_id="turn-1",
         worktree_path=direct,

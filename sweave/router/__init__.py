@@ -1,3 +1,3 @@
-from .router import RuleRouter, RoutingDecision
+from .router import RoutingDecision, RuleRouter
 
 __all__ = ["RuleRouter", "RoutingDecision"]

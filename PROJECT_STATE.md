@@ -24,6 +24,27 @@
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
 ### What Works (Verified - focused gates)
+- ✅ **Gate hygiene + provider-error truth (2026-09-27)**: the repo is **green
+  end to end** — 1,526 pytest, 504/504 Vitest (exit 0, 58/58 files), 14/14
+  `run.py --check`, `npm run build`, and **ruff 0 errors** (was 852; config
+  migrated to `[tool.ruff.lint]`, `sweave/web/server.py` carries a justified
+  `E402` per-file ignore because router registration order is load-bearing).
+  Every one of the six long-standing "pre-existing failures" was a real defect
+  with a wrong label; the detail is in §Known issues below, including two
+  shipped bugs the label had been hiding (the delegation-detail price fold that
+  always degraded to null, and a duplicate `ConfigManager.resolve_model`).
+  Engine-side, `providerHttpError` (`sweave-engine/src/retry.js`) is now the
+  **single owner** of the provider-error shape — `messages.js` and
+  `responses.js` had each been building their own inline copy past it — and
+  every transport names itself on failure: `provider 404 on the messages
+  transport (POST /messages); model "minimax-m3" is mapped to messages: …`.
+  It deliberately does **not** diagnose the cause (a 404 on `/messages` can
+  mean "no such endpoint" or "no such model"; asserting one is a claim the
+  reader cannot check). With that, the two tests that claimed a turn-start
+  rejection that never existed now assert the truth: an implemented transport
+  IS called, and the failure names it. (The `google` flavor has no transport,
+  so `test_zen_gemini_flavor_rejected_before_provider` is a real pre-flight
+  rejection and stayed as-is.)
 - ✅ **Native engine search replacement (2026-09-24)**: `sweave-engine` grep and glob share a bounded pure-JS walker with safe source scope, ignore/hidden policy, hard exclusions, symlink authorization, strict encodings, regex modes, worker timeout/abort, true pre-output counts, and structured tool state. Focused gates: 17 Node search tests, 60 Python engine/tool-card tests, 14/14 `run.py --check`, 17 ToolCards Vitest tests, and the frontend build.
 - ✅ **Session Orchestrate/Direct mode (2026-09-25)**: the composer selection is captured per submitted user message while the Sweave session and durable engine history stay continuous; Direct uses the isolated session worktree and its edit/write scope, while Orchestrate remains delegation-first. The legacy session-level mode endpoint remains for compatibility. The turn's resolved envelope (mode, profile/harness, model, cwd/worktree/branch, base commit, write scope + policy, permission roots, session revision, engine binding, context-epoch fingerprint) is recorded per turn as a `turn_envelope` trace event, the user-message facts the UI reads, and `Session.last_turn_envelope`; the write policy it names comes from the same table the runtime applies. Pre-per-message-mode sessions stay lazy: readable, rerunnable (migrated in place), honestly un-undoable, no mode badge/undo affordance, and never leaked into the prompt's transcript reference. Focused gates include per-message mode, revision/idempotency, envelope, legacy-history, engine protocol, and frontend tests.
 - ⚠️ **Session lifecycle worktree undo/redo (2026-09-27, Steps 0-4 closed)**: the lossless Git snapshot ledger, snapshot-before-remove child lifecycle, staged undo/redo, descendant-turn aggregation, created-worktree removal/branch rewind, external-edit conflict guard, and live-descendant rejection are implemented and covered by real-Git tests. Every mutating chat command (send, rerun, undo, redo, cancel) now runs the session revision/operation-receipt state machine: cancel is idempotent by operation id with an optional revision (a Stop is reactive, so the UI refetches and retries once without one), and a stale-revision conflict makes the UI drop its optimistic state, refetch, and say so — never auto-resend or replay an undo. Both live findings are CLOSED: the undo-commit history cut that 400'd every later turn in a session (pointer-vs-live-prompt, `historyForRun`), and the Stop that persisted `[chat error: engine_failed_before_work: provider_error: user-abort]` instead of the stopped bubble — `JobRunner.cancel_subtree` aborts the ROOT chat turn's engine session too, and it was awaited ~20 lines before the cancel flag was set, so the abort's round trip let the body reach its gate with the flag unset; the flag is now the first statement of `_cancel_live_turn`. Open: Step 5's wider recovery/conflict event vocabulary, a remedy for a refused recovery, and live v4/UI verification. **Snapshot scope + retention closed 2026-09-26** (rulings 18-19): the ledger's SCOPE is gitignore-adherent — tracked files plus untracked, non-ignored extras; gitignored entries are declared out of scope as a whole and never copied, restored, or guard-watched, which is what makes an `npm install` between two turns harmless to an undo (and a half-admitted ignored tree was rejected as incoherent: it half-rebuilds a build dir and leaves the guard watching npm's churny in-tree lockfile). The byte caps are deliberately HIGH (512 MiB/file, 8 GiB/snapshot, 16 GiB/project) and are a last-resort valve rather than the cost control — the user's own OpenCode incident (4GB full-disk snapshots per session) was a scope failure, not a budget failure. Losslessness is bounded and DECLARED; the accepted gap is that an ignored file the turn deleted is not brought back. restore works by OWNERSHIP instead of a blanket `git clean -fdx` (which would destroy state the ledger can't restore), unioned over both snapshots so a file the turn deleted isn't reclassified as debris. Retention is reachability-first (undo may target any message, so nothing live-reachable is ever expired) with keep-count/age floors, fail-closed on an unreadable transcript or an unloaded ProjectManager, and an over-budget Direct turn REFUSED with the reason before any provider work. `sweave snapshots <project>` is the operator entry point, dry run by default. 13 new retention tests + 5 new snapshot tests; see `docs/SESSION_LIFECYCLE_PLAN.md`. **Staged rollback is now a write-ahead-logged transaction (Step 4 closed 2026-09-27, rulings 20-23)**: the plan and its phase are durable in `Session.undo_state` BEFORE the first worktree moves, a cursor advances after each, and the conversation tail is hidden only after the last one lands — across the undo apply, the redo apply, AND the commit-on-next-message. A process that dies mid-apply is resumed eagerly at boot (`ChatLoop.resume_undo_transactions`, wired in the lifespan) and by the next session command; a client retrying the original `operation_id` gets the finished transaction and a settled receipt. Completion is forward: an applied worktree is recognised at its target (`WorktreeSnapshotStore.at_target`) instead of being restored twice, and a `committing` state replays the engine cut, which is safe because `/revert` only sets a pointer. A worktree that drifted during the crash window is REFUSED loudly and the transaction stays in flight — a guard can refuse, never repair. Two findings came out of it: a removal is TWO effects (delete the checkout AND rewind the branch), so "is the checkout gone" is not a settled test — the first version skipped the rewind and kept the very work the rollback existed to discard; and a receipt left in flight by a dead process is not a running turn, so it now answers `409 operation_stale` (`StaleOperationError`) naming the remedy instead of fabricating a live-turn snapshot. The composer reads the phase, not a boolean (`isStagedUndo`): `staged`/`committing` are staged, `applying` is not. Gates: 11 new tests (`tests/test_undo_apply_cursor.py`, real worktrees + a real restart read back off disk) + 5 vitest.
@@ -2098,21 +2119,100 @@ branches/traces, not the board:
 The current implementation is clean, working, and reliable. All reported bugs
 have been fixed and verified.
 
-### Pending: history clean before first remote push
-- When a remote repo is created (R5), do a minimal history alteration first
-  (git filter-repo on docs/M1_8_PLAN.md) to purge the UTF-16-LE artifact blob
-  committed between 64bd013 and the M1.8 docs fix (2026-09-04). Nothing is pushed
-  yet, so this is free today and impossible tomorrow.
+### Resolved 2026-09-27: the UTF-16-LE history artifact (was "pending, free today")
+- The blob is real and located: `177b6aba` = `docs/M1_8_PLAN.md`, 9,800 B, UTF-16-LE
+  BOM, ~50% NULs — the **only** true one in 6,298 objects (a full
+  `rev-list --objects --all` + `cat-file` scan; the other 13 "hits" are 8 tiny
+  text files and 3 PNGs tripping the NUL heuristic). Introduced 2026-09-04
+  (`1c71975` / `9cf6da9`), replaced 2026-09-05 (`813c4d7`).
+- **The old note was wrong on its premise.** It said "nothing is pushed yet, so
+  this is free today". `origin` (github.com/TheSphynxoid/Sweave) has
+  `refs/heads/master` = `f375c10` (479 commits; local master is 47 ahead) and
+  `9cf6da9` is its ancestor, so the blob is **already pushed**. It is also in
+  `backup/master` (local bare mirror at `C:/Users/user/sweave-backup.git`).
+  Purging it now = rewriting 479 published commits + the backup remote, i.e. a
+  force-push. The old commit id in the note (`64b013`) does not exist; the real
+  ones are `64bd013` (backup-side) and `9cf6da9` (origin-side).
+- **RULED 2026-09-27 (user, "mark it for a future fresh-history cut"): the
+  artifact STAYS; it is purged at the fresh-history cut, not before.** So this
+  is a *deferred obligation with a named trigger*, not a pending chore:
+  - **Trigger**: the fresh-history cut (R5 packaging / the first public cut).
+    That cut rewrites history anyway, so the purge is free there and expensive
+    everywhere else. Until then: **no history rewriting, no force-push** —
+    `origin` and `backup` are not to be touched.
+  - **Carry-forward**: whoever performs the cut should not filter this one
+    blob — a fresh history (or `git checkout --orphan` + a single root commit)
+    drops every pre-cut blob by construction. Filtering just this path is the
+    *expensive* way to reach the same end state.
+  - The scan that located it is worth re-running at cut time only if the cut
+    keeps history (a filter pass), not if it starts fresh.
 
-### Known issues (transient - watch before trusting the gates)
-- **Repository-wide gate blockers outside the search change (2026-09-24)**: the full Python run reports 1,447 passed and 6 failures in provider-stub tests returning 501 plus existing theme/diff Vitest failures. Search-focused suites are green; do not attribute these to grep/glob without a clean-tree comparison.
-- **Tooling**: `ruff check` reports existing violations in touched Python files, and `mypy` is not installed in the current environment.
+### Known issues (2026-09-27: the whole "transient blockers" list is CLOSED)
+- **Was: "6 failures in provider-stub tests returning 501 + theme/diff Vitest
+  failures".** All six were real defects, none of them what the labels said, and
+  all are fixed (gates: 1,526 pytest green, 504/504 Vitest exit 0, 14/14
+  `run.py --check`, `npm run build` green, **ruff 0**):
+  1. *Provider "501" (2 tests)* — a **test-stub** bug, not a provider bug. The
+     sidecar-facing stubs read the request body only on the matched path; the
+     unmatched-path 404 left the body in the socket, so the NEXT keep-alive
+     request parsed as `{"model":...}POST` → `Unsupported method` 501. Fixed in
+     `test_engine_{go_provider,zen_provider,messages,responses,tool_failure}.py`
+     by draining unconditionally in `do_POST`. Found by reproducing it OUTSIDE
+     pytest (a messages-flavor turn followed by a chat-flavor turn in one
+     sidecar), then instrumenting every HTTP method — the method name only
+     appears in the 500-char error slice, which cuts it off.
+  2. *Theme inline pin* — **Windows-only**: `index.html` checks out CRLF
+     (`core.autocrlf=true`, no `.gitattributes`) and the test regex hardcoded
+     `};` + `\n`. Now `\r?\n`. (This one failure failed 3 Python gate tests,
+     since each shells `npm test` and asserts exit 0.)
+  3. *Vitest exit 1 with 504/504 green* — `@pierre/diffs` calls
+     `CSSStyleSheet.replaceSync` + `shadowRoot.adoptedStyleSheets`, absent in
+     jsdom 24; the unhandled error failed the run. Shimmed in
+     `sweave-web/src/test/setup.ts` beside the ResizeObserver shim.
+  4. *`test_chat_surface_files_present`* — pinned `pages/chat/SessionPicker.tsx`,
+     deleted **by design** in `9e52fb9` ("tree owns sessions"). Pin now follows
+     the owner (`components/ProjectSessionTree.tsx`).
+- **Found by the ruff sweep, and real (not style):**
+  - `sweave/web/routers/delegations.py` — the USAGE_LEDGER price fold read
+    `record` ~10 lines BEFORE the record lookup, so `record` was unbound, the
+    NameError was swallowed by the pricing-never-fails `except`, and
+    `price.model` silently degraded to `""` on **every** delegation detail.
+    Reordered + pinned by
+    `test_detail_price_fold_reads_the_record_model` (verified it fails on the
+    pre-fix file via `git stash`).
+  - `sweave/config/manager.py` — **two** `resolve_model` definitions in
+    `ConfigManager` (line 559 dead, line 882 live with `project_dir`); the
+    second silently won. Dead one deleted.
+  - `sweave/runtime/specialist_store.py` — `__all__` exported
+    `resolve_orchestrator`, which is a *method*, not a module symbol, so
+    `import *` from that module would raise. Removed.
+  - Latent `NameError`s in annotations (harmless only because every file has
+    `from __future__ import annotations`): `DelegationManager`, `Message`,
+    `Path` ×3, `Any` ×4, `ConfigManager`. All now importable, plus one genuine
+    **syntax error** in a string annotation
+    (`on_tool: "Callable[[dict[str], Any]], Any] | None"` — mismatched brackets).
+- **`mypy` is still not installed** and `[tool.mypy] strict = true` is therefore
+  unenforced; that is the one tooling gap left.
 - **Flaky test**: `tests/test_m1_3_step3_job_runner_integration.py::
   test_job_runner_runtime_path_legacy_model_string` fails ~1-in-N full-suite
   runs, passes in isolation (order-dependent, shared-state leakage suspected).
-  Scheduled fix: **M1.4+M1.5 step 0** (`docs/M1_4_5_PLAN.md` - hermetic fixture,
-  gate = suite green 3x consecutively). If you see exactly this test red in a
-  full run: rerun isolated before diagnosing product code.
+  Did NOT reproduce in the 2026-09-27 full runs. If you see exactly this test
+  red in a full run: rerun isolated before diagnosing product code.
+
+### Open work found during the cleanup (2026-09-27)
+- **`.worktrees/be46b2af-backend-specialist` holds 323 unlanded lines** of
+  REVIEW_FEATURE step 1 (the Q1 verdict-summary list-row projection
+  `_fold_verdict_summary` + friends in `sweave/web/routers/delegations.py`).
+  Master has **none** of it: `verdict_decision` appears nowhere on master, and
+  `tests/test_review_feature_endpoints.py` was never written. The worktree's
+  8 untracked frontend files are byte-identical to master (that work landed via
+  another route), so the 25 dirty paths are a stale draft of shipped work except
+  this backend slice. **User ruling: keep it, do not delete** — it is the only
+  copy. It is the live start of `docs/REVIEW_FEATURE_PLAN.md` step 1, which is
+  otherwise marked as not-done.
+- **`sweave-web/src/pages/chat/reducer.ts` is a fossil pair**: its only importer
+  is its own test (`src/pages/__tests__/chat.reducer.test.ts`); the live chat
+  runtime is `src/lib/chat/runtime.ts`. Flagged, not touched.
 
 ### Where M1 stands next (post-M1.3, rulings locked 2026-08-30)
 - **Next plan of record**: `docs/M1_4_5_PLAN.md` (M1.4 folded into M1.5; ~1

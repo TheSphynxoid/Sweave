@@ -13,8 +13,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from sweave.projects import BODY_CACHE_CAP, ProjectManager
 
 
@@ -130,7 +128,7 @@ def test_v1_file_migrates_once_on_load(
     tmp_project_manager: ProjectManager, tmp_path: Path
 ):
     pm = tmp_project_manager
-    project_path = _make_project(pm, tmp_path, name="p-v1")
+    _make_project(pm, tmp_path, name="p-v1")
     sessions_dir = pm.projects_dir / "p-v1" / "sessions"
     sessions_dir.mkdir(parents=True, exist_ok=True)
     legacy = {

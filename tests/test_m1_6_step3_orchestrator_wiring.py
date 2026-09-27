@@ -17,19 +17,14 @@ Covers:
 
 from __future__ import annotations
 
-import asyncio
 import json
-import os
-import re
 import tempfile
 from pathlib import Path
-from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from sweave.runtime.delegation_store import Delegation
-
 
 # ---------------------------------------------------------------------------
 # Orchestrator prompt contains the defer tool contract
@@ -285,6 +280,7 @@ def test_ensure_mcp_config_does_not_touch_home_config(tmp_path: Path, monkeypatc
 def _build_state(monkeypatch, tmp_path: Path):
     """Same AppState stub pattern as the MCP-server tests."""
     from pathlib import Path as PathCls
+
     from sweave.web import state as state_mod
 
     monkeypatch.setattr(PathCls, "home", classmethod(lambda cls: tmp_path))

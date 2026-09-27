@@ -30,7 +30,6 @@ from sweave.runtime.delegation_manager import (
 )
 from sweave.runtime.delegation_store import Delegation
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -130,7 +129,7 @@ def test_loop_detected_when_target_already_in_chain():
     mgr2 = DelegationManager(max_depth=10, chain_budget=200_000)
     p = _delegation(delegation_id="P", agent="alpha", depth=0)
     # P -> A
-    d_a = mgr2.validate(parent=p, target="A-agent", task="x")
+    mgr2.validate(parent=p, target="A-agent", task="x")
     a_record = _delegation(
         delegation_id="A", agent="A-agent", depth=1, chain_root_id="P"
     )
@@ -399,7 +398,7 @@ def test_chain_errors_are_chainerror_subclasses():
     # Depth
     mgr_d = DelegationManager(max_depth=1, chain_budget=200_000)
     p = _delegation(delegation_id="P", agent="alpha", depth=0)
-    d1 = mgr_d.validate(parent=p, target="A", task="x")
+    mgr_d.validate(parent=p, target="A", task="x")
     d1_record = _delegation(
         delegation_id="d1", agent="A", depth=1, chain_root_id="P"
     )
@@ -445,8 +444,8 @@ def test_snapshot_returns_independent_copy():
 
 
 def test_from_config_uses_routing_knobs():
+
     from sweave.config.schemas import RoutingConfig, SweaveConfig
-    from unittest.mock import patch
 
     # Build a minimal SweaveConfig with a custom routing block.
     cfg = SweaveConfig()

@@ -14,7 +14,6 @@ always-grant scrub (which must never touch todos).
 
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
 from pathlib import Path

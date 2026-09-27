@@ -27,7 +27,6 @@ from typing import Any
 from sweave.workspace.snapshots import (
     DEFAULT_GC_KEEP_NEWEST,
     DEFAULT_GC_MIN_AGE_S,
-    DEFAULT_LEDGER_BYTE_BUDGET,
     WorktreeSnapshotStore,
 )
 

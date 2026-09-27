@@ -3,15 +3,13 @@ and the UI v1 compat bridge (ChildSession on delegation submit)."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 import uuid
+from datetime import UTC
 from pathlib import Path
-from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-
 
 # ---------------------------------------------------------------------------
 # Local helpers — the AppState builder from the conftest fixture
@@ -22,6 +20,7 @@ def _build_state(monkeypatch, tmp_path: Path):
     """Reuse the conftest pattern to build a fresh AppState with stubbed
     delegate_tool and a real per-project delegation registry."""
     from pathlib import Path as PathCls
+
     from sweave.web import state as state_mod
 
     monkeypatch.setattr(PathCls, "home", classmethod(lambda cls: tmp_path))
@@ -387,8 +386,9 @@ def test_bridge_does_not_duplicate_on_resubmit(client: TestClient, tmp_path: Pat
 def test_child_session_backward_compat_legacy_field_loads():
     """A pre-M1.1 ChildSession JSON dict (no delegation_id) loads with
     delegation_id=None — the UI v1 render path treats None as legacy."""
+    from datetime import datetime
+
     from sweave.projects import ChildSession
-    from datetime import datetime, timezone
 
     # Pre-M1.1 JSON shape: no delegation_id key, no delegation_id field
     legacy_dict = {
@@ -397,7 +397,7 @@ def test_child_session_backward_compat_legacy_field_loads():
         "agent_name": "backend",
         "task": "legacy",
         "status": "completed",
-        "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc).isoformat(),
+        "created_at": datetime(2026, 1, 1, tzinfo=UTC).isoformat(),
         "output": "old output",
     }
     reloaded = ChildSession.from_dict(legacy_dict)
@@ -408,8 +408,9 @@ def test_child_session_backward_compat_legacy_field_loads():
 
 def test_child_session_with_delegation_id_round_trips():
     """A post-M1.1 ChildSession JSON dict carries delegation_id."""
+    from datetime import datetime
+
     from sweave.projects import ChildSession
-    from datetime import datetime, timezone
 
     new_dict = {
         "id": "new-child-1",
@@ -417,7 +418,7 @@ def test_child_session_with_delegation_id_round_trips():
         "agent_name": "backend",
         "task": "new",
         "status": "running",
-        "created_at": datetime(2026, 8, 29, tzinfo=timezone.utc).isoformat(),
+        "created_at": datetime(2026, 8, 29, tzinfo=UTC).isoformat(),
         "delegation_id": "d_abc123",
     }
     c = ChildSession.from_dict(new_dict)

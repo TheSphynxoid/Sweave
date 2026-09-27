@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-import yaml
-from watchdog.observers import Observer
-from watchdog.events import FileSystemEventHandler
 
-from .schemas import SweaveConfig, RoutingConfig, ModelsConfig, RoutingRule, HarnessSettings
+import yaml
+from watchdog.events import FileSystemEventHandler
+from watchdog.observers import Observer
+
+from .schemas import HarnessSettings, ModelsConfig, RoutingConfig, RoutingRule, SweaveConfig
 
 
 def _set_models_default_line(text: str, scalar: str) -> str | None:
@@ -74,20 +75,20 @@ def _set_harness_default_line(text: str, scalar: str) -> str | None:
 
 class ConfigReloader(FileSystemEventHandler):
     """Watches config files and triggers reload callbacks."""
-    
+
     def __init__(self, config_path: Path, callback: callable):
         self.config_path = config_path
         self.callback = callback
         self.observer = Observer()
         self.observer.schedule(self, config_path.parent, recursive=False)
-    
+
     def on_modified(self, event):
         if event.src_path.endswith(self.config_path.name):
             self.callback()
-    
+
     def start(self):
         self.observer.start()
-    
+
     def stop(self):
         self.observer.stop()
         self.observer.join()
@@ -95,7 +96,7 @@ class ConfigReloader(FileSystemEventHandler):
 
 class ConfigManager:
     """Manages configuration with hot-reload support."""
-    
+
     def __init__(self, config_path: Path = Path("config.yaml")):
         self.config_path = config_path
         self._config: SweaveConfig | None = None
@@ -103,7 +104,7 @@ class ConfigManager:
         self._routing_config: RoutingConfig | None = None
         self._reload_callbacks: list[callable] = []
         self._reloader: ConfigReloader | None = None
-    
+
     def load(self) -> SweaveConfig:
         """Load configuration from YAML files.
 
@@ -186,13 +187,13 @@ class ConfigManager:
         self._config.routing = self._routing_config
 
         return self._config
-    
+
     def get(self) -> SweaveConfig:
         """Get current configuration, loading if needed."""
         if self._config is None:
             return self.load()
         return self._config
-    
+
     def get_models(self) -> ModelsConfig:
         """Get models configuration."""
         if self._models_config is None:
@@ -255,7 +256,7 @@ class ConfigManager:
             return sidecar
         entry = sidecar.get(qualified_id)
         return entry if isinstance(entry, dict) else {}
-    
+
     @staticmethod
     def _qualify(provider: str, model: str) -> str:
         """Return the qualified ``provider/model`` form.
@@ -555,32 +556,23 @@ class ConfigManager:
             except Exception:
                 pass  # Log in production
 
-    def resolve_model(self, role: str, override: str | None = None) -> str:
-        """Resolve model for a role, with optional override.
-        
-        Now ignores role and returns the default model unless overridden.
-        """
-        if override:
-            return override
-        return self.get_default_model()
-    
     def register_reload_callback(self, callback: callable):
         """Register a callback to be called on config reload."""
         self._reload_callbacks.append(callback)
-    
+
     def enable_hot_reload(self):
         """Enable hot-reload for config files."""
         if self._config and self._config.models.hot_reload:
             if self._reloader is None:
                 self._reloader = ConfigReloader(self.config_path, self._on_reload)
                 self._reloader.start()
-    
+
     def disable_hot_reload(self):
         """Disable hot-reload."""
         if self._reloader:
             self._reloader.stop()
             self._reloader = None
-    
+
     def _on_reload(self):
         """Handle config file reload."""
         old_config = self._config
@@ -590,7 +582,7 @@ class ConfigManager:
                 callback(old_config, self._config)
             except Exception:
                 pass  # Log in production
-    
+
     def add_routing_rule(self, pattern: str, agent: str, model: str | None = None) -> None:
         """Add a routing rule and persist."""
         routing = self.get_routing()
@@ -740,7 +732,7 @@ class ConfigManager:
         atomic_write_text_sync(
             path, yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
         )
-    
+
     def get_routing(self) -> RoutingConfig:
         """Get routing configuration."""
         if self._routing_config is None:

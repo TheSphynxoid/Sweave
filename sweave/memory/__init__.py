@@ -1,11 +1,11 @@
 from .backends import (
+    HindsightCloudMemory,
+    HindsightDockerMemory,
+    HindsightEmbeddedMemory,
     MemoryBackend,
     MemoryEntry,
-    NoOpMemory,
-    HindsightEmbeddedMemory,
-    HindsightDockerMemory,
-    HindsightCloudMemory,
     MemoryFactory,
+    NoOpMemory,
 )
 
 __all__ = [

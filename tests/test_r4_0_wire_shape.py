@@ -39,7 +39,6 @@ from sweave.runtime.specialist_runtime import SpecialistRuntime
 from sweave.runtime.specialist_store import Specialist
 from sweave.runtime.trace_log import TraceLog, read_trace
 
-
 # ---------------------------------------------------------------------------
 # Recording httpx transport + handler
 # ---------------------------------------------------------------------------
@@ -448,7 +447,7 @@ async def test_send_message_refuses_non_ses_process_session_id(tmp_path: Path):
         tmp_path, transport, session_id="chat-deadbeef1234"
     )
     runtime = _make_runtime()
-    spec = Specialist(name="orchestrator", system_prompt="", session_id="")
+    Specialist(name="orchestrator", system_prompt="", session_id="")
     trace = TraceLog("d5", base_dir=tmp_path)
 
     with pytest.raises(RuntimeError, match="refusing to send"):

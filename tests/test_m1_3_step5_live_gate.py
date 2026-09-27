@@ -29,7 +29,6 @@ Run:
 
 from __future__ import annotations
 
-import asyncio
 import json
 import socket
 import subprocess
@@ -38,8 +37,6 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
-from unittest.mock import patch
 
 REPO = Path(r"C:\Users\user\sweave")
 SWEAVE_PORT = 8110
@@ -103,7 +100,6 @@ def main() -> int:
     # Start the server with the test hook enabled. The harness gates the
     # mock on this env var; the default (env unset) keeps the real
     # opencode subprocess path active.
-    import subprocess
     sweave_log = open(REPO / "web.log", "ab")
     sweave_err = open(REPO / "web_err.log", "ab")
     server_env = {"SWEAVE_MOCK_OPENCODE": "1"}

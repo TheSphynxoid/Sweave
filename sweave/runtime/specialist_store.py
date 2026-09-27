@@ -43,15 +43,12 @@ import json
 import logging
 import re
 import threading
-import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from sweave.agents.loader import AGENTS_DIR, AgentDefinition, load_seed_agents
+from sweave.agents.loader import AgentDefinition, load_seed_agents
 from sweave.engine.protocol import ENGINE_HARNESS_NAME
 from sweave.harness.base import ModelRef, model_ref_to_wire
 from sweave.runtime.locking import atomic_write_json_sync
@@ -69,7 +66,6 @@ __all__ = [
     "GlobalSpecialistStore",
     "ProjectSpecialistStore",
     "SpecialistResolver",
-    "resolve_orchestrator",
     "ORCHESTRATOR_NAME",
     "ORCHESTRATOR_ROLE_REF",
     "VALID_NAME",
@@ -126,7 +122,7 @@ def validate_worktree_policy(value: Any) -> str:
     return clean
 
 
-def parse_model_ref(raw: "str | dict | None") -> ModelRef | None:
+def parse_model_ref(raw: str | dict | None) -> ModelRef | None:
     """Coerce a string-or-dict to a :class:`ModelRef`.
 
     * ``None`` or ``""`` -> ``None``
@@ -163,7 +159,7 @@ def parse_model_ref(raw: "str | dict | None") -> ModelRef | None:
     return ref
 
 
-def _split_variant(model_part: str) -> "tuple[str, str | None]":
+def _split_variant(model_part: str) -> tuple[str, str | None]:
     """Split an optional ``+variant`` suffix off a model id part.
 
     Splits on the LAST ``+``; the suffix is a variant only when
@@ -177,7 +173,7 @@ def _split_variant(model_part: str) -> "tuple[str, str | None]":
     return model_part, None
 
 
-def _parse_stored_model(raw: "str | None") -> ModelRef | None:
+def _parse_stored_model(raw: str | None) -> ModelRef | None:
     """Decode the on-disk ``current_model`` field to a :class:`ModelRef`.
 
     Three shapes are valid on disk:
@@ -304,7 +300,7 @@ class Specialist:
         return d
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Specialist":
+    def from_dict(cls, data: dict[str, Any]) -> Specialist:
         d = dict(data)
         d.setdefault("schema_version", SCHEMA_VERSION)
         for k in ("created_at", "updated_at"):
@@ -315,7 +311,7 @@ class Specialist:
         kwargs = {k: v for k, v in d.items() if k in known}
         return cls(**kwargs)
 
-    def public_model(self) -> "str | None":
+    def public_model(self) -> str | None:
         """Render :attr:`current_model` in the canonical
         ``provider/model[+variant]`` string form.
 

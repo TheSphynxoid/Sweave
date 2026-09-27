@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 import sweave.harness  # noqa: F401 (register engine + opencode harnesses)
 from sweave.agents.loader import AgentDefinition
 from sweave.projects import Project
+from sweave.runtime.specialist_runtime import _engine_session_resume
 from sweave.runtime.specialist_store import (
     GlobalSpecialistStore,
     Specialist,
@@ -32,7 +33,6 @@ from sweave.runtime.specialist_store import (
     _make_seed_override,
     parse_model_ref,
 )
-from sweave.runtime.specialist_runtime import _engine_session_resume
 
 
 def _make_resolver(tmp_path: Path, harness: str = "sweave-engine") -> SpecialistResolver:

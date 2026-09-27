@@ -21,6 +21,7 @@ M1.1 step 4:
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Any, Literal, Optional
 
@@ -28,11 +29,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from sweave.runtime.delegation_store import Manifest, resolve_blocking
-from sweave.runtime.subagent_store import SubAgentRun, SubAgentStatus
+from sweave.runtime.subagent_store import SubAgentRun
 from sweave.web.deps import get_state
 from sweave.web.state import AppState
-
-import logging
 
 logger = logging.getLogger(__name__)
 
@@ -644,6 +643,17 @@ async def get_delegation_detail(
     """
     from sweave.web.detail_view import render_detail_view
 
+    record = None
+    for store in _all_stores(state):
+        record = store.get(delegation_id)
+        if record is not None:
+            break
+
+    # USAGE_LEDGER Phase 0 price fold. Reads `record`, so it MUST run
+    # after the lookup above: it used to sit above it, so `record` was
+    # unbound, the NameError was swallowed by the pricing-never-fails
+    # except, and the price key silently degraded to null on every
+    # delegation detail.
     meta_entry: dict | None = None
     model_str: str | None = None
     try:
@@ -657,11 +667,6 @@ async def get_delegation_detail(
     except Exception:  # noqa: BLE001 -- pricing inputs never fail detail
         meta_entry = None
 
-    record = None
-    for store in _all_stores(state):
-        record = store.get(delegation_id)
-        if record is not None:
-            break
     # M2.2 follow-up: fix-round children ride the fold (oldest
     # first) so the detail surface shows the retry lineage.
     fix_rounds: list[dict] = []
@@ -739,7 +744,7 @@ async def wait_for_delegation(
 @router.post("/api/delegations/{delegation_id}/escalate")
 async def escalate_delegation(
     delegation_id: str,
-    request: "EscalateRequest",
+    request: EscalateRequest,
     state: AppState = Depends(get_state),
 ):
     """M1.9 step 3 (+ M1.11 kinds): ``ask_human`` / ``escalate``.
@@ -776,7 +781,7 @@ async def escalate_delegation(
     if questions:
         qs = [q for q in questions if isinstance(q, dict)]
         clean = [
-            {"question": str((q.get("question") or "")).strip(),
+            {"question": str(q.get("question") or "").strip(),
              "options": [str(o) for o in q["options"]] if q.get("options") else None}
             for q in qs
         ]
@@ -819,7 +824,7 @@ async def escalate_delegation(
 @router.post("/api/delegations/{delegation_id}/answer")
 async def answer_delegation(
     delegation_id: str,
-    request: "AnswerRequest",
+    request: AnswerRequest,
     state: AppState = Depends(get_state),
 ):
     """M1.9 step 3: record the human's answer to an escalation.
@@ -863,7 +868,7 @@ async def answer_delegation(
 @router.post("/api/delegations/{delegation_id}/skip")
 async def skip_delegation(
     delegation_id: str,
-    request: "SkipRequest",
+    request: SkipRequest,
     state: AppState = Depends(get_state),
 ):
     """M1.11: explicit human skip of a blocking question.

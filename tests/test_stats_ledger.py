@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -161,7 +161,7 @@ def test_default_reader_scans_only_tokens_used(tmp_path: Path):
 
 
 @pytest.fixture
-def client(monkeypatch, tmp_path) -> "object":
+def client(monkeypatch, tmp_path) -> object:
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     from sweave.web import state as state_mod
 

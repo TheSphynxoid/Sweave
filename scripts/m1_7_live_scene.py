@@ -35,13 +35,11 @@ import asyncio
 import json
 import os
 import sys
-import time
 import uuid
 from pathlib import Path
 
 import httpx
 import yaml
-
 
 BASE = os.environ.get("SWEAVE_BASE", "http://127.0.0.1:8100")
 
@@ -114,8 +112,8 @@ async def main() -> int:
     print(f"user->assistant on session 2: {r2.get('assistant', {}).get('content', '')[:80]}...")
 
     # Step 4: read the session files; assert the bindings.
-    s1 = _get(f"/api/sessions/{sid1}")
-    s2 = _get(f"/api/sessions/{sid2}")
+    _get(f"/api/sessions/{sid1}")
+    _get(f"/api/sessions/{sid2}")
     # The API response is the session dict; orchestrator_session_id
     # is on the underlying record, not necessarily surfaced in the
     # current /api/sessions/{id} response. Read the on-disk JSON
@@ -185,7 +183,7 @@ async def main() -> int:
         f"/api/sessions/{sid1}/messages",
         {"role": "user", "content": synth_msg},
     )
-    user_msg_obj = r3.get("message", {})
+    r3.get("message", {})
     # Find the chat delegation's id by looking at recent chat
     # delegations in the per-project store.
     # The chat delegation is the one created by /api/sessions/

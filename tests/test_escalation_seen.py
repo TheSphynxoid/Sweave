@@ -100,10 +100,10 @@ def test_mark_seen_noop_paths(tmp_path: Path):
 
 def _build_loop(pm, stores, esc, workdir: Path, calls: dict):
     from sweave.chat.loop import ChatLoop
+    from sweave.runtime.delegation_store import Delegation
     from sweave.runtime.serve_runner import ServeRunnerRegistry
     from sweave.runtime.specialist_runtime import SpecialistRuntime
     from sweave.runtime.specialist_store import Specialist
-    from sweave.runtime.delegation_store import Delegation
 
     runners = ServeRunnerRegistry()
     runtime = SpecialistRuntime(runners=runners)

@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from sweave.config.manager import ConfigManager
 from sweave.harness.base import ModelRef
 from sweave.runtime.delegation_store import PerProjectDelegationStores
 from sweave.runtime.job_runner import JobRunner
@@ -63,7 +64,6 @@ class _FakeDelegateTool:
         self.calls: list[dict[str, Any]] = []
 
     async def execute(self, agent, task, model=None, task_id=None):
-        from sweave.tools import DelegationResult
         self.calls.append({"agent": agent, "task": task, "model": model})
         return DelegationResult(
             success=True, agent=agent, task_id=task_id or "x",
@@ -221,10 +221,8 @@ async def test_task_override_beats_specialist_current_model(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def _make_config_manager(tmp_path: Path) -> "ConfigManager":
-    from sweave.config.manager import ConfigManager
+def _make_config_manager(tmp_path: Path) -> ConfigManager:
     from tests.conftest import repo_config_pair
-
     # Tmp copies of the repo files (or a synthetic seed without the
     # generated registry) — hygiene: no test loads the live repo CWD.
     cm = ConfigManager(config_path=repo_config_pair(tmp_path))
@@ -240,7 +238,6 @@ def test_four_level_chain_unknown_role_ref_falls_through_to_orchestrator_default
     (same pattern as tests/test_m1_2_step2.py) so the test tracks
     models.yaml edits.
     """
-    from sweave.config.manager import ConfigManager
     from sweave.runtime.specialist_store import (
         GlobalSpecialistStore,
         SpecialistResolver,
@@ -315,11 +312,12 @@ async def test_switch_records_source_specialist_current_model_on_second_call(
     groundwork).
     """
     import os
-    from sweave.runtime.specialist_runtime import SpecialistRuntime as _SR2
+
+    import httpx as _httpx
+
+    from sweave.runtime.delegation_store import Delegation
     from sweave.runtime.serve_runner import ServeRunner as _SR
     from sweave.runtime.trace_log import TraceLog
-    from sweave.runtime.delegation_store import Delegation
-    import httpx as _httpx
 
     assert os.environ.get("SWEAVE_MOCK_OPENCODE") == "1"
 
@@ -359,7 +357,7 @@ async def test_switch_records_source_specialist_current_model_on_second_call(
 
         stores = PerProjectDelegationStores()
         runtime = SpecialistRuntime(runners=ServeRunnerRegistry())
-        runner = JobRunner(
+        JobRunner(
             delegate_tool=_FakeDelegateTool(),
             delegation_stores=stores,
             project_dir_resolver=_project_resolver(tmp_path),

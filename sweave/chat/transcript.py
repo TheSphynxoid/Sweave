@@ -38,10 +38,11 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, List, Optional, Protocol
+from typing import Any, Optional, Protocol
 
 from sweave.chat.synthesis import _approx_tokens, truncate_to_tokens
 from sweave.platform import check_output_no_window
@@ -188,7 +189,7 @@ class GitSnapshotter:
 
 def _summarise_git_stat(stat: str, max_lines: int) -> str:
     """Bound the diff summary at *max_lines* files."""
-    lines = [l for l in stat.splitlines() if l.strip()]
+    lines = [line for line in stat.splitlines() if line.strip()]
     if len(lines) <= max_lines:
         return "\n".join(lines)
     head = "\n".join(lines[:max_lines])

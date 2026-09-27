@@ -17,7 +17,6 @@ from fastapi.testclient import TestClient
 
 from sweave.runtime.delegation_store import Delegation
 
-
 # ---------------------------------------------------------------------------
 # App fixture (same stub pattern as test_m1_1_step4_api_bridge)
 # ---------------------------------------------------------------------------
@@ -25,6 +24,7 @@ from sweave.runtime.delegation_store import Delegation
 
 def _build_state(monkeypatch, tmp_path: Path):
     from pathlib import Path as PathCls
+
     from sweave.web import state as state_mod
 
     monkeypatch.setattr(PathCls, "home", classmethod(lambda cls: tmp_path))
@@ -229,8 +229,9 @@ async def test_defer_passes_estimate_through(monkeypatch):
 
     monkeypatch.setattr("sweave.mcp._http_post", fake_post)
 
-    from sweave.mcp import _defer
     from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
 
     req = CallToolRequestParams(
         name="defer",
@@ -256,8 +257,9 @@ async def test_defer_without_estimate_sends_no_key(monkeypatch):
 
     monkeypatch.setattr("sweave.mcp._http_post", fake_post)
 
-    from sweave.mcp import _defer
     from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
 
     req = CallToolRequestParams(
         name="defer",
@@ -274,8 +276,9 @@ async def test_defer_without_estimate_sends_no_key(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_defer_rejects_nondict_estimate():
-    from sweave.mcp import _defer
     from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
 
     req = CallToolRequestParams(
         name="defer",

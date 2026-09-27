@@ -28,10 +28,8 @@ without waiting a tick).
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -84,7 +82,6 @@ def _make_runtime_capture_callbacks():
     """Runtime whose ``_send_message`` mock records the callbacks it
     received AND pushes canned stream data through them (so a test can
     see the full forwarding loop end-to-end)."""
-    from sweave.runtime.specialist_runtime import SpecialistRuntime
 
     runners = ServeRunnerRegistry()
     runtime = SpecialistRuntime(runners=runners)
@@ -202,7 +199,6 @@ async def test_child_event_names_and_child_id_keying(tmp_path: Path):
 async def test_latest_status_wins_per_callid(tmp_path: Path):
     runtime, _sent = _make_runtime_capture_callbacks()
     # Override the capture to emit two transitions of the same callID.
-    from sweave.runtime.specialist_runtime import SpecialistRuntime
     from sweave.runtime.serve_runner import ServeRunnerRegistry
 
     runtime = SpecialistRuntime(runners=ServeRunnerRegistry())
@@ -234,7 +230,6 @@ async def test_callbacks_are_optional_and_publish_never_fails_the_turn(
     """Without an event bus the forward callbacks must be no-ops (a
     turn completes unchanged); a throwing bus never fails the turn."""
     from sweave.runtime.serve_runner import ServeRunnerRegistry
-    from sweave.runtime.specialist_runtime import SpecialistRuntime
 
     runtime = SpecialistRuntime(runners=ServeRunnerRegistry())
 

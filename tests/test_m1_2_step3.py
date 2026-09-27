@@ -8,14 +8,11 @@ end-to-end in step 1; here we focus on the HTTP surface.
 from __future__ import annotations
 
 import json
-import tempfile
 import uuid
 from pathlib import Path
-from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-
 
 # ---------------------------------------------------------------------------
 # Local AppState factory
@@ -26,6 +23,7 @@ def _build_state(monkeypatch, tmp_path: Path):
     """Reuse the conftest pattern: stub Path.home, build a fresh state
     with a real SpecialistResolver and a stubbed delegate_tool."""
     from pathlib import Path as PathCls
+
     from sweave.web import state as state_mod
 
     monkeypatch.setattr(PathCls, "home", classmethod(lambda cls: tmp_path))
@@ -79,7 +77,7 @@ def _create_project(client: TestClient, tmp_path: Path) -> str:
 
 
 def test_create_specialist_in_active_project(client: TestClient, tmp_path: Path):
-    name = _create_project(client, tmp_path)
+    _create_project(client, tmp_path)
     r = client.post(
         "/api/specialists",
         json={"name": "sql-expert", "scope": "project", "role_ref": "backend"},
@@ -236,10 +234,8 @@ def test_set_model_publishes_model_changed_event(
     client: TestClient, tmp_path: Path
 ):
     """PUT /model emits model.changed with {name, model, scope} (amendment B)."""
-    import asyncio
     import json
-    from fastapi.testclient import TestClient
-    from starlette.testclient import WebSocketTestSession
+
 
     _create_project(client, tmp_path)
     client.post("/api/specialists", json={"name": "alpha", "scope": "project"})
@@ -277,9 +273,9 @@ def test_v2_task_override_appends_to_log(client: TestClient, tmp_path: Path):
     log_path = tmp_path / name / ".sweave" / "override_log.jsonl"
     assert log_path.exists(), "override log not written"
     lines = [
-        json.loads(l)
-        for l in log_path.read_text(encoding="utf-8").splitlines()
-        if l.strip()
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
     ]
     assert len(lines) == 1
     entry = lines[0]
@@ -376,7 +372,7 @@ async def test_override_log_for_project_creates_sweave_subdir(tmp_path: Path):
 
     p = tmp_path / "myproj"
     p.mkdir()
-    log = OverrideLog.for_project(p)
+    OverrideLog.for_project(p)
     assert (p / ".sweave" / "override_log.jsonl").parent.exists()
 
 

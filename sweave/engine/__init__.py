@@ -25,14 +25,14 @@ Baselines are adopted verbatim, never re-designed here:
 from __future__ import annotations
 
 from sweave.engine.protocol import (
+    ENGINE_HARNESS_NAME,
     PROTOCOL_VERSION,
     PROTOCOL_VERSION_HEADER,
-    ENGINE_HARNESS_NAME,
     ROLE_ORCHESTRATOR,
     ROLE_SPECIALIST,
     RUN_REQUEST_OPTIONAL,
-    TOOL_BASELINE,
     SWEAVE_NATIVE_TOOLS,
+    TOOL_BASELINE,
     TRACE_EVENT_NAMES,
     ProtocolMismatch,
     check_protocol_version,

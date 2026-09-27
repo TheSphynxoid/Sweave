@@ -4,10 +4,9 @@ Start the Sweave web server as a proper background daemon.
 Works on Windows (using CREATE_NEW_PROCESS_GROUP) and Linux.
 """
 
-import sys
-import subprocess
 import os
-import time
+import subprocess
+import sys
 from pathlib import Path
 
 # Windows-specific flags for detaching a process
@@ -65,7 +64,7 @@ def main():
         f.write(str(process.pid))
 
     print(f"Server started with PID {process.pid}")
-    print(f"Logs: web.log, web_err.log")
+    print("Logs: web.log, web_err.log")
     print(f"Open http://{host}:{port} in your browser")
 
     # Don't wait - let it run detached

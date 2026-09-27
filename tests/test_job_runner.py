@@ -16,7 +16,6 @@ from typing import Any
 import pytest
 
 from sweave.runtime.delegation_store import (
-    DelegationStore,
     PerProjectDelegationStores,
 )
 from sweave.runtime.job_runner import JobRunner
@@ -73,7 +72,7 @@ def _make_runner(tool: StubDelegateTool, project_dir: Path) -> tuple[JobRunner, 
 
 @pytest.mark.asyncio
 async def test_submit_returns_queued_delegation(tmp_path: Path):
-    bus = WSEventBus()
+    WSEventBus()
     tool = StubDelegateTool()
     runner, _ = _make_runner(tool, tmp_path)
 
@@ -87,7 +86,7 @@ async def test_submit_returns_queued_delegation(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_submit_writes_trace_file(tmp_path: Path):
-    bus = WSEventBus()
+    WSEventBus()
     tool = StubDelegateTool()
     runner, _ = _make_runner(tool, tmp_path)
 
@@ -106,7 +105,7 @@ async def test_successful_run_ends_in_review(tmp_path: Path):
     (not 'done') -- human / cross-review promotes to 'done' in M1.4.
     The test was renamed to reflect the new contract.
     """
-    bus = WSEventBus()
+    WSEventBus()
     tool = StubDelegateTool(DelegationResult(
         success=True, agent="backend", task_id="t", output="OK",
     ))
@@ -122,7 +121,7 @@ async def test_successful_run_ends_in_review(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_failed_run_ends_in_failed(tmp_path: Path):
-    bus = WSEventBus()
+    WSEventBus()
     tool = StubDelegateTool(fail=True)
     runner, _ = _make_runner(tool, tmp_path)
 
@@ -135,7 +134,7 @@ async def test_failed_run_ends_in_failed(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_exception_in_tool_ends_in_failed(tmp_path: Path):
-    bus = WSEventBus()
+    WSEventBus()
     tool = StubDelegateTool()
     tool.exception = RuntimeError("kaboom")
     runner, _ = _make_runner(tool, tmp_path)

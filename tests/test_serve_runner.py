@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -21,14 +19,12 @@ from unittest.mock import MagicMock
 import pytest
 
 from sweave.runtime.serve_runner import (
-    DEFAULT_IDLE_TTL_SECONDS,
     ServeRunner,
     ServeRunnerRegistry,
     find_orphan_serves,
     reclaim_tracked_serves,
     sweep_orphan_serves,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fakes: psutil + subprocess
@@ -75,8 +71,7 @@ def _fake_proc_iter(processes: list[_FakeProcess]):
     so we accept (and ignore) the attrs arg.
     """
     def _iter(attrs: list[str] | None = None):
-        for p in processes:
-            yield p
+        yield from processes
     return _iter
 
 
@@ -195,7 +190,7 @@ class _FakeSubprocess:
 
     async def wait(self) -> int:
         if self.wait_timeout:
-            raise asyncio.TimeoutError
+            raise TimeoutError
         # On a normal wait, return whatever the returncode already says.
         return self.returncode if self.returncode is not None else 0
 

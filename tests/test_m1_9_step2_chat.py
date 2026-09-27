@@ -12,7 +12,6 @@ import shutil as _shutil
 import subprocess
 from pathlib import Path
 
-
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SWEAVE_WEB = _REPO_ROOT / "sweave-web"
 
@@ -24,11 +23,17 @@ def _npm() -> str:
 def test_chat_surface_files_present():
     """Step 2 ships: a real Chat page (not the step-1 placeholder)
     + a chat reducer (pure-function streaming patch logic) +
-    a session picker + a composer."""
+    a session-selection surface + a composer.
+
+    The session surface moved: `pages/chat/SessionPicker.tsx` was
+    deleted by 9e52fb9 ("tree owns sessions" — the nav sidebar's
+    ProjectSessionTree replaced it), so the pin follows the owner
+    instead of fossilizing the old path.
+    """
     expected = [
         "src/pages/Chat.tsx",  # upgraded from placeholder
         "src/pages/chat/reducer.ts",
-        "src/pages/chat/SessionPicker.tsx",
+        "src/components/ProjectSessionTree.tsx",  # was pages/chat/SessionPicker.tsx
         "src/pages/chat/Composer.tsx",
         "src/pages/__tests__/chat.reducer.test.ts",
     ]

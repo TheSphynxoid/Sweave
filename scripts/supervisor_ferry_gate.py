@@ -197,7 +197,7 @@ async def main() -> int:
             j = r["json"]
             tok_ok = headers.get("x-sweave-mcp-token") == "ferry-gate-token"
             has_ids = bool(j.get("session_id")) and bool(j.get("tool"))
-            dt = round(time.time() - t0, 1)
+            round(time.time() - t0, 1)
             print(f"  tool={j.get('tool')} target={str(j.get('target'))[:60]!r} token_ok={tok_ok} ids={has_ids}")
             ok = ok and tok_ok and has_ids
         tools = {r["json"].get("tool") for r in ferry_posts}
@@ -210,7 +210,7 @@ async def main() -> int:
         server.should_exit = True
         try:
             await asyncio.wait_for(server_task, timeout=10.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             server_task.cancel()
         reap(proc, "ferry-gate")
 

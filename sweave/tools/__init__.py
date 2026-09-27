@@ -1,17 +1,15 @@
 from __future__ import annotations
 
-import asyncio
 import uuid
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from sweave.config.manager import ConfigManager
-from sweave.router.router import RuleRouter
-from sweave.workspace.manager import WorktreeManager
-from sweave.harness.base import Harness, AgentSpec, harness_registry
+from sweave.harness.base import AgentSpec, harness_registry
 from sweave.memory.backends import MemoryFactory
 from sweave.projects import project_manager
+from sweave.router.router import RuleRouter
+from sweave.workspace.manager import WorktreeManager
 
 if TYPE_CHECKING:
     from sweave.runtime.specialist_store import SpecialistResolver
@@ -64,11 +62,11 @@ Review code thoroughly. Provide actionable feedback. Approve or request changes.
 
 class RouteTaskTool:
     """Tool for routing a task to the appropriate specialist agent."""
-    
+
     def __init__(self, config_manager: ConfigManager):
         self.config = config_manager
         self.router = RuleRouter(config_manager)
-    
+
     async def execute(self, task: str) -> dict[str, Any]:
         """Route a task and return the decision."""
         decision = self.router.route(task)
@@ -88,7 +86,7 @@ class DelegateTaskTool:
         self,
         config_manager: ConfigManager,
         worktree_manager: WorktreeManager,
-        specialist_resolver: "SpecialistResolver | None" = None,
+        specialist_resolver: SpecialistResolver | None = None,
     ):
         self.config = config_manager
         self.worktree_manager = worktree_manager
@@ -139,13 +137,13 @@ class DelegateTaskTool:
 
         # Resolve model (M1.2 step 2: layered precedence chain).
         resolved_model = self._resolve_model(agent, task_override=model)
-        
+
         # Create worktree
         worktree_info = await self.worktree_manager.async_create_worktree(task_id, agent)
-        
+
         # Get agent spec
         spec = self._get_agent_spec(agent, resolved_model, worktree_info)
-        
+
         # Get harness
         harness = harness_registry.get(self.config.get().harness.default)
         if not harness:
@@ -156,7 +154,7 @@ class DelegateTaskTool:
                 output="",
                 error=f"Harness not found: {self.config.get().harness.default}",
             )
-        
+
         # Spawn agent
         try:
             agent_process = await harness.spawn(spec)
@@ -167,7 +165,7 @@ class DelegateTaskTool:
                 type="user",
                 content=task,
             ))
-            
+
             return DelegationResult(
                 success=result.success,
                 agent=agent,
@@ -183,7 +181,7 @@ class DelegateTaskTool:
                 output="",
                 error=str(e),
             )
-    
+
     def _get_agent_spec(self, agent: str, model: str, worktree_info) -> AgentSpec:
         """Get agent specification for a specialist.
 
@@ -220,10 +218,10 @@ class DelegateTaskTool:
 
 class WorktreeTool:
     """Tool for managing git worktrees."""
-    
+
     def __init__(self, worktree_manager: WorktreeManager):
         self.worktree_manager = worktree_manager
-    
+
     async def execute(self, action: str, **kwargs) -> dict[str, Any]:
         """Execute a worktree action."""
         if action == "list":
@@ -239,20 +237,20 @@ class WorktreeTool:
                     for wt in worktrees
                 ]
             }
-        
+
         elif action == "create":
             task_id = kwargs.get("task_id", str(uuid.uuid4())[:8])
             agent = kwargs.get("agent", "backend")
             info = await self.worktree_manager.async_create_worktree(task_id, agent)
             return {"path": str(info.path), "branch": info.branch}
-        
+
         elif action == "remove":
             task_id = kwargs.get("task_id")
             agent = kwargs.get("agent", "backend")
             force = kwargs.get("force", False)
             success = await self.worktree_manager.async_remove_worktree(task_id, agent, force)
             return {"success": success}
-        
+
         elif action == "pr":
             task_id = kwargs.get("task_id")
             agent = kwargs.get("agent", "backend")
@@ -262,28 +260,28 @@ class WorktreeTool:
             token = kwargs.get("token")
             url = await self.worktree_manager.async_create_pr(task_id, agent, title, body, base, token)
             return {"pr_url": url}
-        
+
         return {"error": f"Unknown action: {action}"}
 
 
 class MemoryTool:
     """Tool for interacting with long-term memory."""
-    
+
     def __init__(self, config_manager: ConfigManager):
         self.config = config_manager
         self.memory = MemoryFactory.create(config_manager.get().memory)
-    
+
     def _get_bank_id(self, bank_id: str | None = None, scope: str = "project") -> str:
         """Resolve memory bank ID based on scope."""
         if bank_id:
             return bank_id
         return project_manager.get_memory_bank(scope)
-    
+
     async def execute(self, action: str, **kwargs) -> dict[str, Any]:
         """Execute a memory action."""
         scope = kwargs.get("scope", "project")
         bank_id = self._get_bank_id(kwargs.get("bank_id"), scope)
-        
+
         if action == "recall":
             query = kwargs.get("query", "")
             limit = kwargs.get("limit", 10)
@@ -294,16 +292,16 @@ class MemoryTool:
                     for m in results
                 ]
             }
-        
+
         elif action == "retain":
             content = kwargs.get("content", "")
             tags = kwargs.get("tags", [])
             result = await self.memory.retain(content, bank_id, tags)
             return {"result": result}
-        
+
         elif action == "reflect":
             query = kwargs.get("query", "")
             result = await self.memory.reflect(query, bank_id)
             return {"reflection": result}
-        
+
         return {"error": f"Unknown action: {action}"}

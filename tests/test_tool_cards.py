@@ -20,17 +20,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
-import pytest
-
 from sweave.chat.tools import (
     DETAIL_JSON_CHARS,
-    MAX_TOOLS_PER_MESSAGE,
     OUTPUT_EXCERPT_CHARS,
     WRITE_OLD_CAPTURE_CHARS,
-    build_tool_detail,
     compact_tool_record,
-    summarize_tool_call,
-    tool_event,
 )
 
 
@@ -374,8 +368,8 @@ def test_rows_round_trip_through_the_project_manager_json(tmp_path):
     session = pm.create_session("demo", session_name="s1")
     row = _rec("bash", {"status": "completed", "input": {"command": "q"},
                         "output": "ok"})
+
     from sweave.projects import Message as _Msg
-    from datetime import datetime as _dt
 
     session.messages.append(
         _Msg(

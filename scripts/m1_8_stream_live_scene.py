@@ -37,7 +37,6 @@ from pathlib import Path
 
 import httpx
 
-
 BASE = os.environ.get("SWEAVE_BASE", "http://127.0.0.1:8100")
 
 

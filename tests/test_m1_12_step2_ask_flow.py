@@ -176,7 +176,7 @@ async def test_stall_with_pending_permission_answer_always(
     assert env["replies"] == [("per_probe0001", "always")]
     assert env["watcher"].wait_idles[0][0] == ASK["sessionID"]
     tr = json.loads((tmp_path / "chat-test.jsonl").read_text(encoding="utf-8").splitlines()[-3])
-    names = {e.get("event") for e in (tr,)}
+    {e.get("event") for e in (tr,)}
     # trace events landed at line repeated; check file content broadly
     log = (tmp_path / "chat-test.jsonl").read_text(encoding="utf-8")
     assert "permission_answered" in log
@@ -190,7 +190,7 @@ async def test_stall_with_pending_permission_answer_always(
 @pytest.mark.asyncio
 async def test_stall_skip_maps_to_reject(mock_env, tmp_path):
     env = mock_env
-    runtime: SpecialistRuntime = env["runtime"]
+    env["runtime"]
 
     async def skipper():
         for _ in range(200):

@@ -18,8 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -285,8 +283,9 @@ def test_sync_skip_single_record_unchanged(home_dir):
 
 
 def _mcp_rejected(cases: list[dict]) -> list[str]:
-    from sweave.mcp import _ask_human
     from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _ask_human
 
     lines = []
     for args in cases:
@@ -323,7 +322,6 @@ def test_mcp_batch_rejections(home_dir):
 def test_mcp_and_engine_rejected_strings_identical(home_dir):
     """Contract parity: MCP _ask_human and engine callAskHuman return
     IDENTICAL rejected: strings for the same bad inputs."""
-    from sweave.mcp import _ask_human
     from mcp.types import CallToolRequestParams
 
     cases = [
@@ -374,7 +372,7 @@ def test_mcp_and_engine_rejected_strings_identical(home_dir):
 
 
 def _engine_call(args: dict, rc: dict) -> dict:
-    import subprocess, sys
+    import subprocess
 
     script = (
         "import { callAskHuman } from './sweave-engine/src/sweave.js';"
@@ -394,9 +392,10 @@ def _engine_call(args: dict, rc: dict) -> dict:
 
 def test_mcp_batch_body_posts_questions(home_dir):
     """Batch body carries questions[]; MCP posts kind=question."""
-    from sweave.mcp import _ask_human
     from mcp.types import CallToolRequestParams
+
     import sweave.mcp as mcp_mod
+    from sweave.mcp import _ask_human
 
     captured: list[dict] = []
 
@@ -439,6 +438,7 @@ def test_mcp_batch_body_posts_questions(home_dir):
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     from pathlib import Path as PathCls
+
     from fastapi.testclient import TestClient
 
     monkeypatch.setattr(PathCls, "home", classmethod(lambda cls: tmp_path))

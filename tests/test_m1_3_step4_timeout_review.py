@@ -12,15 +12,14 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from sweave.runtime.delegation_store import PerProjectDelegationStores
 from sweave.runtime.job_runner import JobRunner
+from sweave.runtime.serve_runner import ServeRunnerRegistry
 from sweave.runtime.specialist_runtime import SpecialistRuntime
 from sweave.runtime.specialist_store import Specialist
-from sweave.runtime.serve_runner import ServeRunner, ServeRunnerRegistry
 from tests.conftest import fake_worktree_manager_factory
 
 

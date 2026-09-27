@@ -23,19 +23,14 @@ directly).
 from __future__ import annotations
 
 import asyncio
-import json
 import os
-import subprocess
 import sys
 from pathlib import Path
-from typing import Any
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from sweave.mcp import get_or_create_token
-
 
 # ---------------------------------------------------------------------------
 # AppState stub (mirrors the M1.1 step 4 + M1.4+M1.5 step 3 pattern)
@@ -48,6 +43,7 @@ def _build_state(monkeypatch, tmp_path: Path):
     so nothing leaks to the real home.
     """
     from pathlib import Path as PathCls
+
     from sweave.web import state as state_mod
 
     monkeypatch.setattr(PathCls, "home", classmethod(lambda cls: tmp_path))
@@ -188,8 +184,9 @@ async def test_defer_submits_child_via_v2_tasks_with_parent_link(
 
     monkeypatch.setattr("sweave.mcp._http_post", fake_post)
 
-    from sweave.mcp import _defer
     from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
 
     req = CallToolRequestParams(
         name="defer",
@@ -231,8 +228,9 @@ async def test_defer_surfaces_rejections_as_instructions(monkeypatch):
 
     monkeypatch.setattr("sweave.mcp._http_post", fake_post)
 
-    from sweave.mcp import _defer
     from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
 
     req = CallToolRequestParams(
         name="defer",
@@ -256,8 +254,9 @@ async def test_defer_validates_required_arguments():
     contract; the harness should never have to reason about partial
     args.
     """
-    from sweave.mcp import _defer
     from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
 
     def make_req(args: dict) -> CallToolRequestParams:
         return CallToolRequestParams(name="defer", arguments=args)
@@ -300,8 +299,9 @@ async def test_defer_unknown_target_message_surfaces_4xx(monkeypatch):
 
     monkeypatch.setattr("sweave.mcp._http_post", fake_post)
 
-    from sweave.mcp import _defer
     from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
 
     req = CallToolRequestParams(
         name="defer",
@@ -325,8 +325,9 @@ async def test_defer_unknown_target_message_surfaces_4xx(monkeypatch):
 async def test_tools_list_exposes_both_tools(monkeypatch):
     # Provisioned session (Sweave-managed serve): full tool surface.
     monkeypatch.setenv("SWEAVE_MCP_TOKEN", "test-token")
-    from sweave.mcp import _list_tools_handler
     from mcp.types import PaginatedRequestParams
+
+    from sweave.mcp import _list_tools_handler
 
     result = await _list_tools_handler(ctx=None, params=PaginatedRequestParams())
     # M1.9 step 3 added ask_human alongside the original two tools;
@@ -350,8 +351,9 @@ async def test_tools_list_empty_outside_managed_sessions(monkeypatch):
     cannot work (no Sweave API + token) and their schemas are pure
     context overhead — list nothing, silently (no MCP-error spam)."""
     monkeypatch.delenv("SWEAVE_MCP_TOKEN", raising=False)
-    from sweave.mcp import _list_tools_handler
     from mcp.types import PaginatedRequestParams
+
+    from sweave.mcp import _list_tools_handler
 
     result = await _list_tools_handler(ctx=None, params=PaginatedRequestParams())
     assert result.tools == []
@@ -362,8 +364,9 @@ async def test_tool_call_rejected_outside_managed_sessions(monkeypatch):
     """Belt-and-braces with the empty list: cached/blind calls get a
     clean rejection, never an authenticated call."""
     monkeypatch.delenv("SWEAVE_MCP_TOKEN", raising=False)
-    from sweave.mcp import _call_tool_dispatcher
     from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _call_tool_dispatcher
 
     req = CallToolRequestParams(
         name="defer",
@@ -396,12 +399,12 @@ async def test_mcp_server_stdio_round_trip(monkeypatch, tmp_path: Path):
     rejected every tools/call with "Invalid request parameters"
     (tools/list only worked by accident of all-default fields).
     """
+    import socket
+
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
     from sweave.web.server import app
-
-    import socket
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
@@ -484,5 +487,5 @@ async def test_mcp_server_stdio_round_trip(monkeypatch, tmp_path: Path):
         server.should_exit = True
         try:
             await asyncio.wait_for(server_task, timeout=3.0)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+        except (TimeoutError, asyncio.CancelledError):
             server_task.cancel()

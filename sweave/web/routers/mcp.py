@@ -31,6 +31,7 @@ runs inside that handler. We don't shadow v2 here.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException
@@ -93,9 +94,7 @@ async def list_specialists(
 # ---------------------------------------------------------------------------
 
 
-def _resolve_active_project_dir(state: AppState) -> "Path | None":
-    from pathlib import Path
-
+def _resolve_active_project_dir(state: AppState) -> Path | None:
     from sweave.projects import project_manager
 
     active = project_manager.get_active_project()

@@ -361,8 +361,8 @@ async def test_health_carries_protocol_version(sidecar):
 
 @needs_node
 async def test_version_mismatch_refuses_loudly():
-    from sweave.harness.engine import _check_version
     from sweave.engine.protocol import ProtocolMismatch
+    from sweave.harness.engine import _check_version
 
     with pytest.raises(ProtocolMismatch):
         _check_version({"X-Sweave-Engine-Protocol": "999"})

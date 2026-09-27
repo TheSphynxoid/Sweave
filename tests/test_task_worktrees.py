@@ -16,7 +16,6 @@ Chat turns (orchestrator) stay in the project dir.
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -128,7 +127,6 @@ async def test_settle_commits_wip_before_remove(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_failed_settle_retires_tree(tmp_path: Path):
-    from sweave.runtime.trace_log import TraceLog
 
     factory, calls = _wt_calls_factory(tmp_path / "wt-root")
 

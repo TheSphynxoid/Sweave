@@ -41,17 +41,19 @@ from sweave.runtime.specialist_runtime import SpecialistRuntime
 from sweave.runtime.specialist_store import (
     ORCHESTRATOR_NAME,
     ORCHESTRATOR_ROLE_REF,
-    SCHEMA_VERSION as SPECIALIST_SCHEMA_VERSION,
     GlobalSpecialistStore,
     ProjectSpecialistStore,
     Specialist,
     SpecialistResolver,
 )
+from sweave.runtime.specialist_store import (
+    SCHEMA_VERSION as SPECIALIST_SCHEMA_VERSION,
+)
 from sweave.runtime.subagent_store import (
     MAX_RUNS,
+    SubAgentPurpose,
     SubAgentRun,
     SubAgentRunStore,
-    SubAgentPurpose,
     SubAgentStatus,
 )
 from sweave.runtime.trace_log import TraceLog, read_trace

@@ -30,7 +30,6 @@ from sweave.runtime.serve_runner import ServeRunnerRegistry
 from sweave.runtime.specialist_runtime import SpecialistRuntime
 from sweave.runtime.trace_log import TraceLog, read_trace
 
-
 # ---------------------------------------------------------------------------
 # Local helpers — mirrored from test_specialist_runtime.py
 # ---------------------------------------------------------------------------
@@ -109,6 +108,7 @@ def _terminal_chunk() -> str:
 
 def _build_state(monkeypatch, tmp_path: Path):
     from pathlib import Path as PathCls
+
     from sweave.web import state as state_mod
 
     monkeypatch.setattr(PathCls, "home", classmethod(lambda cls: tmp_path))

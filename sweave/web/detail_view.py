@@ -143,12 +143,12 @@ def render_estimate_vs_actual(
             }
         for key in ("input", "output", "reasoning", "cache_read", "cache_write"):
             value = ev.get(key, 0)
-            total[key] += value if isinstance(value, (int, float)) else 0
+            total[key] += value if isinstance(value, int | float) else 0
         peak = ev.get("context_input", 0)
-        if isinstance(peak, (int, float)) and peak > total["context_input"]:
+        if isinstance(peak, int | float) and peak > total["context_input"]:
             total["context_input"] = peak
         cost = ev.get("cost", 0)
-        total["cost"] += cost if isinstance(cost, (int, float)) else 0
+        total["cost"] += cost if isinstance(cost, int | float) else 0
 
     seconds: float | None = None
     start = _parse_ts(created_at)

@@ -89,7 +89,6 @@ def test_ferried_start_counts_as_pulse(tmp_path: Path):
             {"session_id": "ses-ferry-3", "tool": "bash", "target": "sleep 60"},
             traces_dir=traces,
         )
-        from sweave.runtime.delegation_store import Delegation
         from sweave.runtime.trace_log import TraceLog
 
         runner = JobRunner(

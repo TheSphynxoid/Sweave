@@ -269,10 +269,22 @@ read that whole group first.
 ```bash
 python start_server.py 8100 127.0.0.1   # from repo root; logs web.log / web_err.log
 python stop_server.py                   # ditto
-python run.py --check                   # 13 endpoint tests (SPA mounted from sweave-web/dist)
-cd sweave-web && npm test                # vitest unit suite (40+ tests; design + chat + tree)
+python run.py --check                   # 14 endpoint tests (SPA mounted from sweave-web/dist)
+cd sweave-web && npm test                # vitest unit suite (504 tests / 58 files; design + chat + tree)
 cd sweave-web && npm run test:e2e        # Playwright e2e (CI gate; needs chromium binary)
+python -m pytest tests/ -q               # 1526 tests; the source of truth for logic
+ruff check .                             # 0 errors as of 2026-09-27 — keep it that way
 ```
+`ruff` is not on the active interpreter's path: the binary lives at
+`C:\Users\user\AppData\Local\Programs\Python\Python312\Scripts\ruff.exe` (the repo
+runs Python 3.14). `mypy` is NOT installed, so `[tool.mypy] strict = true` is
+unenforced — do not claim type-clean.
+
+Two traps that make a green-looking gate lie, both written up in
+`docs/GOTCHAS.md`: (1) an **unhandled** error fails `npm test` with exit 1 even
+when every test passes, which fails the three Python tests that shell it; (2) a
+provider stub that doesn't drain the request body corrupts the NEXT test on the
+keep-alive connection (a phantom 501).
 UI regression pattern: headless Edge via `playwright-core` (`channel: 'msedge'`), assert
 `offsetParent` visibility (not just classList), capture console + pageerror. Write the
 test before the fix; watch it fail; then fix.

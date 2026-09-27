@@ -41,7 +41,8 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 import tiktoken
 
@@ -323,7 +324,7 @@ class DelegationManager:
         )
 
     @classmethod
-    def from_config(cls, config: SweaveConfig) -> "DelegationManager":
+    def from_config(cls, config: SweaveConfig) -> DelegationManager:
         """Build a manager from the loaded config. The plan's defaults
         (depth=2, budget=200K) come from
         ``SweaveConfig.routing.max_depth`` / ``chain_budget``.

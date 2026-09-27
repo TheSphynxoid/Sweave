@@ -17,7 +17,6 @@ stalls and edits kill or rewrite the WORK, never the conversation:
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -86,7 +85,6 @@ async def test_abort_live_turn_opencode_restart_fallback(
     the session persists in sqlite and the same id resumes."""
     import httpx
 
-    import sweave.runtime.specialist_runtime as rt_mod
 
     restarted: list[str] = []
 
@@ -296,7 +294,6 @@ async def test_rewrite_opencode_first_prompt_preamble(
 
 @pytest.mark.asyncio
 async def test_engine_send_captures_user_message_id(tmp_path: Path):
-    import json as _json
 
     from sweave.engine.protocol import PROTOCOL_VERSION
     from sweave.harness.base import AgentSpec, Message

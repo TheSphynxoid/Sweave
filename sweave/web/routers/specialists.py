@@ -23,8 +23,8 @@ Conventions:
 
 from __future__ import annotations
 
-import json
-from typing import Any, Optional
+from pathlib import Path
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -83,10 +83,8 @@ class SetModelRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _resolve_active_project_dir(state: AppState) -> "Path | None":
+def _resolve_active_project_dir(state: AppState) -> Path | None:
     """Return the active project dir, or None if no project is active."""
-    from pathlib import Path
-
     from sweave.projects import project_manager
 
     active = project_manager.get_active_project()
@@ -475,7 +473,7 @@ async def list_overrides(
 async def record_override_if_differing(
     *,
     state: AppState,
-    project_dir: "Path | None",
+    project_dir: Path | None,
     session_id: str | None,
     task: str,
     routed_agent: str,

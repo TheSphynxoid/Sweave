@@ -44,7 +44,6 @@ def _runner(tmp_path: Path, run_calls: list, factory=None, **kw):
 
 async def _reviewed_record(runner, store, branch: str | None):
     """A settled-in-review delegation carrying *branch*."""
-    from sweave.runtime.delegation_store import Delegation
 
     d = await runner.submit(agent="backend", task="build it", project_name="p1")
     terminal = await runner.wait(d.delegation_id, timeout=10)
@@ -153,7 +152,7 @@ async def test_real_git_fix_tree_contains_reviewed_commit(tmp_path: Path):
     run_calls: list = []
     runner = _runner(tmp_path, run_calls, worktree_manager_factory=None)
     runner.project_dir_resolver = lambda name: repo  # type: ignore[assignment]
-    store = await runner.stores.for_project(repo)
+    await runner.stores.for_project(repo)
 
     reviewed = await runner.submit(
         agent="backend", task="build it", project_name="p1"
@@ -185,8 +184,8 @@ async def test_real_git_fix_tree_contains_reviewed_commit(tmp_path: Path):
 
 
 def test_fix_brief_carries_lineage_pointer():
-    from sweave.web.routers.delegations import _build_fix_task
     from sweave.runtime.delegation_store import Delegation
+    from sweave.web.routers.delegations import _build_fix_task
 
     rec = Delegation(agent="backend", task="build it", project_name="demo")
     rec.task_id = "abc123"

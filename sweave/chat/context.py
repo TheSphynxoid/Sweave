@@ -278,15 +278,15 @@ class InstructionCache:
         # candidates are a handful of KB-scale files, so hashing per
         # turn is microseconds out of OS cache.
         h = hashlib.sha256()
-        h.update(f"project={project_dir}".encode("utf-8"))
-        h.update(f"worktree={worktree_dir}".encode("utf-8"))
+        h.update(f"project={project_dir}".encode())
+        h.update(f"worktree={worktree_dir}".encode())
         for path in files:
             try:
                 content = path.read_bytes()
                 digest = hashlib.sha256(content).hexdigest()[:16]
-                h.update(f"{path}:{digest};".encode("utf-8"))
+                h.update(f"{path}:{digest};".encode())
             except OSError:
-                h.update(f"{path}:missing;".encode("utf-8"))
+                h.update(f"{path}:missing;".encode())
         return h.hexdigest()[:16]
 
     def get(

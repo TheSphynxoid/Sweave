@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from sweave.agents.loader import load_seed_agents, get_agent_definition
+from sweave.agents.loader import get_agent_definition, load_seed_agents
 
 EXPECTED_ROLES = {"backend", "frontend", "reviewer", "orchestrator"}
 
@@ -35,7 +35,7 @@ def main() -> int:
     check("missing dir -> empty", load_seed_agents(Path("Z:/definitely/missing")) == {})
 
     # DelegateTaskTool uses YAML prompts via get_agent_definition
-    from sweave.tools import DelegateTaskTool, FALLBACK_PROMPTS
+    from sweave.tools import FALLBACK_PROMPTS
     check("fallback prompts intact", len(FALLBACK_PROMPTS) == 4)
 
     print("ALL GREEN" if failures == 0 else f"RED: {failures} failure(s)")

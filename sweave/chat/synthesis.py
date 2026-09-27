@@ -25,7 +25,7 @@ reviewer hint; specialists never spawn reviewers).
 from __future__ import annotations
 
 import logging
-from typing import Iterable, List
+from collections.abc import Iterable
 
 from sweave.runtime.delegation_store import Delegation
 
@@ -118,7 +118,7 @@ def build_synthesis_prompt(
     completion order (oldest first); per-child output truncation is
     oldest-first when the total exceeds the cap.
     """
-    children_list: List[Delegation] = sorted(
+    children_list: list[Delegation] = sorted(
         list(children),
         key=lambda c: c.completed_at or c.updated_at,
     )
@@ -138,9 +138,9 @@ def build_synthesis_prompt(
     per_child_cap = max(200, available_for_children // len(children_list))
 
     lines: list[str] = [
-        f"The following specialists completed work for the user's "
-        f"request. Synthesise their results into a single, user-facing "
-        f"answer. Stay concise; the user sees this verbatim.",
+        "The following specialists completed work for the user's "
+        "request. Synthesise their results into a single, user-facing "
+        "answer. Stay concise; the user sees this verbatim.",
         "",
         f"## Child Results ({len(children_list)} specialist"
         f"{'s' if len(children_list) != 1 else ''})",

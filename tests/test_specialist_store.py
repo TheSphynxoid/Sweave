@@ -11,7 +11,6 @@ Covers:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -24,7 +23,6 @@ from sweave.runtime.specialist_store import (
     Specialist,
     SpecialistResolver,
 )
-
 
 # --- Specialist dataclass --------------------------------------------------
 

@@ -336,7 +336,7 @@ async def test_client_retry_of_the_same_operation_id_finishes_the_undo(
     tmp_path, monkeypatch
 ):
     ctx = await _one_turn_with_a_child(tmp_path)
-    pm, project = ctx["pm"], ctx["project"]
+    pm, _project = ctx["pm"], ctx["project"]
     direct, child = ctx["direct"], ctx["child"]
     chat = await _crashed_undo(ctx, monkeypatch, "undo-retry")
 

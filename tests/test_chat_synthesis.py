@@ -11,8 +11,6 @@ from __future__ import annotations
 
 from datetime import datetime
 
-import pytest
-
 from sweave.chat.synthesis import (
     _approx_tokens,
     build_synthesis_prompt,

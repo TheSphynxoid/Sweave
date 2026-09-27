@@ -40,13 +40,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import httpx
 
-from sweave.harness.opencode import OpenCodeProcess
 from sweave.engine.protocol import (
     ENGINE_HARNESS_NAME,
     OPENCODE_HARNESS_NAME,
@@ -57,10 +56,15 @@ from sweave.engine.protocol import (
 )
 from sweave.harness.base import (
     AgentSpec as EngineAgentSpec,
+)
+from sweave.harness.base import (
     Message as EngineMessage,
+)
+from sweave.harness.base import (
     harness_registry,
     resolve_harness_name,
 )
+from sweave.harness.opencode import OpenCodeProcess
 from sweave.runtime.agent_permission import (
     DIRECT_ORCHESTRATOR_AGENT_NAME,
     NATIVE_QUESTION_TOOL,
@@ -68,16 +72,16 @@ from sweave.runtime.agent_permission import (
     orchestrator_mode_notice,
 )
 from sweave.runtime.delegation_store import Delegation
+from sweave.runtime.mcp_config import (
+    ORCHESTRATOR_AGENT_NAME,
+    SPECIALIST_AGENT_NAME,
+    render_external_directory,
+)
 from sweave.runtime.prompt_template import (
     build_template_context,
     has_template_vars,
     render_prompt_template,
     template_var_names,
-)
-from sweave.runtime.mcp_config import (
-    ORCHESTRATOR_AGENT_NAME,
-    SPECIALIST_AGENT_NAME,
-    render_external_directory,
 )
 from sweave.runtime.serve_runner import ServeRunner, ServeRunnerRegistry
 from sweave.runtime.specialist_store import (
@@ -88,6 +92,7 @@ from sweave.runtime.specialist_store import (
 from sweave.runtime.trace_log import TraceLog
 
 if TYPE_CHECKING:
+    from sweave.harness.base import Message
     from sweave.web.events import WSEventBus
 
 logger = logging.getLogger(__name__)
@@ -401,7 +406,7 @@ class SpecialistRuntime:
         self,
         *,
         runners: ServeRunnerRegistry,
-        event_bus: "WSEventBus | None" = None,
+        event_bus: WSEventBus | None = None,
         escalation_store: Any = None,
         # Step 4: operator global harness default (wired from
         # config ``harness.default`` in the lifespan). Used only
@@ -444,8 +449,8 @@ class SpecialistRuntime:
         trace: TraceLog,
         *,
         fresh: bool,
-        session_id_getter: "Callable[[], str | None] | None" = None,
-        session_id_setter: "Callable[[str], None] | None" = None,
+        session_id_getter: Callable[[], str | None] | None = None,
+        session_id_setter: Callable[[str], None] | None = None,
     ) -> OpenCodeProcess:
         """Return a process ready to receive a message.
 
@@ -1193,7 +1198,7 @@ class SpecialistRuntime:
                     # keeps the harness default (legacy/tests).
                     **(
                         {"turn_timeout": float(turn_timeout)}
-                        if isinstance(turn_timeout, (int, float))
+                        if isinstance(turn_timeout, int | float)
                         and not isinstance(turn_timeout, bool)
                         and float(turn_timeout) > 0
                         else {}
@@ -1394,22 +1399,22 @@ class SpecialistRuntime:
         trace: TraceLog,
         model_ref: ModelRef | None = None,
         fresh: bool = False,
-        session_id_getter: "Callable[[], str | None] | None" = None,
-        session_id_setter: "Callable[[str], None] | None" = None,
+        session_id_getter: Callable[[], str | None] | None = None,
+        session_id_setter: Callable[[str], None] | None = None,
         # M1.8: optional streaming callback. Default None
         # preserves the M1.7 behaviour (full text on return). The
         # chat loop's coalescer wraps this so the WS publishes
         # coalesced chat.delta events while the orchestrator
         # replies.
-        on_chunk: "Callable[[str], Any] | None" = None,
+        on_chunk: Callable[[str], Any] | None = None,
         # Thinking capture: optional callback invoked with each
         # ``reasoning`` part as it leaves the opencode stream.
         # The chat loop forwards these as ``chat.thinking`` WS
         # events so the UI can render a live Thinking block.
         # Reasoning never pollutes the returned text output.
-        on_reasoning: "Callable[[str], Any] | None" = None,
+        on_reasoning: Callable[[str], Any] | None = None,
         # Tool transparency: one normalized event per tool transition.
-        on_tool: "Callable[[dict[str], Any]], Any] | None" = None,
+        on_tool: Callable[[dict[str], Any], Any] | None = None,
         # Session-bind hook: see run(). Fired after _ensure_session
         # resolves the turn's session, before any turn message.
         on_session_bound: Callable[[str], Any] | None = None,
@@ -1427,7 +1432,7 @@ class SpecialistRuntime:
         the selection default). There is no automatic path here
         from the engine (2026-09-14 fallback removal) — an
         engine-selected turn that fails never lands here.
-        
+
         The single-active-task queue per (specialist, worktree) is
         enforced by a per-key asyncio.Lock: concurrent calls for the
         same key serialise; different keys run in parallel.
@@ -1727,7 +1732,7 @@ class SpecialistRuntime:
                 first_activity.wait(), timeout=PRE_MODEL_TIMEOUT_SECONDS
             )
             result = await send_task
-        except asyncio.TimeoutError:
+        except TimeoutError:
             send_task.cancel()
             try:
                 trace.append(
@@ -1845,9 +1850,9 @@ class SpecialistRuntime:
         process: OpenCodeProcess,
         body: dict[str, Any],
         trace: TraceLog,
-        on_chunk: "Callable[[str], Any] | None" = None,
-        on_reasoning: "Callable[[str], Any] | None" = None,
-        on_tool: "Callable[[dict[str, Any]], Any] | None" = None,
+        on_chunk: Callable[[str], Any] | None = None,
+        on_reasoning: Callable[[str], Any] | None = None,
+        on_tool: Callable[[dict[str, Any]], Any] | None = None,
         stall_seconds: float | None = None,
         delegation_id: str | None = None,
         t0: float | None = None,
@@ -1902,7 +1907,7 @@ class SpecialistRuntime:
             stall_seconds = STALL_TIMEOUT_SECONDS
         from sweave.harness.base import Message
 
-        message = Message(type="user", content=str(body.get("parts", [{}])[0].get("text", "")))
+        Message(type="user", content=str(body.get("parts", [{}])[0].get("text", "")))
         # We bypass OpenCodeProcess.send's body construction by using
         # _client.stream directly: send() rebuilds the body from spec.model,
         # which doesn't carry our structured ModelRef. The runtime owns
@@ -2017,7 +2022,7 @@ class SpecialistRuntime:
                 _resp = await asyncio.wait_for(
                     raw_cm.__aenter__(), timeout=header_bound
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 if trace is not None:
                     try:
                         trace.append(
@@ -2031,7 +2036,7 @@ class SpecialistRuntime:
                     except Exception:
                         pass
                 try:
-                    await raw_cm.__aexit__(asyncio.TimeoutError, asyncio.TimeoutError(), None)
+                    await raw_cm.__aexit__(asyncio.TimeoutError, TimeoutError(), None)
                 except Exception:
                     pass
                 age_suffix = (
@@ -2074,7 +2079,7 @@ class SpecialistRuntime:
                         )
                     except StopAsyncIteration:
                         break
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         stalled = True
                         break
                     if not chunk:
@@ -2179,11 +2184,11 @@ class SpecialistRuntime:
                                 # events). Same lifecycle mapping as
                                 # OpenCodeProcess.send.
                                 try:
-                                    from sweave.harness.opencode import (
-                                        _emit_tool_trace as _emit_opencode_tool,
-                                    )
                                     from sweave.chat.tools import (
                                         tool_event as _tool_event,
+                                    )
+                                    from sweave.harness.opencode import (
+                                        _emit_tool_trace as _emit_opencode_tool,
                                     )
 
                                     emitted = _emit_opencode_tool(
@@ -2235,7 +2240,7 @@ class SpecialistRuntime:
                                             {
                                                 "type": str(_ptype),
                                                 "raw": {
-                                                    k: (v if v is None or isinstance(v, (str, int, float, bool)) else str(v)[:300])
+                                                    k: (v if v is None or isinstance(v, str | int | float | bool) else str(v)[:300])
                                                     for k, v in part.items()
                                                 },
                                             },
@@ -2749,7 +2754,7 @@ def _user_ids_from_listing(data: Any) -> list[str]:
         return []
 
 
-def _system_message(content: str) -> "Message":
+def _system_message(content: str) -> Message:
     """Build a system-role :class:`Message`."""
     from sweave.harness.base import Message
 

@@ -1301,7 +1301,7 @@ async def test_git_oversized_head_cut_and_small_byte_identical(sidecar, worktree
     (worktree / "big.txt").write_text("y\n" * 40_000, encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=worktree, check=True)
     subprocess.run(["git", "commit", "-qm", "big"], cwd=worktree, check=True)
-    expected = subprocess.run(
+    subprocess.run(
         ["git", "show", "HEAD:big.txt"], cwd=worktree, capture_output=True, text=True, check=True
     ).stdout.strip()
     _reset_stub()

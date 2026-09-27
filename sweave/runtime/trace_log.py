@@ -27,7 +27,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-
 # Event type vocabulary (free-form strings; we don't enforce a closed set
 # but a few common ones are documented here for reference).
 #
@@ -132,13 +131,13 @@ class TraceLog:
 
     # -- context-manager sugar ------------------------------------------
 
-    def __enter__(self) -> "TraceLog":
+    def __enter__(self) -> TraceLog:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
 
-    async def __aenter__(self) -> "TraceLog":
+    async def __aenter__(self) -> TraceLog:
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:

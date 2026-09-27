@@ -2,8 +2,8 @@
 """Stop the detached Sweave web server."""
 
 import os
-import sys
 import signal
+import sys
 from pathlib import Path
 
 

@@ -49,8 +49,16 @@ sweave = "sweave.cli.main:app"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.ruff.lint]
 select = ["E", "F", "I", "UP", "W"]
 ignore = ["E501", "UP007"]
+
+[tool.ruff.lint.per-file-ignores]
+# The routers are imported BELOW the app object and the core routes on
+# purpose (M1.prep step 2 split): registration order is load-bearing, so
+# the imports cannot move to the top of the module.
+"sweave/web/server.py" = ["E402"]
 
 [tool.mypy]
 python_version = "3.11"

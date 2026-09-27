@@ -16,12 +16,11 @@ Covers:
 
 from __future__ import annotations
 
-import contextlib
 import os
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from contextlib import asynccontextmanager
 
 
 # ---------------------------------------------------------------------------
@@ -54,9 +53,10 @@ async def test_send_with_no_callback_preserves_old_behaviour():
     """Backwards compatibility: callers that pass no callback see
     no change. The full text is returned, no callback side effects.
     """
-    from sweave.harness.opencode import OpenCodeHarness
-    from sweave.harness.base import AgentSpec, Message
     from pathlib import Path
+
+    from sweave.harness.base import AgentSpec, Message
+    from sweave.harness.opencode import OpenCodeHarness
 
     spec = AgentSpec(
         name="test",
@@ -90,9 +90,10 @@ async def test_send_incremental_callback_receives_text_parts_in_order():
     in the order the harness reads them. The accumulated result
     matches the full text.
     """
-    from sweave.harness.opencode import OpenCodeHarness
-    from sweave.harness.base import AgentSpec, Message
     from pathlib import Path
+
+    from sweave.harness.base import AgentSpec, Message
+    from sweave.harness.opencode import OpenCodeHarness
 
     spec = AgentSpec(
         name="backend",
@@ -130,9 +131,10 @@ async def test_send_async_callback_is_awaited():
     """Async callbacks are awaited by the harness. The harness
     detects coroutine return values and awaits them.
     """
-    from sweave.harness.opencode import OpenCodeHarness
-    from sweave.harness.base import AgentSpec, Message
     from pathlib import Path
+
+    from sweave.harness.base import AgentSpec, Message
+    from sweave.harness.opencode import OpenCodeHarness
 
     spec = AgentSpec(
         name="backend",
@@ -162,9 +164,10 @@ async def test_send_callback_exception_does_not_poison_stream():
     send. The harness logs + continues. The full output is still
     returned.
     """
-    from sweave.harness.opencode import OpenCodeHarness
-    from sweave.harness.base import AgentSpec, Message
     from pathlib import Path
+
+    from sweave.harness.base import AgentSpec, Message
+    from sweave.harness.opencode import OpenCodeHarness
 
     spec = AgentSpec(
         name="backend",
@@ -282,9 +285,10 @@ async def test_runtime_send_message_callback_exception_does_not_crash():
     the stub returns one chunk with one text part; the callback
     is invoked once.
     """
-    from sweave.harness.opencode import OpenCodeHarness
-    from sweave.harness.base import AgentSpec
     from pathlib import Path
+
+    from sweave.harness.base import AgentSpec
+    from sweave.harness.opencode import OpenCodeHarness
     from sweave.runtime.serve_runner import ServeRunnerRegistry
     from sweave.runtime.specialist_runtime import SpecialistRuntime
 
@@ -396,10 +400,10 @@ async def test_runtime_send_message_read_error_surfaces_chat_error_prefix(caplog
     The traceback is logged at WARNING/DEBUG, NOT surfaced to the
     user -- a stack trace in the chat bubble is noise.
     """
-    import contextlib  # noqa: F401 -- used by the inline stub
     import logging
 
     import httpx
+
     from sweave.runtime.serve_runner import ServeRunnerRegistry
     from sweave.runtime.specialist_runtime import SpecialistRuntime
     from sweave.runtime.trace_log import TraceLog

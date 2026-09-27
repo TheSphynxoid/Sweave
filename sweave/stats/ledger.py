@@ -43,16 +43,17 @@ Attribution rules (plan risks: every number suspect until pinned):
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any
 
 
 def _num(value: Any) -> float:
     """Best-effort number coercion (bool excluded — True is not 1 here)."""
     if isinstance(value, bool):
         return 0.0
-    if isinstance(value, (int, float)):
+    if isinstance(value, int | float):
         return float(value)
     return 0.0
 
@@ -218,7 +219,7 @@ def _final_cell(cell: dict[str, Any]) -> dict[str, Any]:
             out[k] = v
         elif k == "unpriced_turns":
             continue
-        elif isinstance(v, (int, float)):
+        elif isinstance(v, int | float):
             out[k] = round(float(v), 3)
         else:
             out[k] = v

@@ -6,7 +6,6 @@ from pathlib import Path
 
 from sweave.agents.loader import get_agent_definition, load_seed_agents
 
-
 EXPECTED_ROLES = {"backend", "frontend", "reviewer", "orchestrator"}
 
 

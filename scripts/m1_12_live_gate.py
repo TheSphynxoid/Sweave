@@ -37,14 +37,13 @@ sys.path.insert(0, str(os.path.dirname(os.path.abspath(__file__))))
 from m1_12_permission_wire_probe import (  # noqa: E402
     PermissionWatch,
     _free_port,
-    _parse_stream_line,
     _spawn_serve,
     _wait_ready,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sweave.runtime.mcp_config import render_external_directory  # noqa: E402
 from sweave.harness.opencode import _split_json_stream  # noqa: E402
+from sweave.runtime.mcp_config import render_external_directory  # noqa: E402
 from sweave.runtime.permission_watch import (  # noqa: E402
     fetch_messages,
     final_assistant_text,
@@ -233,7 +232,7 @@ async def main() -> int:
         turn_task = asyncio.create_task(
             run_turn(base, sid_b, model, _prompt("C:\\Windows\\win.ini"))
         )
-        bus_session = PermissionWatcher(base)
+        PermissionWatcher(base)
         ask_record = None
         for _ in range(6):
             ask_record = await await_ask(bus, sid_b, ask_b0, WAIT_ASK_SECONDS)
@@ -260,7 +259,7 @@ async def main() -> int:
                 text_b, notes_b, done_b = await asyncio.wait_for(
                     turn_task, POST_REPLY_WAIT
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 text_b, notes_b, done_b = "", ["timeout"], False
             fetched = await _fetch_text(base, sid_b)
             joined = text_b + fetched
@@ -312,7 +311,7 @@ async def main() -> int:
                 else:
                     ok = False
                     print("FAIL scene C: content present despite reject")
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 ok = False
                 print("FAIL scene C (turn did not abort after reject)")
             text_c, notes_c, done_c = text_c, notes_c, done_c

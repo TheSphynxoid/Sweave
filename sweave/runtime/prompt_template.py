@@ -59,9 +59,10 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
+from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +107,7 @@ def has_template_vars(text: str) -> bool:
 def render_prompt_template(text: str, context: Mapping[str, Any]) -> str:
     """Substitute ``{{var}}`` from *context*; unknown names stay verbatim."""
 
-    def _replace(match: "re.Match[str]") -> str:
+    def _replace(match: re.Match[str]) -> str:
         name = match.group(1)
         if name not in context:
             return match.group(0)

@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Initialize Hindsight memory backend"""
 
-import asyncio
 import os
 import subprocess
 import sys
-from pathlib import Path
+
 import typer
 from rich.console import Console
 
@@ -22,7 +21,7 @@ def init(
     reranker_provider: str = typer.Option("openai", "--reranker", help="Reranker provider: openai, cohere, tei, local"),
 ):
     """Initialize Hindsight memory backend."""
-    
+
     if mode == "cloud":
         if not api_key:
             api_key = typer.prompt("Hindsight Cloud API key")
@@ -42,14 +41,14 @@ def _init_cloud(api_key: str):
 def _init_docker(mode: str, openai_key: str, embeddings_provider: str, reranker_provider: str):
     """Initialize Hindsight via Docker."""
     image = "ghcr.io/vectorize-io/hindsight:latest" if mode == "docker_full" else "ghcr.io/vectorize-io/hindsight:slim"
-    
+
     # Check Docker
     try:
         subprocess.run(["docker", "--version"], capture_output=True, check=True)
     except Exception:
         console.print("[red]Docker not found. Please install Docker first.[/red]")
         sys.exit(1)
-    
+
     # Build docker run command
     env = {}
     if openai_key:
@@ -60,10 +59,10 @@ def _init_docker(mode: str, openai_key: str, embeddings_provider: str, reranker_
         env["HINDSIGHT_API_LLM_API_KEY"] = os.environ["OPENAI_API_KEY"]
         env["HINDSIGHT_API_EMBEDDINGS_API_KEY"] = os.environ["OPENAI_API_KEY"]
         env["HINDSIGHT_API_RERANKER_API_KEY"] = os.environ["OPENAI_API_KEY"]
-    
+
     env["HINDSIGHT_API_EMBEDDINGS_PROVIDER"] = embeddings_provider
     env["HINDSIGHT_API_RERANKER_PROVIDER"] = reranker_provider
-    
+
     cmd = [
         "docker", "run", "-d",
         "--name", "sweave-hindsight",
@@ -71,12 +70,12 @@ def _init_docker(mode: str, openai_key: str, embeddings_provider: str, reranker_
         "-p", "9999:9999",
         "-v", "sweave-hindsight-data:/home/hindsight/.pg0",
     ]
-    
+
     for k, v in env.items():
         cmd.extend(["-e", f"{k}={v}"])
-    
+
     cmd.append(image)
-    
+
     console.print(f"Starting Hindsight {mode} container...")
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -93,7 +92,7 @@ def _init_embedded(openai_key: str, embeddings_provider: str, reranker_provider:
     """Initialize embedded Hindsight."""
     console.print("[green]Embedded Hindsight (hindsight-all-slim) selected[/green]")
     console.print("Ensure you have installed: pip install hindsight-all-slim")
-    
+
     if openai_key:
         os.environ["OPENAI_API_KEY"] = openai_key
     elif not os.environ.get("OPENAI_API_KEY"):
@@ -126,12 +125,18 @@ def status():
             console.print("[yellow]No Docker container running[/yellow]")
     except Exception:
         console.print("[red]Docker not available[/red]")
-    
-    # Check embedded
+
+    # Check embedded. find_spec, not `import hindsight_client`: an
+    # availability probe should not execute the package it probes.
+    from importlib.util import find_spec
+
     try:
-        import hindsight_client
+        installed = find_spec("hindsight_client") is not None
+    except (ImportError, ValueError):
+        installed = False
+    if installed:
         console.print("[green]hindsight-client installed[/green]")
-    except ImportError:
+    else:
         console.print("[yellow]hindsight-client not installed[/yellow]")
 
 

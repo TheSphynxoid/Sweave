@@ -521,7 +521,6 @@ async def lifespan(app: FastAPI):
     # questions wait indefinitely until answered or skipped.
     from sweave.runtime.escalation import EscalationStore
     from sweave.web.routers.delegations import (
-        _all_stores,
         make_attention_flagger,
     )
 
@@ -744,18 +743,44 @@ async def websocket_endpoint(websocket: WebSocket):
 
 from sweave.web.routers import (
     agents as _agents_router,
+)
+from sweave.web.routers import (
     config as _config_router,
+)
+from sweave.web.routers import (
     credentials as _credentials_router,
+)
+from sweave.web.routers import (
     delegations as _delegations_router,
+)
+from sweave.web.routers import (
     engine as _engine_router,
+)
+from sweave.web.routers import (
     fs as _fs_router,
+)
+from sweave.web.routers import (
     mcp as _mcp_router,
+)
+from sweave.web.routers import (
     memory as _memory_router,
+)
+from sweave.web.routers import (
     projects as _projects_router,
+)
+from sweave.web.routers import (
     specialists as _specialists_router,
+)
+from sweave.web.routers import (
     stats as _stats_router,
+)
+from sweave.web.routers import (
     tasks as _tasks_router,
+)
+from sweave.web.routers import (
     version as _version_router,
+)
+from sweave.web.routers import (
     worktrees as _worktrees_router,
 )
 

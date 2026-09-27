@@ -49,14 +49,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
-from sweave.projects import ProjectManager, SESSION_MODES, Session
 from sweave.chat import titling as titling_mod
 from sweave.chat.envelope import build_turn_envelope, envelope_facts
+from sweave.projects import SESSION_MODES, ProjectManager
 from sweave.runtime.agent_permission import orchestrator_mode_notice
 from sweave.runtime.delegation_store import (
     CANCELLED_BY_USER_ERROR,
@@ -2908,7 +2909,7 @@ class ChatLoop:
                 asyncio.gather(task, return_exceptions=True),
                 timeout=30.0,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning(
                 "ChatLoop: turn task did not settle after cancel of %s",
                 delegation_id,
@@ -4130,16 +4131,16 @@ class ChatLoop:
         # this in a ChatDeltaCoalescer so the WS publishes
         # coalesced chat.delta events. None = no streaming (the
         # pre-M1.8 path: full text arrives on message.added).
-        on_chunk: "Callable[[str], Any] | None" = None,
+        on_chunk: Callable[[str], Any] | None = None,
         # Thinking capture: mirrors on_chunk for reasoning parts.
         # The chat loop wraps this in a second coalescer emitting
         # chat.thinking events; the full text is persisted on the
         # assistant message metadata (see _finalise_turn).
-        on_reasoning: "Callable[[str], Any] | None" = None,
+        on_reasoning: Callable[[str], Any] | None = None,
         # Tool transparency: one normalized event per tool transition;
         # the loop forwards these as chat.tool WS events + persists
         # them on the assistant message metadata (see _finalise_turn).
-        on_tool: "Callable[[dict[str, Any]], Any] | None" = None,
+        on_tool: Callable[[dict[str, Any]], Any] | None = None,
         # Per-turn scope (two-file config ruling): timeout bound,
         # retry budget, and project harness tier for THIS turn's
         # project. None = the loop singletons (legacy/tests).
@@ -4248,7 +4249,7 @@ class ChatLoop:
                     return await asyncio.wait_for(
                         asyncio.shield(task), timeout=remaining
                     )
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # Corpse guard (supervisor step 1, incident
                     # f774d84b — same nested clocks on the chat path):
                     # collect a finished task instead of cancelling

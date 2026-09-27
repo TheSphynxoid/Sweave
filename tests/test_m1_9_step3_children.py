@@ -12,7 +12,6 @@ import shutil as _shutil
 import subprocess
 from pathlib import Path
 
-
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SWEAVE_WEB = _REPO_ROOT / "sweave-web"
 

@@ -10,7 +10,6 @@ parse; the parser lives in scripts/m1_12_permission_wire_probe.py
 
 from __future__ import annotations
 
-import asyncio
 import json
 import sys
 from pathlib import Path

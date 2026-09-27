@@ -136,8 +136,8 @@ def _build_opencode_with_chunks(chunks: list[str]):
     stream() to serve our canned multi-chunk response. The harness's
     reading code (the part under test) is unchanged.
     """
-    from sweave.harness.opencode import OpenCodeHarness
     from sweave.harness.base import AgentSpec
+    from sweave.harness.opencode import OpenCodeHarness
 
     spec = AgentSpec(
         name="trace-test",
@@ -201,7 +201,6 @@ async def test_tool_parts_capture_full_lifecycle_pending_running_completed(trace
     three events keyed by callID. The harness snapshots by callID
     (replace semantics) so the trace sees the final state per tool.
     """
-    from sweave.harness.opencode import OpenCodeProcess
     from sweave.harness.base import Message
     from sweave.runtime.trace_log import TraceLog
 
@@ -256,7 +255,6 @@ async def test_tool_parts_capture_full_lifecycle_pending_running_completed(trace
 async def test_tool_parts_failure_emits_tool_failed_not_completed(trace_dir):
     """A tool state ``status == 'error'`` emits ``tool.failed`` (NOT
     ``tool.completed``) and surfaces the error string verbatim."""
-    from sweave.harness.opencode import OpenCodeProcess
     from sweave.harness.base import Message
     from sweave.runtime.trace_log import TraceLog
 
@@ -296,7 +294,6 @@ async def test_step_start_and_finish_emit_step_boundary_event(trace_dir):
     """step-start + step-finish parts emit a single ``step.boundary``
     event carrying the tokens breakdown + reason + the step-finish
     cost."""
-    from sweave.harness.opencode import OpenCodeProcess
     from sweave.harness.base import Message
     from sweave.runtime.trace_log import TraceLog
 
@@ -341,7 +338,6 @@ async def test_per_turn_tokens_used_event_is_emitted(trace_dir):
     """The per-turn ``tokens_used`` event aggregates token usage across
     all step-finish parts in this turn. It is emitted exactly once per
     turn (after the terminal)."""
-    from sweave.harness.opencode import OpenCodeProcess
     from sweave.harness.base import Message
     from sweave.runtime.trace_log import TraceLog
 
@@ -393,7 +389,6 @@ async def test_per_turn_tokens_used_event_is_emitted(trace_dir):
 async def test_reasoning_parts_are_skipped_by_default(trace_dir):
     """Reasoning parts default OFF (they stay in the engine's session
     but don't bloat the JSONL). ``trace_reasoning=True`` includes them."""
-    from sweave.harness.opencode import OpenCodeProcess
     from sweave.harness.base import Message
     from sweave.runtime.trace_log import TraceLog
 
@@ -414,8 +409,8 @@ async def test_reasoning_parts_are_skipped_by_default(trace_dir):
 async def test_reasoning_parts_are_captured_when_trace_reasoning_enabled(trace_dir):
     """With ``trace_reasoning=True`` on the harness, reasoning parts
     emit ``reasoning`` events with the raw text."""
-    from sweave.harness.opencode import OpenCodeHarness
     from sweave.harness.base import AgentSpec, Message
+    from sweave.harness.opencode import OpenCodeHarness
     from sweave.runtime.trace_log import TraceLog
 
     chunks = _parts_model_stream(
@@ -465,7 +460,6 @@ async def test_terminal_only_with_completed_and_finish(trace_dir):
     declared, and the harness surfaces an explicit empty-response
     error.
     """
-    from sweave.harness.opencode import OpenCodeProcess
     from sweave.harness.base import Message
     from sweave.runtime.trace_log import TraceLog
 
@@ -486,7 +480,6 @@ async def test_terminal_only_with_completed_and_finish(trace_dir):
 async def test_terminal_with_completed_and_finish_returns_success(trace_dir):
     """A response with parts AND ``info.time.completed`` AND
     ``info.finish`` is the success path. Result text is joined."""
-    from sweave.harness.opencode import OpenCodeProcess
     from sweave.harness.base import Message
     from sweave.runtime.trace_log import TraceLog
 
@@ -518,7 +511,6 @@ async def test_no_error_part_branch_removes_dead_handling(trace_dir):
     The reader must not interpret a non-existent part type as a
     failure. We exercise the inverse: a parts-only response with
     info.error set surfaces verbatim, NOT a per-part error."""
-    from sweave.harness.opencode import OpenCodeProcess
     from sweave.harness.base import Message
     from sweave.runtime.trace_log import TraceLog
 
@@ -552,7 +544,6 @@ async def test_text_only_stream_unchanged_from_pre_m1_9(trace_dir):
     """A text-only response (no tool parts, no step boundaries) with
     a proper terminal returns success with the joined text. This
     pins the no-behaviour-change guarantee called out in the plan."""
-    from sweave.harness.opencode import OpenCodeProcess
     from sweave.harness.base import Message
     from sweave.runtime.trace_log import TraceLog
 
@@ -577,7 +568,6 @@ async def test_multi_tool_stream_full_audit_trail(trace_dir):
     """A realistic multi-tool turn: 2 tools (one OK, one error), a
     step boundary, a per-turn tokens_used event, and a terminal.
     The trace must capture all events in order with no gaps."""
-    from sweave.harness.opencode import OpenCodeProcess
     from sweave.harness.base import Message
     from sweave.runtime.trace_log import TraceLog
 

@@ -1,22 +1,22 @@
 from .base import (
-    Harness,
-    AgentSpec,
     AgentProcess,
-    Message,
     AgentResult,
-    harness_registry,
+    AgentSpec,
+    Harness,
     HarnessRegistry,
+    Message,
+    harness_registry,
 )
-from .opencode import OpenCodeHarness, OpenCodeProcess
-from .engine import SweaveEngineHarness, SweaveEngineProcess
 from .detect import (
     HarnessInfo,
-    detect_opencode,
+    detect_all_harnesses,
     detect_claude_code,
     detect_codex,
-    detect_all_harnesses,
+    detect_opencode,
     get_opencode_models,
 )
+from .engine import SweaveEngineHarness, SweaveEngineProcess
+from .opencode import OpenCodeHarness, OpenCodeProcess
 
 __all__ = [
     "Harness",

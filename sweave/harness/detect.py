@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from sweave.platform import creationflags_no_window
 
@@ -21,7 +21,7 @@ class HarnessInfo:
     version: Optional[str] = None
     providers: list[str] = None
     models: list[str] = None
-    
+
     def __post_init__(self):
         if self.providers is None:
             self.providers = []
@@ -37,15 +37,15 @@ async def detect_opencode() -> HarnessInfo:
         command="opencode",
         available=False,
     )
-    
+
     # Check if opencode command exists
     opencode_path = shutil.which("opencode")
     if not opencode_path:
         return info
-    
+
     info.available = True
     info.command = opencode_path
-    
+
     # Get version
     try:
         result = await asyncio.to_thread(
@@ -60,7 +60,7 @@ async def detect_opencode() -> HarnessInfo:
             info.version = result.stdout.strip()
     except Exception:
         pass
-    
+
     # Get providers and models from OpenCode config. ``models`` is
     # the flat QUALIFIED list (provider/model) the pickers consume;
     # ``providers`` is just the provider names.
@@ -74,7 +74,7 @@ async def detect_opencode() -> HarnessInfo:
         info.providers = list(models.keys())
     except Exception:
         pass
-    
+
     return info
 
 
@@ -86,14 +86,14 @@ async def detect_claude_code() -> HarnessInfo:
         command="claude",
         available=False,
     )
-    
+
     claude_path = shutil.which("claude")
     if not claude_path:
         return info
-    
+
     info.available = True
     info.command = claude_path
-    
+
     try:
         result = await asyncio.to_thread(
             subprocess.run,
@@ -107,7 +107,7 @@ async def detect_claude_code() -> HarnessInfo:
             info.version = result.stdout.strip()
     except Exception:
         pass
-    
+
     return info
 
 
@@ -119,14 +119,14 @@ async def detect_codex() -> HarnessInfo:
         command="codex",
         available=False,
     )
-    
+
     codex_path = shutil.which("codex")
     if not codex_path:
         return info
-    
+
     info.available = True
     info.command = codex_path
-    
+
     try:
         result = await asyncio.to_thread(
             subprocess.run,
@@ -140,7 +140,7 @@ async def detect_codex() -> HarnessInfo:
             info.version = result.stdout.strip()
     except Exception:
         pass
-    
+
     return info
 
 
@@ -152,31 +152,31 @@ async def detect_all_harnesses() -> list[HarnessInfo]:
         detect_codex(),
         return_exceptions=True,
     )
-    
+
     harnesses = []
     for result in results:
         if isinstance(result, HarnessInfo) and result.available:
             harnesses.append(result)
-    
+
     return harnesses
 
 
 async def get_opencode_models() -> dict[str, list[str]]:
     """Get available models from OpenCode's provider config."""
     models = {}
-    
+
     # Try opencode.json first (main config)
     config_paths = [
         Path.home() / ".config" / "opencode" / "opencode.json",
         Path.home() / ".config" / "opencode" / "opencode.jsonc",
     ]
-    
+
     for config_path in config_paths:
         if config_path.exists():
             try:
                 with open(config_path) as f:
                     config = json.load(f)
-                
+
                 # OpenCode stores providers under "provider" key
                 providers = config.get("provider", {})
                 for provider_name, provider_config in providers.items():
@@ -188,7 +188,7 @@ async def get_opencode_models() -> dict[str, list[str]]:
                                 models[f"{provider_name}"] = model_names
             except Exception:
                 continue
-    
+
     return models
 
 
@@ -200,11 +200,11 @@ if __name__ == "__main__":
             print(f"  {h.display_name} ({h.name}): {h.version or 'unknown'} - {h.command}")
             if h.providers:
                 print(f"    Providers: {', '.join(h.providers)}")
-        
+
         models = await get_opencode_models()
         if models:
             print("\nOpenCode models by provider:")
             for provider, model_list in models.items():
                 print(f"  {provider}: {', '.join(model_list)}")
-    
+
     asyncio.run(main())

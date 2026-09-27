@@ -2,28 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import os
-import uuid
 from pathlib import Path
-from typing import Any
 
 import typer
 from rich.console import Console
-from rich.table import Table
 from rich.panel import Panel
 from rich.syntax import Syntax
+from rich.table import Table
 
 from sweave.config.manager import ConfigManager
-from sweave.config.schemas import SweaveConfig
-from sweave.harness.base import harness_registry, Message
-from sweave.router.router import RuleRouter
-from sweave.workspace.manager import WorktreeManager
-from sweave.tools import (
-    RouteTaskTool,
-    DelegateTaskTool,
-    WorktreeTool,
-    MemoryTool,
-)
 from sweave.memory.backends import MemoryFactory
+from sweave.router.router import RuleRouter
+from sweave.tools import (
+    DelegateTaskTool,
+)
+from sweave.workspace.manager import WorktreeManager
 
 app = typer.Typer(
     name="sweave",
@@ -51,9 +44,9 @@ def run(
     model: str = typer.Option(None, "--model", "-m", help="Override model for this task"),
 ):
     """Run a task through the orchestrator."""
-    config = config_manager.get()
+    config_manager.get()
     console.print(Panel(f"[bold]Task:[/bold] {task}", title="Sweave Run"))
-    
+
     asyncio.run(_run_task(task, agent, model))
 
 
@@ -63,7 +56,7 @@ async def _run_task(task: str, agent_override: str | None, model_override: str |
     router = RuleRouter(config_manager)
     worktree_manager = WorktreeManager(config.git.worktree_base)
     delegate_tool = DelegateTaskTool(config_manager, worktree_manager)
-    
+
     # Route task
     if agent_override:
         decision = router._llm_fallback(task)
@@ -72,16 +65,16 @@ async def _run_task(task: str, agent_override: str | None, model_override: str |
         console.print(f"[yellow]Forced agent:[/yellow] {agent_override}")
     else:
         decision = router.route(task)
-    
+
     console.print(f"[green]Routing:[/green] {decision.agent} ({decision.model}) - {decision.reasoning}")
-    
+
     # Delegate task
     result = await delegate_tool.execute(
         agent=decision.agent,
         task=task,
         model=model_override or decision.model,
     )
-    
+
     if result.success:
         console.print(Panel(result.output, title=f"[green]Result from {result.agent}[/green]"))
     else:
@@ -206,7 +199,7 @@ def worktree(
 ):
     """Manage git worktrees."""
     worktree_manager = WorktreeManager(config_manager.get().git.worktree_base)
-    
+
     if list_:
         _list_worktrees(worktree_manager)
     elif clean:
@@ -220,16 +213,16 @@ def worktree(
 def _list_worktrees(manager: WorktreeManager):
     """List all worktrees."""
     worktrees = manager.list_worktrees()
-    
+
     table = Table(title="Active Worktrees")
     table.add_column("Path", style="cyan")
     table.add_column("Branch", style="green")
     table.add_column("Task ID", style="yellow")
     table.add_column("Agent", style="blue")
-    
+
     for wt in worktrees:
         table.add_row(str(wt.path), wt.branch, wt.task_id, wt.agent_name)
-    
+
     console.print(table)
 
 
@@ -248,10 +241,10 @@ def _create_pr(manager: WorktreeManager, value: str):
     if ":" not in value:
         console.print("[red]Format: task_id:agent[/red]")
         return
-    
+
     task_id, agent = value.split(":", 1)
     config = config_manager.get()
-    
+
     url = manager.create_pr(
         task_id=task_id,
         agent_name=agent,
@@ -260,7 +253,7 @@ def _create_pr(manager: WorktreeManager, value: str):
         base_branch=config.git.pr_base_branch,
         token=config.git.token,
     )
-    
+
     if url:
         console.print(f"[green]PR created:[/green] {url}")
     else:
@@ -290,7 +283,7 @@ def _init_memory(mode: str):
     config = config_manager.get()
     config.memory.hindsight.mode = mode  # type: ignore
     config_manager.enable_hot_reload()
-    
+
     memory = MemoryFactory.create(config.memory)
     asyncio.run(_check_memory(memory))
     console.print(f"[green]Memory backend initialized: {mode}[/green]")
@@ -310,9 +303,9 @@ def _recall_memory(query: str):
     config = config_manager.get()
     memory = MemoryFactory.create(config.memory)
     bank_id = config.memory.hindsight.bank_id
-    
+
     results = asyncio.run(memory.recall(query, bank_id))
-    
+
     if results:
         for i, mem in enumerate(results):
             console.print(Panel(mem.content, title=f"Memory {i+1}"))
@@ -325,7 +318,7 @@ def _reflect_memory(query: str):
     config = config_manager.get()
     memory = MemoryFactory.create(config.memory)
     bank_id = config.memory.hindsight.bank_id
-    
+
     result = asyncio.run(memory.reflect(query, bank_id))
     console.print(Panel(result, title="Reflection"))
 
@@ -337,7 +330,7 @@ def route(
     """Show routing decision for a task."""
     router = RuleRouter(config_manager)
     decision = router.route(task)
-    
+
     console.print(Panel(
         f"Agent: [cyan]{decision.agent}[/cyan]\n"
         f"Model: [green]{decision.model}[/green]\n"
@@ -364,16 +357,16 @@ def rules(
 def _list_rules():
     """List routing rules."""
     routing = config_manager.get_routing()
-    
+
     table = Table(title="Routing Rules")
     table.add_column("#", style="dim")
     table.add_column("Pattern", style="cyan")
     table.add_column("Agent", style="green")
     table.add_column("Model", style="yellow")
-    
+
     for i, rule in enumerate(routing.routes):
         table.add_row(str(i+1), rule.pattern, rule.agent, rule.model or "-")
-    
+
     table.add_row("-", f"fallback: {routing.fallback}", "-", "-")
     console.print(table)
 
@@ -384,11 +377,11 @@ def _add_rule(value: str):
     if len(parts) < 2:
         console.print("[red]Format: pattern|agent|model[/red]")
         return
-    
+
     pattern = parts[0].strip()
     agent = parts[1].strip()
     model = parts[2].strip() if len(parts) > 2 else None
-    
+
     config_manager.add_routing_rule(pattern, agent, model)
     console.print(f"[green]Added rule:[/green] {pattern} -> {agent} ({model or 'default'})")
 
@@ -397,7 +390,7 @@ def _add_rule(value: str):
 def doctor():
     """Check system dependencies."""
     console.print("[bold]Sweave Doctor[/bold]\n")
-    
+
     checks = [
         ("Python >=3.11", True),
         ("OpenCode", _check_opencode()),
@@ -406,14 +399,14 @@ def doctor():
         ("Docker", _check_docker()),
         ("Hindsight (embedded)", _check_hindsight_embedded()),
     ]
-    
+
     table = Table()
     table.add_column("Dependency", style="cyan")
     table.add_column("Status", style="green")
-    
+
     for name, status in checks:
         table.add_row(name, "[green]OK[/green]" if status else "[red]FAIL[/red]")
-    
+
     console.print(table)
 
 
@@ -454,10 +447,13 @@ def _check_docker() -> bool:
 
 
 def _check_hindsight_embedded() -> bool:
+    # find_spec, not `import hindsight_client`: an availability probe
+    # should not execute the package it is probing.
+    from importlib.util import find_spec
+
     try:
-        import hindsight_client
-        return True
-    except ImportError:
+        return find_spec("hindsight_client") is not None
+    except (ImportError, ValueError):
         return False
 
 
@@ -500,7 +496,7 @@ def _show_config():
 def _validate_config():
     """Validate configuration."""
     try:
-        config = config_manager.get()
+        config_manager.get()
         console.print("[green]Configuration valid[/green]")
     except Exception as e:
         console.print(f"[red]Configuration invalid:[/red] {e}")
@@ -514,10 +510,10 @@ def web(
 ):
     """Start the Sweave web server."""
     config = config_manager.get()
-    
+
     bind_host = host or config.server.host
     bind_port = port or config.server.port
-    
+
     console.print(Panel(
         f"[bold]Starting Sweave Web Server[/bold]\n"
         f"Host: [cyan]{bind_host}[/cyan]\n"
@@ -526,7 +522,7 @@ def web(
         title="Sweave Web",
         border_style="purple"
     ))
-    
+
     # Step 4: tell in-process children (notably the sweave-engine
     # sidecar) where THIS server listens. sweave.js prefers
     # SWEAVE_API_URL over SWEAVE_HOST/PORT, so an explicit operator
@@ -557,23 +553,24 @@ def harness(
 def _list_harnesses(detect: bool):
     """List available harnesses."""
     import asyncio
+
     from sweave.harness import detect_all_harnesses, get_opencode_models
-    
+
     console.print("[bold]Detecting harnesses...[/bold]")
     harnesses = asyncio.run(detect_all_harnesses())
-    
+
     if not harnesses:
         console.print("[yellow]No harnesses detected[/yellow]")
         console.print("Install OpenCode, Claude Code, or Codex to get started")
         return
-    
+
     table = Table(title="Available Harnesses")
     table.add_column("Name", style="cyan")
     table.add_column("Display Name", style="green")
     table.add_column("Command", style="yellow")
     table.add_column("Version", style="blue")
     table.add_column("Providers", style="magenta")
-    
+
     for h in harnesses:
         table.add_row(
             h.name,
@@ -582,9 +579,9 @@ def _list_harnesses(detect: bool):
             h.version or "unknown",
             ", ".join(h.providers) if h.providers else "unknown",
         )
-    
+
     console.print(table)
-    
+
     # Show OpenCode models if available
     if any(h.name == "opencode" for h in harnesses):
         models = asyncio.run(get_opencode_models())
@@ -751,6 +748,7 @@ def tail(delegation_id: str = typer.Argument(..., help="Delegation id to follow"
     Streams new lines as they're appended. Press Ctrl+C to stop.
     """
     import asyncio as _asyncio
+
     from sweave.cli.tail import follow_trace
 
     path = Path.home() / ".sweave" / "traces" / f"{delegation_id}.jsonl"
@@ -783,6 +781,7 @@ def watch():
     async def _one_iteration() -> int:
         """Poll once. Returns the number of delegations seen."""
         import httpx as _httpx
+
         from sweave.mcp import _sweave_base_url
 
         base = _sweave_base_url()

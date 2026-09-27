@@ -49,12 +49,15 @@ class _Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_POST(self):
+        # Always drain the body: an unread body stays in the socket buffer and
+        # the next keep-alive request on this connection parses as
+        # `{"model":...}POST` -> 501 (the phantom provider-stub failure).
+        req = self._read_json()
         if self.path == "/chat/completions":
-            body = self._read_json()
             HITS.append(
                 {
                     "auth": self.headers.get("Authorization", ""),
-                    "model": body.get("model", ""),
+                    "model": req.get("model", ""),
                 }
             )
             self.close_connection = True
@@ -80,6 +83,7 @@ class _Handler(BaseHTTPRequestHandler):
             except (ConnectionResetError, BrokenPipeError):
                 pass
             return
+        HITS.append({"transport_attempt": self.path})
         body = json.dumps({"error": "stub: unknown POST " + self.path}).encode()
         self.send_response(404)
         self.send_header("Content-Type", "application/json")
@@ -185,31 +189,49 @@ async def test_zen_free_model_turn(sidecar, stub_url):
 
 
 @needs_node
-async def test_zen_gpt_flavor_rejected(sidecar, stub_url):
+async def test_zen_gpt_flavor_names_its_transport(sidecar, stub_url):
+    """A responses-flavor model IS called on /responses; a gateway
+    that does not serve it fails loud naming the transport.
+
+    Was named ``..._rejected_before_provider``/``..._rejected`` and
+    asserted ``HITS == []``, implying a turn-start rejection with no
+    provider hit. There is no such gate for an implemented transport:
+    the request goes out and the gateway answers. It passed for the
+    wrong reason — the stub 404s and the flavor name leaked in
+    through the URL. See the go twin for the longer version.
+    """
     HITS.clear()
     from sweave.harness.engine import SweaveEngineHarness
 
     proc = await SweaveEngineHarness().spawn(_spec("opencode/gpt-5.4-mini"))
     result = await proc.send(_message("hi"), trace=_Trace())
     assert not result.success
-    assert "responses" in (result.error or "")
-    assert HITS == []
+    error = result.error or ""
+    assert "responses transport" in error, error
+    assert "POST /responses" in error, error
+    assert HITS == [{"transport_attempt": "/responses"}], HITS
 
 
 @needs_node
-async def test_zen_claude_flavor_rejected(sidecar, stub_url):
+async def test_zen_claude_flavor_names_its_transport(sidecar, stub_url):
+    """Claude is a messages-flavor model: called on /messages, and a
+    gateway without that endpoint fails loud naming the transport."""
     HITS.clear()
     from sweave.harness.engine import SweaveEngineHarness
 
     proc = await SweaveEngineHarness().spawn(_spec("opencode/claude-sonnet-4-5"))
     result = await proc.send(_message("hi"), trace=_Trace())
     assert not result.success
-    assert "messages" in (result.error or "")
-    assert HITS == []
+    error = result.error or ""
+    assert "messages transport" in error, error
+    assert "POST /messages" in error, error
+    assert HITS == [{"transport_attempt": "/messages"}], HITS
 
 
 @needs_node
-async def test_zen_gemini_flavor_rejected(sidecar, stub_url):
+async def test_zen_gemini_flavor_rejected_before_provider(sidecar, stub_url):
+    """The google flavor has NO transport, so this one IS a real
+    turn-start rejection: named, and the provider is never called."""
     HITS.clear()
     from sweave.harness.engine import SweaveEngineHarness
 

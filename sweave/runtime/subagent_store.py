@@ -30,7 +30,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
-
 MAX_RUNS = 500
 
 # Closed sets (kept as Literal types so static checkers catch typos).
@@ -93,7 +92,7 @@ class SubAgentRunStore:
     def __init__(self, max_runs: int = MAX_RUNS) -> None:
         if max_runs <= 0:
             raise ValueError("max_runs must be positive")
-        self._records: "OrderedDict[str, SubAgentRun]" = OrderedDict()
+        self._records: OrderedDict[str, SubAgentRun] = OrderedDict()
         self._max = max_runs
         self._lock = asyncio.Lock()
 

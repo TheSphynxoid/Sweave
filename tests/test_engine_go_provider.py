@@ -7,13 +7,14 @@ quota, no network — the live probe (ox-alpha-free, $0) is a
 separate, user-approved step.
 
 Covers: chat-flavor turn (Bearer key, model id passthrough,
-tokens_used), messages-flavor loud rejection at turn start (no
-provider hit), auth_missing with no credential anywhere,
-explicit-key-beats-store order. Responses-flavor routing lives in
-test_engine_responses.py (the old rejection test for it was
-deleted when the responses transport landed — its premise is false
-now, and it hung the file: the sidecar attempted /responses
-against this stub, which only speaks /chat/completions).
+tokens_used), a gateway that does not serve a model's mapped
+transport failing loud with that transport named, auth_missing with
+no credential anywhere, explicit-key-beats-store order.
+Responses-flavor routing lives in test_engine_responses.py (the old
+rejection test for it was deleted when the responses transport landed
+— its premise is false now, and it hung the file: the sidecar
+attempted /responses against this stub, which only speaks
+/chat/completions).
 """
 
 from __future__ import annotations
@@ -59,13 +60,16 @@ class _Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_POST(self):
+        # Always drain the body: an unread body stays in the socket buffer and
+        # the next keep-alive request on this connection parses as
+        # `{"model":...}POST` -> 501 (the phantom provider-stub failure).
+        req = self._read_json()
         if self.path == "/chat/completions":
-            body = self._read_json()
             HITS.append(
                 {
                     "auth": self.headers.get("Authorization", ""),
-                    "model": body.get("model", ""),
-                    "stream": body.get("stream"),
+                    "model": req.get("model", ""),
+                    "stream": req.get("stream"),
                     "user_agent": self.headers.get("User-Agent", ""),
                     "session": self.headers.get("x-opencode-session", ""),
                 }
@@ -93,6 +97,7 @@ class _Handler(BaseHTTPRequestHandler):
             except (ConnectionResetError, BrokenPipeError):
                 pass
             return
+        HITS.append({"transport_attempt": self.path})
         body = json.dumps({"error": "stub: unknown POST " + self.path}).encode()
         self.send_response(404)
         self.send_header("Content-Type", "application/json")
@@ -214,15 +219,30 @@ async def test_go_validated_client_headers_stable(sidecar, stub_url):
 
 
 @needs_node
-async def test_go_messages_flavor_rejected_before_provider(sidecar, stub_url):
+async def test_go_messages_flavor_names_its_transport(sidecar, stub_url):
+    """A messages-flavor model IS called on /messages, and a gateway
+    that does not serve it fails loud naming the transport.
+
+    The test used to be named ``..._rejected_before_provider`` and
+    asserted ``HITS == []``, which read as a turn-start rejection with
+    no provider hit. There is no such gate: the messages transport is
+    implemented, so the request goes out and the gateway answers. It
+    passed for the wrong reason — the stub 404s on /messages and the
+    word "messages" leaked in through the URL. The engine now names the
+    transport in the error (retry.js providerHttpError is the single
+    owner), which is the property worth pinning.
+    """
     HITS.clear()
     from sweave.harness.engine import SweaveEngineHarness
 
     proc = await SweaveEngineHarness().spawn(_spec("opencode-go/minimax-m3"))
     result = await proc.send(_message("hi"), trace=_Trace())
     assert not result.success
-    assert "messages" in (result.error or "")
-    assert HITS == []
+    error = result.error or ""
+    assert "messages transport" in error, error
+    assert "POST /messages" in error, error
+    # The provider was called, on the path its flavor maps to.
+    assert HITS == [{"transport_attempt": "/messages"}], HITS
 
 
 @needs_node

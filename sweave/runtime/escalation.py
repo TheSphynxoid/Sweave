@@ -54,9 +54,10 @@ import logging
 import os
 import threading
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional, Union
+from typing import Any, Union
 
 logger = logging.getLogger(__name__)
 

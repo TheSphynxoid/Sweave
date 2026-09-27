@@ -466,7 +466,7 @@ class Delegation:
         return d
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Delegation":
+    def from_dict(cls, data: dict[str, Any]) -> Delegation:
         d = dict(data)
         # v1 -> v2 -> v3 -> v4 migration chain. v1 (M1.prep) is
         # missing every v2 field; v2 (M1.1) is missing every v3

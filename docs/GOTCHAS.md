@@ -281,7 +281,86 @@ gotchas land here — grouped by branch, not appended as a numbered list.
    violation that only explodes when a turn starts (caught by the
    ChatLab stream tests, not by idle renders).
 
-## Writing runtime tests
+## Provider stubs in engine tests: drain the body or the NEXT test 501s
+
+*(2026-09-27 — this cost two phantom "provider 501" failures that were carried
+as pre-existing for a week, and it is invisible from the failing test.)*
+
+Every `tests/test_engine_*.py` provider stub is a `BaseHTTPRequestHandler` on a
+`ThreadingHTTPServer`, and the REAL node sidecar talks to it. `protocol_version
+= "HTTP/1.1"` means **keep-alive**, and Node's fetch pools the connection, so
+one stub serves every request in the module.
+
+**The trap**: a stub shaped like
+
+```python
+def do_POST(self):
+    if self.path == "/chat/completions":
+        body = self._read_json()      # body read ONLY on the happy path
+        ...200 SSE...
+        return
+    self.send_response(404)          # unknown path: body never read
+```
+
+leaves the request body sitting in the socket buffer. The next request on that
+connection is then parsed as
+
+```
+{"model":"minimax-m3",...,"stream":true}POST /chat/completions HTTP/1.1
+```
+
+so `BaseHTTPRequestHandler` answers `501 Unsupported method ('{...}POST')`. The
+failing test is the one that ran *second*; the culprit is the one before it.
+
+- **Rule**: read the body once at the top of `do_POST`, unconditionally
+  (`req = self._read_json()`), and branch on `self.path` after. `tests/test_engine_tools.py`
+  and `test_engine_history_hygiene.py` already had it right — copy those.
+- **Symptom to recognise**: a provider test that passes alone, passes by node-id,
+  and fails inside its own file, with a 501 whose body is Python's default
+  `Error response` HTML page. The HTML means *your stub*, never the provider.
+- **The method name is hidden**: `sweave-engine` slices the error message to 500
+  chars and the Python error page is ~470, so `Unsupported method ('GET')` is
+  cut off. To see it, log the method in the stub (override `send_error`, or
+  implement `do_GET`/`do_PUT`/… and log) — do not guess from the status.
+- **Cheap repro**: the bug lives in the engine-harness/stub pair, not pytest.
+  Drive two turns through one sidecar by hand (a messages-flavor model, then a
+  chat-flavor one) and it reproduces in ~6 s, versus 84 s for the failing suite.
+
+## Reading checked-in text in tests on Windows (CRLF)
+
+*(2026-09-27 — a Windows-only red that read as a product drift for weeks.)*
+
+This repo has **no `.gitattributes`** and `core.autocrlf=true`, so every
+text file checks out CRLF on Windows. A test that imports a checked-in file raw
+(`import INDEX_HTML from "../../index.html?raw"`) and matches it with a regex
+containing `\n` **fails on Windows only** — here, the no-FOUC theme inline pin
+(`var PRESETS={...};\nvar DEFAULT_DARK`) went red while `tokens.ts` was perfectly
+in sync.
+
+- **Rule**: write `\r?\n` (or normalize the string) in any test regex that spans
+  a line break in a repo file. A `toContain` on a single line is safe; a
+  `\n`-anchored regex is not.
+- The repo-wide alternative (add `.gitattributes` with `* text=auto eol=lf`) is
+  **not** taken: it rewrites every file's line endings on the next commit. Not a
+  decision to make inside a bug fix.
+- Same trap applies to any "the generated file is in sync" pin.
+
+## Vitest: a green suite that exits 1
+
+*(2026-09-27 — `@pierre/diffs` + jsdom.)*
+
+`@pierre/diffs`' diff web component does `new CSSStyleSheet();
+sheet.replaceSync(css)` and `shadow.adoptedStyleSheets = [sheet]`. jsdom 24 has
+`CSSStyleSheet` (CSSOM) but **no** `replaceSync`/`replace`, and no
+`adoptedStyleSheets` anywhere. React surfaces the failure asynchronously, so it
+lands *after* the test that rendered it finished: the report says
+`504 passed`, one `Unhandled Error`, and **exit code 1**.
+
+That exit code is what breaks the repo gate: three Python tests shell
+`npm test` and assert `returncode == 0`, so one unhandled error fails three
+unrelated Python tests. Fix the environment, not the gate — the shims live in
+`sweave-web/src/test/setup.ts` next to the `ResizeObserver` one.
+
 
 1. **Tests that drive `SpecialistRuntime.run` end-to-end MUST set
    `SWEAVE_MOCK_OPENCODE=1`** (the existing seam) via a module-scoped autouse fixture.

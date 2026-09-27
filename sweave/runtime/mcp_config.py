@@ -222,7 +222,7 @@ def _root_globs(project_dir: Path, permission_roots: Any) -> list[Path]:
         roots.append(Path(project_dir) / ".worktrees")
     roots.append(Path(os.path.expanduser(_BUILTIN_ROOT_MARKER)))
     seen: set[str] = set()
-    if isinstance(permission_roots, (list, tuple)):
+    if isinstance(permission_roots, list | tuple):
         for raw in permission_roots:
             text = str(raw).strip()
             if not text:

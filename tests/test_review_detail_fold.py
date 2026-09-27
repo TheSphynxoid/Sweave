@@ -108,6 +108,7 @@ def test_detail_fold_degrades_without_record(tmp_path: Path):
 
 def _build_state(monkeypatch, tmp_path: Path):
     from pathlib import Path as PathCls
+
     from sweave.web import state as state_mod
 
     monkeypatch.setattr(PathCls, "home", classmethod(lambda cls: tmp_path))
@@ -165,3 +166,24 @@ def test_detail_endpoint_unknown_id_degrades(client: TestClient):
     body = r.json()
     assert body["record"] is None
     assert body["review_bundle"] is None
+
+
+def test_detail_price_fold_reads_the_record_model(client: TestClient):
+    """The price fold must see the record it prices.
+
+    It used to sit ABOVE the record lookup, so `record` was unbound,
+    the NameError was swallowed by the pricing-never-fails except, and
+    `price.model` silently degraded to null on every delegation. The
+    observable is `price["model"]`: price_for_events never raises and
+    always echoes the model it was handed, so a null there means the
+    fold never got one.
+    """
+    model = "opencode/ox-alpha-free"
+    r = client.post("/api/v2/tasks", json={"task": "x", "agent": "backend", "model": model})
+    assert r.status_code == 200, r.text
+    did = r.json()["delegation_id"]
+    detail = client.get(f"/api/delegations/{did}/detail")
+    assert detail.status_code == 200
+    price = detail.json()["price"]
+    assert price is not None
+    assert price["model"] == model

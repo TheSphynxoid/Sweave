@@ -192,12 +192,33 @@ export async function withProviderRetry(fn, opts = {}) {
   throw lastErr;
 }
 
-/** Normalize a non-OK fetch response into a retryable-shaped error. */
-export function providerHttpError(status, headers, bodyText) {
+/**
+ * Normalize a non-OK fetch response into a retryable-shaped error.
+ *
+ * The single owner of the provider-error shape: every transport
+ * (chat / responses / messages) reports through here, so a failure
+ * always names WHICH transport and endpoint failed. The inline
+ * copies that lived in messages.js / responses.js surfaced a bare
+ * status plus the gateway's raw body, which reads as "the provider
+ * broke" and loses the one fact that explains it.
+ *
+ * `ctx` = { provider, flavor, path, modelId } (all optional). The
+ * cause is deliberately NOT diagnosed: a 404 on /messages can mean
+ * either "this gateway has no such endpoint" or "no such model", and
+ * asserting one is a claim the reader cannot check.
+ */
+export function providerHttpError(status, headers, bodyText, ctx) {
   const text = String(bodyText || "").slice(0, 500);
-  const err = new Error(`provider ${status}: ${text}`);
+  const flavor = ctx && ctx.flavor;
+  let where = "";
+  if (flavor) {
+    where = ` on the ${flavor} transport (POST ${(ctx && ctx.path) || "?"})`;
+    if (ctx.modelId) where += `; model ${JSON.stringify(ctx.modelId)} is mapped to ${flavor}`;
+  }
+  const err = new Error(`provider ${status}${where}: ${text}`);
   err.status = status;
   err.headers = headers || null;
   err.body = text;
+  if (flavor) err.flavor = flavor;
   return err;
 }

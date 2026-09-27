@@ -32,7 +32,9 @@ function readInlineScript(): string {
 describe("no-FOUC inline script", () => {
   it("embeds every preset's mode + tokens exactly as tokens.ts defines them", () => {
     const script = readInlineScript();
-    const m = /var PRESETS=(\{.*?\});\nvar DEFAULT_DARK/s.exec(script);
+    // `\r?\n`: index.html is checked out CRLF on Windows (core.autocrlf, no
+    // .gitattributes), so a hardcoded \n made this pin Windows-only red.
+    const m = /var PRESETS=(\{.*?\});\r?\nvar DEFAULT_DARK/s.exec(script);
     expect(m).not.toBeNull();
     const embedded = JSON.parse(m![1]) as Record<
       string,

@@ -17,8 +17,6 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from sweave.runtime.delegation_store import Delegation, PerProjectDelegationStores
 from sweave.runtime.job_runner import JobRunner
 from sweave.runtime.trace_log import TraceLog

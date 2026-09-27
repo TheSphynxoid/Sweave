@@ -20,7 +20,6 @@ Two halves:
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 from typing import Any
 
@@ -48,8 +47,9 @@ def test_ask_human_tool_is_registered(monkeypatch):
     # Managed session: listing requires the provisioned env token
     # (unprovisioned servers list nothing — context-overhead gate).
     monkeypatch.setenv("SWEAVE_MCP_TOKEN", "test-token")
-    from sweave.mcp import _list_tools_handler
     from mcp.types import PaginatedRequestParams
+
+    from sweave.mcp import _list_tools_handler
 
     async def _list():
         return await _list_tools_handler(None, PaginatedRequestParams())
@@ -67,8 +67,9 @@ def test_ask_human_tool_schema(monkeypatch):
     ``caller_delegation_id`` is required (the asking delegation id,
     same pattern as ``defer``)."""
     monkeypatch.setenv("SWEAVE_MCP_TOKEN", "test-token")
-    from sweave.mcp import _list_tools_handler
     from mcp.types import PaginatedRequestParams
+
+    from sweave.mcp import _list_tools_handler
 
     async def _list():
         return await _list_tools_handler(None, PaginatedRequestParams())
@@ -92,9 +93,10 @@ def test_ask_human_returns_escalation_id_and_publishes_event(home_dir):
     """``ask_human`` posts to ``/api/delegations/{id}/escalate``,
     publishes ``specialist.escalated`` on the WS bus, returns an
     ``escalation_id`` the LLM can use to fetch the answer later."""
-    from sweave.mcp import _ask_human
     from mcp.types import CallToolRequestParams
+
     import sweave.mcp as mcp_mod
+    from sweave.mcp import _ask_human
 
     captured: list[tuple[str, dict[str, Any]]] = []
 
@@ -137,8 +139,9 @@ def test_ask_human_requires_question_and_caller_delegation_id(home_dir):
     rejection (isError=True) with a "rejected: <reason>" line. Same
     contract as ``defer``: a code-mode client branches on isError,
     a text-mode client reads the line."""
-    from sweave.mcp import _ask_human
     from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _ask_human
 
     def _req(args):
         return CallToolRequestParams(name="ask_human", arguments=args)
@@ -271,8 +274,8 @@ def test_delegation_record_has_needs_attention_flag(home_dir):
 def test_delegation_needs_attention_can_be_updated(home_dir):
     """The Delegation store's update path accepts the new field."""
     import asyncio
-    from pathlib import Path
-    from sweave.runtime.delegation_store import DelegationStore, Delegation
+
+    from sweave.runtime.delegation_store import Delegation, DelegationStore
 
     async def _run():
         store = DelegationStore(Path(home_dir))
@@ -300,10 +303,10 @@ def test_mcp_token_env_var_passes_to_sweave_server(home_dir):
     ``get_or_create_token()`` is the home-file reader; the runtime
     HTTP client (the auth header) reads from the env first to honour
     that seam. Pin the env-first behaviour."""
-    from sweave.mcp import _token_from_env_or_file
-
     # When the env var is set, it wins.
     import os
+
+    from sweave.mcp import _token_from_env_or_file
     os.environ["SWEAVE_MCP_TOKEN"] = "test-token-from-env"
     assert _token_from_env_or_file() == "test-token-from-env"
 
@@ -312,6 +315,7 @@ def test_mcp_token_falls_back_to_home_file_when_env_unset(home_dir):
     """When ``SWEAVE_MCP_TOKEN`` is unset, the token comes from the
     home file (the M1.6 default)."""
     import os
+
     from sweave.mcp import _token_from_env_or_file, get_or_create_token
 
     os.environ.pop("SWEAVE_MCP_TOKEN", None)

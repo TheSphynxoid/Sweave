@@ -296,6 +296,7 @@ def test_ensure_mcp_config_writes_managed_permission_policy(tmp_path: Path):
     stays 'allow' during the transition until ask-handling works),
     with the managed marker."""
     import json
+
     from sweave.runtime.mcp_config import ensure_mcp_config
 
     project_dir = tmp_path / "proj"
@@ -322,6 +323,7 @@ def test_ensure_mcp_config_preserves_user_permission_block(tmp_path: Path):
     """A user-owned top-level permission block is never overwritten --
     at most a warning is logged (ownership beats hang-prevention)."""
     import json
+
     from sweave.runtime.mcp_config import ensure_mcp_config
 
     project_dir = tmp_path / "proj"
@@ -338,6 +340,7 @@ def test_ensure_mcp_config_preserves_user_permission_block(tmp_path: Path):
 def test_ensure_mcp_config_refreshes_managed_permission_keys(tmp_path: Path):
     """Managed block: our keys refresh, user keys survive."""
     import json
+
     from sweave.runtime.mcp_config import ensure_mcp_config
 
     project_dir = tmp_path / "proj"

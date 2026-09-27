@@ -115,7 +115,6 @@ async def test_template_send_hang_fails_fast_with_phase(monkeypatch, tmp_path: P
     watchdog watched only the main send. The first-byte bound must
     cover the system send too, traced as phase=system_prompt.
     """
-    import sweave.runtime.specialist_runtime as rt
     from sweave.harness.opencode import OpenCodeProcess
 
     runtime = _make_runtime(monkeypatch, tmp_path)

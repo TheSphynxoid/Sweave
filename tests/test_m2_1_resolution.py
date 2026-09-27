@@ -18,7 +18,6 @@ from fastapi.testclient import TestClient
 
 from sweave.runtime.delegation_store import Delegation
 
-
 # ---------------------------------------------------------------------------
 # App fixture (same stub pattern as test_m2_0_estimation)
 # ---------------------------------------------------------------------------
@@ -26,6 +25,7 @@ from sweave.runtime.delegation_store import Delegation
 
 def _build_state(monkeypatch, tmp_path: Path):
     from pathlib import Path as PathCls
+
     from sweave.web import state as state_mod
 
     monkeypatch.setattr(PathCls, "home", classmethod(lambda cls: tmp_path))

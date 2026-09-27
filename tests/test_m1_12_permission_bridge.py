@@ -21,8 +21,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
-
 
 # ---- plugin provisioning -------------------------------------------------
 
@@ -31,7 +29,6 @@ def test_bundled_plugin_exists_and_is_host_safe(tmp_path, monkeypatch):
     from sweave.runtime.permission_bridge import (
         bundled_plugin_source,
         ensure_permission_bridge,
-        plugin_path,
     )
 
     source = bundled_plugin_source()
@@ -108,7 +105,6 @@ def test_serve_runner_injects_island_dir(monkeypatch, tmp_path):
 
 
 async def _run_start(runner) -> None:
-    import asyncio
 
     # Patch the pieces start() waits on: port read + touch + logger.
     from sweave.runtime import serve_runner as sr

@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -48,7 +47,7 @@ class OverrideLog:
         self._lock = threading.Lock()
 
     @classmethod
-    def for_project(cls, project_dir: Path) -> "OverrideLog":
+    def for_project(cls, project_dir: Path) -> OverrideLog:
         """Build an OverrideLog rooted at ``{project}/.sweave/override_log.jsonl``.
 
         Creates the ``.sweave`` subdir if missing (same convention as
@@ -60,7 +59,7 @@ class OverrideLog:
         return cls(sweave_dir / "override_log.jsonl")
 
     @classmethod
-    def global_fallback(cls) -> "OverrideLog":
+    def global_fallback(cls) -> OverrideLog:
         """Build the global fallback log at ``~/.sweave/override_log.jsonl``."""
         _GLOBAL_FALLBACK.parent.mkdir(parents=True, exist_ok=True)
         return cls(_GLOBAL_FALLBACK)

@@ -7,7 +7,7 @@ endpoints arrive in step 4.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import pytest
 
@@ -16,7 +16,6 @@ from sweave.runtime.subagent_store import (
     SubAgentRun,
     SubAgentRunStore,
 )
-
 
 # ---- Construction & basic lifecycle -------------------------------------
 

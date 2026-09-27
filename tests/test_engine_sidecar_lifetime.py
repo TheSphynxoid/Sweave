@@ -236,7 +236,7 @@ async def test_shutdown_force_kills_hung_sidecar(
         close = getattr(awaitable, "close", None)
         if callable(close):
             close()  # mimic wait_for cancelling the inner coroutine
-        raise asyncio.TimeoutError()
+        raise TimeoutError()
 
     monkeypatch.setattr(asyncio, "wait_for", _fast_timeout)
     try:

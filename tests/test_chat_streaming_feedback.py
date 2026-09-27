@@ -43,10 +43,10 @@ def _mock_opencode_env():
 def _build_chat_loop(*, pm: Any, send_impl: Any):
     """Build a ChatLoop with a stubbed ``_send_message``."""
     from sweave.chat.loop import ChatLoop
+    from sweave.runtime.delegation_store import PerProjectDelegationStores
     from sweave.runtime.serve_runner import ServeRunnerRegistry
     from sweave.runtime.specialist_runtime import SpecialistRuntime
     from sweave.runtime.specialist_store import Specialist
-    from sweave.runtime.delegation_store import PerProjectDelegationStores
 
     runners = ServeRunnerRegistry()
     runtime = SpecialistRuntime(runners=runners)

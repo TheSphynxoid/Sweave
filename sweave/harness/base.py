@@ -3,9 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol, Any, TypedDict
-import asyncio
-import json
+from typing import Any, Protocol, TypedDict
 
 
 @dataclass
@@ -59,7 +57,7 @@ class ModelRef(TypedDict, total=False):
     variant: str
 
 
-def model_ref_to_wire(ref: ModelRef | None) -> "dict[str, str] | None":
+def model_ref_to_wire(ref: ModelRef | None) -> dict[str, str] | None:
     """Convert a :class:`ModelRef` to the v2 ``body["model"]`` shape.
 
     Returns the structured ``{providerID, modelID[, variant]}`` dict
@@ -180,13 +178,13 @@ class Harness(ABC):
 
 class HarnessRegistry:
     """Registry of available harnesses."""
-    
+
     def __init__(self):
         self._harnesses: dict[str, Harness] = {}
-    
+
     def register(self, harness: Harness) -> None:
         self._harnesses[harness.name] = harness
-    
+
     def get(self, name: str) -> Harness | None:
         return self._harnesses.get(name)
 

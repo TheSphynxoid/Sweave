@@ -15,9 +15,7 @@ fixtures here; import them).
 
 from __future__ import annotations
 
-import json
 import os
-import shutil
 import subprocess
 import threading
 from http.server import ThreadingHTTPServer
@@ -32,6 +30,7 @@ from tests.sidecars import (
     wait_for_health,
 )
 from tests.test_engine_tools import (
+    STUB,
     _call,
     _FakeTrace,
     _Handler,
@@ -39,7 +38,6 @@ from tests.test_engine_tools import (
     _reset_stub,
     _spec,
     needs_node,
-    STUB,
 )
 
 ENGINE_SRC = Path(__file__).resolve().parent.parent / "sweave-engine" / "src"

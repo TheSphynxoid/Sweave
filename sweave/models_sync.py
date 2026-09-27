@@ -90,7 +90,7 @@ def pick_free_port(start: int = SCRATCH_PORT_START, tries: int = SCRATCH_PORT_TR
     raise RuntimeError(f"no free port in {start}..{start + tries - 1}")
 
 
-def spawn_scratch_serve(opencode_bin: str, port: int) -> "subprocess.Popen":
+def spawn_scratch_serve(opencode_bin: str, port: int) -> subprocess.Popen:
     """Start an isolated ``opencode serve`` (scratch cwd, no project config)."""
     workdir = tempfile.mkdtemp(prefix="sweave-models-sync-")
     # Windowless: a bare Popen flashes (or parks) a visible console
@@ -105,7 +105,7 @@ def spawn_scratch_serve(opencode_bin: str, port: int) -> "subprocess.Popen":
     )
 
 
-def stop_scratch_serve(proc: "subprocess.Popen") -> None:
+def stop_scratch_serve(proc: subprocess.Popen) -> None:
     """Terminate a scratch serve plus its child tree (best effort)."""
     import sys
 

@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +67,7 @@ def test_log_command_renders_sections(home_dir, capsys):
     step, final output. The detail-view data is also exposed via the
     read_trace_events API."""
     from typer.testing import CliRunner
+
     from sweave.cli.main import app as cli_app
 
     # Plant a trace with a representative set of events.
@@ -142,6 +142,7 @@ def test_log_command_handles_missing_trace(home_dir, capsys):
     """A delegation with no trace file prints a friendly not-found
     message (not a stack trace)."""
     from typer.testing import CliRunner
+
     from sweave.cli.main import app as cli_app
 
     runner = CliRunner()
@@ -164,6 +165,7 @@ def test_watch_command_prints_tree(capsys):
     # only verifies the command is registered + importable; a full
     # integration test would run the server + watch together.
     from typer.testing import CliRunner
+
     from sweave.cli.main import app as cli_app
 
     runner = CliRunner()

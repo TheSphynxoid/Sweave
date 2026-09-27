@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -129,8 +128,9 @@ def test_get_backfills_kind_audience_for_legacy_records(home_dir):
 
 def test_mcp_toolset_includes_escalate(monkeypatch):
     monkeypatch.setenv("SWEAVE_MCP_TOKEN", "test-token")
-    from sweave.mcp import _list_tools_handler
     from mcp.types import PaginatedRequestParams
+
+    from sweave.mcp import _list_tools_handler
 
     tools = asyncio.run(_list_tools_handler(None, PaginatedRequestParams())).tools
     assert {t.name for t in tools} == {
@@ -142,9 +142,10 @@ def test_mcp_toolset_includes_escalate(monkeypatch):
 
 
 def test_ask_human_posts_question_kind_and_no_deadline_line(home_dir):
-    from sweave.mcp import _ask_human
     from mcp.types import CallToolRequestParams
+
     import sweave.mcp as mcp_mod
+    from sweave.mcp import _ask_human
 
     captured: list[tuple[str, dict[str, Any]]] = []
 
@@ -169,9 +170,10 @@ def test_ask_human_posts_question_kind_and_no_deadline_line(home_dir):
 
 
 def test_escalate_posts_escalation_kind(home_dir):
-    from sweave.mcp import _escalate
     from mcp.types import CallToolRequestParams
+
     import sweave.mcp as mcp_mod
+    from sweave.mcp import _escalate
 
     captured: list[tuple[str, dict[str, Any]]] = []
 
@@ -359,7 +361,7 @@ def test_answered_question_forces_synthesis_with_answer(tmp_path):
         # instead drive the waiter + note path directly: create +
         # answer a record, then verify the synthesis injection helper
         # and that run_turn's fast path is skipped when a note exists.
-        rec = await esc.create(delegation_id="d-ask", question="JWT or session?")
+        await esc.create(delegation_id="d-ask", question="JWT or session?")
         await esc.answer(delegation_id="d-ask", response="JWT")
         resolved = await loop._wait_for_escalation("d-ask")
         assert resolved is not None and resolved["status"] == "answered"

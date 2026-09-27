@@ -222,7 +222,7 @@ def test_project_tier_between_specialist_and_config(monkeypatch):
 async def test_factory_receives_delegation_project(tmp_path: Path):
     """The factory is called with (agent, delegation.project_name) —
     never the UI-focused active project."""
-    from sweave.runtime.delegation_store import Delegation, PerProjectDelegationStores
+    from sweave.runtime.delegation_store import PerProjectDelegationStores
     from sweave.runtime.job_runner import JobRunner
 
     seen: list[tuple] = []
@@ -258,7 +258,6 @@ async def test_per_delegation_budget_and_harness_tier(tmp_path: Path):
     from sweave.runtime.delegation_store import PerProjectDelegationStores
     from sweave.runtime.job_runner import JobRunner
 
-    budgets: list[float] = []
     harnesses: list = []
 
     class _StubRuntime:
@@ -370,8 +369,9 @@ async def test_chat_turn_uses_own_project_scope(tmp_path: Path):
 # Endpoint
 # ---------------------------------------------------------------------------
 
-from tests.test_m1_2_step3 import _build_state, _create_project  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+
+from tests.test_m1_2_step3 import _build_state, _create_project  # noqa: E402
 
 
 @pytest.fixture

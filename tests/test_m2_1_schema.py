@@ -7,7 +7,7 @@ record (embedded TypedDict on the Manifest/Estimate precedent).
 
 from __future__ import annotations
 
-from sweave.runtime.delegation_store import Delegation, SCHEMA_VERSION
+from sweave.runtime.delegation_store import SCHEMA_VERSION, Delegation
 
 
 def _minimal_record(version: int, **extra) -> dict:

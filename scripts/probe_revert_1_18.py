@@ -21,7 +21,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
 
 sys.path.insert(0, r"C:\Users\user\sweave")
 
@@ -84,7 +83,6 @@ def main() -> None:
             sid = c.post("/session", json={"title": "revert-probe"}).json()["id"]
             print("SESSION:", sid)
 
-            msg_ids = []
             for i in (1, 2):
                 body = {
                     "parts": [{"type": "text", "text": f"probe message {i} (bogus provider expected)"}],

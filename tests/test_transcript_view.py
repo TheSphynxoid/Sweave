@@ -13,8 +13,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from sweave.web.detail_view import render_detail_view
 from sweave.web.transcript_view import (
     engine_journal_path,

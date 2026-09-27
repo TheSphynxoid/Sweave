@@ -875,6 +875,17 @@ conformance → hosted opt-in → secrets → docs).
 
 ### R5 — Packaging
 - `pipx install sweave`, versioned releases, first public README pass.
+- **Fresh-history cut — the ONE place the UTF-16-LE artifact gets purged
+  (user ruling 2026-09-27: do it here, never before).** The repo carries one
+  UTF-16-LE blob from 2026-09-04 (`177b6aba` = `docs/M1_8_PLAN.md`, 9,800 B)
+  that is already published: an ancestor of `origin/master` (`f375c10`) and
+  present in the `backup` mirror. It is deliberately NOT purged by a filter
+  pass — rewriting 479 published commits plus a backup remote to drop 9.8 KB
+  of mojibake in one doc is the expensive way to reach the state the cut
+  produces for free. A fresh root (`checkout --orphan` + one commit) drops
+  every pre-cut blob by construction. **Until the cut: no history rewriting,
+  no force-push, `origin`/`backup` untouched.** Detail and the rescan command:
+  PROJECT_STATE §"UTF-16-LE history artifact".
 - **Remote access (optional add-on)**: `cloudflared` Tunnel + Access in front of the
   local server — use your Sweave UI from anywhere with zero-trust auth, no port
   forwarding (§8 Cloudflare map). Config-gated, off by default.

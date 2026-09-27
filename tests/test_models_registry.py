@@ -63,8 +63,8 @@ def test_qualify_always_prefixes():
     )
     assert CM._qualify("ollama", "qwen3:8b") == "ollama/qwen3:8b"
 
-    from sweave.runtime.specialist_store import parse_model_ref
     from sweave.harness.base import model_ref_to_wire
+    from sweave.runtime.specialist_store import parse_model_ref
 
     # Round-trip: the wire modelID equals the serve's model key.
     ref = parse_model_ref("nvidia/nvidia/active-speaker-detection")

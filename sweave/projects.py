@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import threading
 import uuid
@@ -14,7 +13,6 @@ from sweave.runtime.locking import (
     atomic_write_json_sync,
     atomic_write_text_sync,
 )
-
 
 #: Session storage schema v2 (lazy-load split): ``{id}.json`` carries the
 #: session meta (everything EXCEPT messages); bodies live in
@@ -85,7 +83,7 @@ class Message:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Message":
+    def from_dict(cls, data: dict) -> Message:
         return cls(
             id=data["id"],
             role=data["role"],
@@ -146,7 +144,7 @@ class ChildSession:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "ChildSession":
+    def from_dict(cls, data: dict) -> ChildSession:
         return cls(
             id=data["id"],
             parent_session_id=data["parent_session_id"],
@@ -301,7 +299,7 @@ class Session:
         return data
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Session":
+    def from_dict(cls, data: dict) -> Session:
         # M1.7: legacy session files (pre-M1.7) lack schema_version /
         # orchestrator_session_id / last_memory_recall_ts /
         # last_git_snapshot; the dataclass defaults apply.
@@ -422,7 +420,7 @@ class Project:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Project":
+    def from_dict(cls, data: dict) -> Project:
         project = cls(
             name=data["name"],
             path=Path(data["path"]),

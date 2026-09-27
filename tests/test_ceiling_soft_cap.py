@@ -74,9 +74,9 @@ def test_is_ceiling_trip_error_matches_wire_contract():
 
 def _runner_parts(tmp_path: Path):
     from tests.test_supervisor_step2 import (
-        _ScriptedRuntime,
         _esc_store,
         _runner,
+        _ScriptedRuntime,
         _trace_events,
         _wait_for_question,
     )

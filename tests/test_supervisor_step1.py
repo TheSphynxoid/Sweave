@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -170,9 +169,9 @@ async def test_bounded_turn_collects_corpse_without_extension(monkeypatch, tmp_p
     async def staged_expiry(fut, timeout):
         try:
             await real_wait_for(asyncio.shield(fut), 5.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise
-        raise asyncio.TimeoutError()
+        raise TimeoutError()
 
     monkeypatch.setattr(asyncio, "wait_for", staged_expiry)
     runner = _runner()
@@ -207,7 +206,7 @@ async def test_bounded_turn_corpse_exception_propagates(monkeypatch, tmp_path: P
             await real_wait_for(asyncio.shield(fut), 5.0)
         except BaseException:
             pass
-        raise asyncio.TimeoutError()
+        raise TimeoutError()
 
     monkeypatch.setattr(asyncio, "wait_for", staged_expiry)
     runner = _runner()
@@ -269,9 +268,9 @@ async def test_chat_loop_collects_corpse_without_cancel(monkeypatch, tmp_path: P
     async def staged_expiry(fut, timeout):
         try:
             await real_wait_for(asyncio.shield(fut), 5.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise
-        raise asyncio.TimeoutError()
+        raise TimeoutError()
 
     monkeypatch.setattr(asyncio, "wait_for", staged_expiry)
     from sweave.runtime.specialist_store import Specialist

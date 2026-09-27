@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -77,8 +76,7 @@ def _wire_events(events: list[dict]) -> list[dict]:
 async def test_turn_wire_prompt_event_present(tmp_path: Path):
     """The body-construction site traces sizes + preview of the wire
     message (preamble split from the task)."""
-    from sweave.runtime.trace_log import TraceLog
-    from sweave.runtime.trace_log import read_trace
+    from sweave.runtime.trace_log import TraceLog, read_trace
 
     runtime = _make_runtime()
 
@@ -113,8 +111,7 @@ async def test_rendered_preamble_turn_yields_capture(tmp_path: Path):
     """A templated specialist renders its system prompt per turn:
     the render send gets its own ``wire_prompt`` (system_render
     phase) BEFORE the turn event, both on one turn's trace."""
-    from sweave.runtime.trace_log import TraceLog
-    from sweave.runtime.trace_log import read_trace
+    from sweave.runtime.trace_log import TraceLog, read_trace
 
     runtime = _make_runtime()
 
@@ -153,8 +150,7 @@ async def test_static_prompt_path_untouched(tmp_path: Path):
     _ensure_session — NO wire_prompt system_render event (its
     presence is the templated-path marker), and the turn event
     still rides (the body construction always traces)."""
-    from sweave.runtime.trace_log import TraceLog
-    from sweave.runtime.trace_log import read_trace
+    from sweave.runtime.trace_log import TraceLog, read_trace
 
     runtime = _make_runtime()
 
@@ -181,7 +177,6 @@ async def test_static_prompt_path_untouched(tmp_path: Path):
 async def test_capture_never_fails_the_turn(tmp_path: Path, monkeypatch):
     """A trace write blowing up must not fail the turn (best-effort
     capture, both sites)."""
-    from sweave.runtime.trace_log import TraceLog
 
     runtime = _make_runtime()
 

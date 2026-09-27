@@ -42,15 +42,16 @@ import sys
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from sweave.platform import creationflags_no_window
 from sweave.runtime.locking import atomic_write_json_sync
 
 if TYPE_CHECKING:
-    from sweave.harness.opencode import OpenCodeHarness, OpenCodeProcess
+    pass
 
 
 logger = logging.getLogger(__name__)
@@ -110,7 +111,7 @@ class ServeRunner:
     # serve PID for boot-time reclaim of previous-run orphans.
     tracker: Any = None
     # State
-    process: Optional["asyncio.subprocess.Process"] = None
+    process: Optional[asyncio.subprocess.Process] = None
     port: Optional[int] = None
     base_url: Optional[str] = None
     log_path: Optional[Path] = None
@@ -333,11 +334,11 @@ class ServeRunner:
             self.process.terminate()
             try:
                 await asyncio.wait_for(self.process.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 await _tree_kill(pid)
                 try:
                     await asyncio.wait_for(self.process.wait(), timeout=2.0)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
         except ProcessLookupError:
             pass
@@ -380,11 +381,11 @@ class ServeRunner:
             self.process.terminate()
             try:
                 await asyncio.wait_for(self.process.wait(), timeout=2.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 await _tree_kill(self.process.pid)
                 try:
                     await asyncio.wait_for(self.process.wait(), timeout=1.0)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
         except ProcessLookupError:
             pass

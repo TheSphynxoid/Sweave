@@ -4,19 +4,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 
+from sweave.harness.base import AgentSpec, Message
 from sweave.harness.opencode import (
     OpenCodeProcess,
     _parse_provider_model,
     _split_json_stream,
 )
-from sweave.harness.base import AgentSpec, Message, AgentResult
-
 
 # --- _parse_provider_model ------------------------------------------------
 

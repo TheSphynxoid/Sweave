@@ -34,7 +34,8 @@ Pure: no I/O, never raises on bad rows (degrades to unpriced).
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 PER_MILLION = 1_000_000
 
@@ -43,13 +44,13 @@ def _num(value: Any) -> float:
     """Best-effort number coercion (bool excluded — True is not 1 here)."""
     if isinstance(value, bool):
         return 0.0
-    if isinstance(value, (int, float)):
+    if isinstance(value, int | float):
         return float(value)
     return 0.0
 
 
 def _is_num(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, int | float) and not isinstance(value, bool)
 
 
 def strip_variant(qualified: Any) -> str:

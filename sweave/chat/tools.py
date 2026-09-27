@@ -104,9 +104,9 @@ def _as_text(value: Any) -> str | None:
     if isinstance(value, str):
         text = value.strip()
         return text or None
-    if isinstance(value, (int, float, bool)):
+    if isinstance(value, int | float | bool):
         return str(value)
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list | tuple):
         bits = [_as_text(v) for v in value[:3]]
         bits = [b for b in bits if b]
         return ", ".join(bits) or None
@@ -238,7 +238,7 @@ def _derive_exit(state: dict, tool: str, output: Any, err: Any) -> int | None:
     if tool.strip().lower() != "bash":
         return None
     v = state.get("exit")
-    if isinstance(v, (int, float)):
+    if isinstance(v, int | float):
         return int(v)
     src = err if isinstance(err, str) else ("" if output is None else str(output))
     m = _EXIT_RE.search(src or "")
@@ -253,7 +253,7 @@ def _derive_exit(state: dict, tool: str, output: Any, err: Any) -> int | None:
 def _grep_match_count(state: dict) -> int | None:
     """True when *state/output* carries a match count for grep-like rows."""
     v = state.get("matchCount", state.get("count"))
-    if isinstance(v, (int, float)):
+    if isinstance(v, int | float):
         return int(v)
     return None
 
@@ -287,7 +287,7 @@ def build_tool_detail(tool: Any, tool_input: Any, state: dict, output: Any, erro
                 out["mode"] = "overwrite"
                 out["old_capture"] = _clip(state_old, WRITE_OLD_CAPTURE_CHARS)
                 out["linesRemoved"] = (
-                    int(state["linesRemoved"]) if isinstance(state.get("linesRemoved"), (int, float))
+                    int(state["linesRemoved"]) if isinstance(state.get("linesRemoved"), int | float)
                     else len(state_old.splitlines())
                 )
             elif inp.get("old"):
@@ -348,7 +348,7 @@ def build_tool_detail(tool: Any, tool_input: Any, state: dict, output: Any, erro
             out["pattern"] = inp.get("pattern")
             out["path"] = inp.get("path")
             cnt = state.get("count", state.get("matchCount"))
-            out["count"] = int(cnt) if isinstance(cnt, (int, float)) else None
+            out["count"] = int(cnt) if isinstance(cnt, int | float) else None
             for key in (
                 "searchedFiles", "skippedFiles", "truncated", "partial",
                 "timedOut", "skippedReasons",

@@ -2,11 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
-import asyncio
-import uuid
 
-from sweave.projects import ProjectManager, Project, Session, project_manager
+from sweave.projects import project_manager
 
 
 @dataclass

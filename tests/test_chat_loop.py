@@ -1032,12 +1032,12 @@ async def test_superseded_turn_children_untouched(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_rerun_route_shape_and_errors():
     """The route returns the assistant message; errors map to statuses."""
+    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from fastapi import HTTPException
 
     from sweave.web.routers.projects import RerunRequest, api_rerun_turn
-    from types import SimpleNamespace
 
     loop = AsyncMock()
     loop.rerun_turn.return_value = {"role": "assistant", "content": "again"}

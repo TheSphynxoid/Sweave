@@ -31,12 +31,12 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import httpx
 
-from sweave.harness.opencode import isolated_opencode_env
 from sweave.platform import creationflags_no_window
 from sweave.runtime.specialist_runtime import _split_json_stream
 
@@ -99,7 +99,6 @@ async def _poll_pending(client: httpx.AsyncClient, sid: str):
 
 
 async def main() -> int:
-    import sweave.harness.opencode as oc
 
     binary = shutil.which("opencode")
     if not binary:

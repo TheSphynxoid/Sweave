@@ -160,6 +160,7 @@ def test_build_review_request_without_manifest():
 
 def _build_state(monkeypatch, tmp_path: Path):
     from pathlib import Path as PathCls
+
     from sweave.web import state as state_mod
 
     monkeypatch.setattr(PathCls, "home", classmethod(lambda cls: tmp_path))

@@ -25,11 +25,8 @@ here -- the plumbing is config-only).
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-
-import pytest
-
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Per-project worktree_base
@@ -104,7 +101,6 @@ def test_resolve_worktree_base_scratch_project_default(tmp_path: Path):
 def test_worktree_align_clean_rebases_onto_integration(tmp_path: Path):
     """A clean worktree (no dirty files) rebases onto the integration
     branch's HEAD. Returns ``"rebased"`` on success."""
-    from sweave.workspace.manager import WorktreeManager
 
     wt, info = _make_real_worktree(tmp_path)
     assert wt._is_git_dirty(info.path) is False
@@ -117,7 +113,6 @@ def test_worktree_align_clean_rebases_onto_integration(tmp_path: Path):
 def test_worktree_align_dirty_skips(tmp_path: Path):
     """A dirty worktree (uncommitted changes) is SKIPPED, never
     stash-danced. Returns ``"skipped_dirty"``."""
-    from sweave.workspace.manager import WorktreeManager
 
     wt, info = _make_real_worktree(tmp_path)
     # Make the worktree dirty
@@ -130,7 +125,6 @@ def test_worktree_align_dirty_skips(tmp_path: Path):
 def test_worktree_align_returns_dictated_status_no_raise_on_dirty(tmp_path: Path):
     """``align must not raise on a dirty worktree; the status string
     is the contract. Callers branch on the result."""
-    from sweave.workspace.manager import WorktreeManager
 
     wt, info = _make_real_worktree(tmp_path)
     (info.path / "dirty.md").write_text("dirty")
@@ -142,7 +136,6 @@ def test_worktree_align_returns_dictated_status_no_raise_on_dirty(tmp_path: Path
 def test_worktree_align_missing_branch_returns_no_integration_branch(tmp_path: Path):
     """A worktree whose branch doesn't exist in ``refs/heads/`` (a
     pre-merge branch that was never pushed) is a no-op."""
-    from sweave.workspace.manager import WorktreeManager
 
     wt, info = _make_real_worktree(tmp_path)
     # Don't push the branch anywhere -- it doesn't exist on a remote.

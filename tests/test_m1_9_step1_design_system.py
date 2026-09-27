@@ -19,11 +19,8 @@ These run as Vitest unit tests (Node-side; no DOM, no React).
 
 from __future__ import annotations
 
-import re
 import subprocess
-import sys
 from pathlib import Path
-
 
 _THIS = Path(__file__).resolve()
 _REPO_ROOT = _THIS.parent.parent

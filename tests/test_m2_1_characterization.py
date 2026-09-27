@@ -29,9 +29,9 @@ from pathlib import Path
 import pytest
 
 from sweave.runtime.delegation_store import (
+    SCHEMA_VERSION,
     Delegation,
     PerProjectDelegationStores,
-    SCHEMA_VERSION,
 )
 
 

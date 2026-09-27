@@ -31,7 +31,6 @@ from __future__ import annotations
 import json as _json
 import os
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -104,8 +103,8 @@ async def _empty_listing(*_args, **_kwargs):
 def _build_opencode_with_chunks(chunks: list[str]):
     """OpenCodeProcess whose stream serves the canned chunks (the
     reading code under test is unchanged)."""
-    from sweave.harness.opencode import OpenCodeHarness, OpenCodeProcess
     from sweave.harness.base import AgentSpec
+    from sweave.harness.opencode import OpenCodeHarness
 
     spec = AgentSpec(
         name="tl-test",

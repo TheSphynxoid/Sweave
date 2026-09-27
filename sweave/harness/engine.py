@@ -25,9 +25,10 @@ import logging
 import os
 import shutil
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 
@@ -67,7 +68,7 @@ def _serve_script() -> Path:
 @dataclass
 class _Sidecar:
     base_url: str
-    process: "asyncio.subprocess.Process | None" = None
+    process: asyncio.subprocess.Process | None = None
 
 
 _sidecar: _Sidecar | None = None
@@ -110,7 +111,7 @@ async def _ensure_sidecar() -> _Sidecar:
             text = line.decode("utf-8", errors="replace").strip()
             if text.startswith("SWEAVE_ENGINE_PORT="):
                 base_url = f"http://127.0.0.1:{text.split('=', 1)[1]}"
-        except (asyncio.TimeoutError, ValueError):
+        except (TimeoutError, ValueError):
             base_url = None
         if base_url is None:
             try:
@@ -435,7 +436,7 @@ async def shutdown_sidecar() -> str:
         proc.terminate()
         try:
             await asyncio.wait_for(proc.wait(), timeout=5.0)
-        except (asyncio.TimeoutError, TimeoutError):
+        except TimeoutError:
             try:
                 proc.kill()
             except ProcessLookupError:  # noqa: BLE001
@@ -482,11 +483,11 @@ class SweaveEngineProcess:
     async def send(
         self,
         message: Message,
-        on_chunk: "Callable[[str], Any] | None" = None,
+        on_chunk: Callable[[str], Any] | None = None,
         trace: Any = None,
         trace_reasoning: bool = False,
-        on_reasoning: "Callable[[str], Any] | None" = None,
-        on_tool: "Callable[[dict[str, Any]], Any] | None" = None,
+        on_reasoning: Callable[[str], Any] | None = None,
+        on_tool: Callable[[dict[str, Any]], Any] | None = None,
     ) -> AgentResult:
         """POST /run and stream native tokens (same shape as opencode send).
 

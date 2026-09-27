@@ -484,9 +484,8 @@ async def test_harness_sends_max_retries_when_set(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_runtime_forwards_max_retries(tmp_path: Path):
     """``run(max_retries=..)`` lands on the engine message metadata."""
-    from sweave.harness.base import AgentResult
+    from sweave.harness.base import AgentResult, harness_registry
     from sweave.harness.engine import ENGINE_HARNESS_NAME
-    from sweave.harness.base import harness_registry
     from sweave.runtime.delegation_store import Delegation
     from sweave.runtime.serve_runner import ServeRunnerRegistry
     from sweave.runtime.specialist_runtime import SpecialistRuntime

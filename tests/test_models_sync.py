@@ -33,7 +33,6 @@ from sweave.models_sync import (
 )
 from sweave.runtime.specialist_store import parse_model_ref
 
-
 PAYLOAD = {
     "openrouter": {
         "thinkingmachines/inkling:free": {

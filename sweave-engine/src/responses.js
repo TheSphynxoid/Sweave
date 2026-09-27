@@ -13,6 +13,7 @@
 
 import { ENGINE_USER_AGENT, SESSION_HEADER, reasoningEffortFor, shouldStripReasoningFeatures } from "./providers.js";
 import { sanitizeHistory, capHistory, historyTruncationNote } from "./sessions.js";
+import { providerHttpError } from "./retry.js";
 
 export function historyToResponsesInput(entries) {
   // Cap FIRST, sanitize SECOND (sessions.js ordering rule): capping
@@ -195,13 +196,11 @@ async function providerResponsesAttempt({
   });
   if (!resp.ok || !resp.body) {
     const text = await resp.text().catch(() => "");
-    const err = new Error(`provider ${resp.status}: ${text.slice(0, 300)}`);
-    err.status = resp.status;
-    try {
-      err.headers = resp.headers;
-    } catch {}
-    err.body = text.slice(0, 500);
-    throw err;
+    throw providerHttpError(resp.status, resp.headers, text.slice(0, 300), {
+      flavor: "responses",
+      path: "/responses",
+      modelId,
+    });
   }
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();

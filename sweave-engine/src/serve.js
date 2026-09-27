@@ -551,7 +551,11 @@ async function runTurn(sessionId, body, res) {
       const resp = await ssFetchChat(withEffort);
       if (!resp.ok || !resp.body) {
         const text = await resp.text().catch(() => "");
-        throw providerHttpError(resp.status, resp.headers, text.slice(0, 300));
+        throw providerHttpError(resp.status, resp.headers, text.slice(0, 300), {
+          flavor: "chat",
+          path: "/chat/completions",
+          modelId: model.model_id,
+        });
       }
       return resp;
     };

@@ -141,7 +141,6 @@ async def main() -> int:
                         outcome["http"] = resp.status_code
                         outcome["body"] = (await resp.aread()).decode()[:300]
                         return chunks, outcome
-                    buf = ""
                     carry = ""
                     async for piece in resp.aiter_text():
                         now = time.time() - t0
@@ -204,7 +203,7 @@ async def main() -> int:
             rows = listing if isinstance(listing, list) else listing.get("messages", [])
             n_tools = 0
             for row in rows:
-                info = row.get("info", row) if isinstance(row, dict) else {}
+                row.get("info", row) if isinstance(row, dict) else {}
                 for part in (row.get("parts", []) if isinstance(row, dict) else []):
                     if not (isinstance(part, dict) and part.get("type") == "tool"):
                         continue

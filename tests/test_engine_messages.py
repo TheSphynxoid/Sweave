@@ -66,8 +66,11 @@ class _Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_POST(self):
+        # Always drain the body: an unread body stays in the socket buffer and
+        # the next keep-alive request on this connection parses as
+        # `{"model":...}POST` -> 501 (the phantom provider-stub failure).
+        req = self._read_json()
         if self.path == "/messages":
-            body = self._read_json()
             HITS.append(
                 {
                     "auth": self.headers.get("Authorization", "ABSENT"),
@@ -75,14 +78,14 @@ class _Handler(BaseHTTPRequestHandler):
                     "anthropic_version": self.headers.get(
                         "anthropic-version", "ABSENT"
                     ),
-                    "model": body.get("model", ""),
-                    "max_tokens": body.get("max_tokens", "ABSENT"),
-                    "thinking": body.get("thinking", "ABSENT"),
-                    "effort": body.get("effort", "ABSENT"),
+                    "model": req.get("model", ""),
+                    "max_tokens": req.get("max_tokens", "ABSENT"),
+                    "thinking": req.get("thinking", "ABSENT"),
+                    "effort": req.get("effort", "ABSENT"),
                     "user_agent": self.headers.get("User-Agent", ""),
                     "session": self.headers.get("x-opencode-session", ""),
-                    "tools": body.get("tools", "ABSENT"),
-                    "messages": body.get("messages", []),
+                    "tools": req.get("tools", "ABSENT"),
+                    "messages": req.get("messages", []),
                 }
             )
             step = SCRIPT.pop(0) if SCRIPT else {"text": "DONE"}

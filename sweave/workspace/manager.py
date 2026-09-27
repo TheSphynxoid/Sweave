@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import subprocess
-from pathlib import Path
-from typing import Any
 from dataclasses import dataclass
 from datetime import datetime
-
+from pathlib import Path
 
 from sweave.platform import run_no_window
 
@@ -162,7 +159,7 @@ class WorktreeManager:
         if base:
             cmd.append(base)
         self._run_git(cmd)
-        
+
         info = WorktreeInfo(
             path=worktree_path,
             branch=branch_name,
@@ -170,16 +167,16 @@ class WorktreeManager:
             agent_name=agent_name,
             created_at=datetime.now(),
         )
-        
+
         return info
-    
+
     def remove_worktree(self, task_id: str, agent_name: str, force: bool = False) -> bool:
         """Remove a worktree."""
         worktree_path = self.base_path / f"{task_id}-{agent_name}"
-        
+
         if not worktree_path.exists():
             return False
-        
+
         try:
             if force:
                 self._run_git(["worktree", "remove", "--force", str(worktree_path)])
@@ -235,12 +232,12 @@ class WorktreeManager:
             return True
         except subprocess.CalledProcessError:
             return False
-    
+
     def list_worktrees(self) -> list[WorktreeInfo]:
         """List all sweave worktrees."""
         result = self._run_git(["worktree", "list", "--porcelain"])
         worktrees = []
-        
+
         current = {}
         for line in result.stdout.strip().split("\n"):
             if not line:
@@ -248,30 +245,30 @@ class WorktreeManager:
                     worktrees.append(self._parse_worktree(current))
                     current = {}
                 continue
-            
+
             if line.startswith("worktree "):
                 current["path"] = Path(line[9:])
             elif line.startswith("branch "):
                 current["branch"] = line[7:]
             elif line.startswith("HEAD "):
                 current["head"] = line[5:]
-        
+
         if current:
             worktrees.append(self._parse_worktree(current))
-        
+
         # Filter to sweave worktrees
         return [w for w in worktrees if w.branch.startswith("sweave/")]
-    
+
     def _parse_worktree(self, data: dict) -> WorktreeInfo:
         """Parse worktree info from git output."""
         path = data.get("path", Path())
         branch = data.get("branch", "")
-        
+
         # Extract task_id and agent_name from branch: sweave/{task_id}/{agent_name}
         parts = branch.replace("sweave/", "").split("/")
         task_id = parts[0] if parts else "unknown"
         agent_name = parts[1] if len(parts) > 1 else "unknown"
-        
+
         return WorktreeInfo(
             path=path,
             branch=branch,
@@ -279,7 +276,7 @@ class WorktreeManager:
             agent_name=agent_name,
             created_at=datetime.now(),  # Would need git log for actual date
         )
-    
+
     def get_worktree_path(self, task_id: str, agent_name: str) -> Path | None:
         """Get worktree path for a task/agent."""
         worktrees = self.list_worktrees()
@@ -287,7 +284,7 @@ class WorktreeManager:
             if wt.task_id == task_id and wt.agent_name == agent_name:
                 return wt.path
         return None
-    
+
     def create_pr(
         self,
         task_id: str,
@@ -301,19 +298,19 @@ class WorktreeManager:
         worktree = self.get_worktree_path(task_id, agent_name)
         if not worktree:
             return None
-        
+
         branch = f"sweave/{task_id}/{agent_name}"
-        
+
         # Try gh CLI first
         if self._has_gh():
             return self._create_pr_gh(worktree, branch, title, body, base_branch)
-        
+
         # Fallback to GitHub API
         if token:
             return self._create_pr_api(worktree, branch, title, body, base_branch, token)
-        
+
         return None
-    
+
     def _has_gh(self) -> bool:
         """Check if gh CLI is available."""
         try:
@@ -321,7 +318,7 @@ class WorktreeManager:
             return True
         except Exception:
             return False
-    
+
     def _create_pr_gh(
         self,
         worktree: Path,
@@ -334,7 +331,7 @@ class WorktreeManager:
         try:
             # Push branch
             self._run_git(["push", "origin", branch], cwd=worktree)
-            
+
             # Create PR
             result = run_no_window(
                 [
@@ -352,7 +349,7 @@ class WorktreeManager:
             return result.stdout.strip()
         except subprocess.CalledProcessError:
             return None
-    
+
     def _create_pr_api(
         self,
         worktree: Path,
@@ -363,22 +360,22 @@ class WorktreeManager:
         token: str,
     ) -> str | None:
         """Create PR using GitHub REST API."""
-        import urllib.request
         import json
-        
+        import urllib.request
+
         # Get repo info from git config
         try:
             remote_url = self._run_git(["config", "--get", "remote.origin.url"], cwd=worktree).stdout.strip()
             if "github.com" not in remote_url:
                 return None
-            
+
             # Parse owner/repo from URL
             if remote_url.startswith("git@"):
                 repo_part = remote_url.split(":")[1]
             else:
                 repo_part = remote_url.split("github.com/")[1]
             repo_part = repo_part.replace(".git", "")
-            
+
             url = f"https://api.github.com/repos/{repo_part}/pulls"
             data = {
                 "title": title,
@@ -386,7 +383,7 @@ class WorktreeManager:
                 "head": branch,
                 "base": base_branch,
             }
-            
+
             req = urllib.request.Request(
                 url,
                 data=json.dumps(data).encode(),
@@ -397,13 +394,13 @@ class WorktreeManager:
                 },
                 method="POST",
             )
-            
+
             with urllib.request.urlopen(req) as response:
                 result = json.loads(response.read().decode())
                 return result.get("html_url")
         except Exception:
             return None
-    
+
     def _run_git(self, args: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
         """Run a git command."""
         return run_no_window(
@@ -413,7 +410,7 @@ class WorktreeManager:
             text=True,
             check=True,
         )
-    
+
     async def async_create_worktree(
         self, task_id: str, agent_name: str, base: str | None = None
     ) -> WorktreeInfo:
@@ -421,7 +418,7 @@ class WorktreeManager:
         return await asyncio.to_thread(
             self.create_worktree, task_id, agent_name, base
         )
-    
+
     async def async_remove_worktree(self, task_id: str, agent_name: str, force: bool = False) -> bool:
         """Async wrapper for remove_worktree."""
         return await asyncio.to_thread(self.remove_worktree, task_id, agent_name, force)
@@ -435,7 +432,7 @@ class WorktreeManager:
     async def async_prune(self) -> bool:
         """Async wrapper for prune."""
         return await asyncio.to_thread(self.prune)
-    
+
     async def async_create_pr(
         self,
         task_id: str,

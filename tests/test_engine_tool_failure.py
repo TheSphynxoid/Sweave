@@ -65,8 +65,11 @@ class _Handler(BaseHTTPRequestHandler):
             return {}
 
     def do_POST(self):
+        # Always drain the body: an unread body stays in the socket buffer and
+        # the next keep-alive request on this connection parses as
+        # `{"model":...}POST` -> 501 (the phantom provider-stub failure).
+        body = self._read_json()
         if self.path == "/chat/completions":
-            body = self._read_json()
             STUB["requests"].append(body)
             step = STUB["script"].pop(0) if STUB["script"] else {"text": "DONE"}
             self.close_connection = True

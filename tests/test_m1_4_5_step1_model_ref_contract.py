@@ -25,6 +25,11 @@ from sweave.harness.base import (
     model_ref_to_wire,
 )
 from sweave.harness.opencode import OpenCodeProcess
+from sweave.runtime.delegation_store import Delegation
+from sweave.runtime.serve_runner import ServeRunnerRegistry
+from sweave.runtime.specialist_runtime import SpecialistRuntime
+from sweave.runtime.specialist_store import Specialist
+from sweave.runtime.trace_log import TraceLog
 
 
 # ---------------------------------------------------------------------------
@@ -211,6 +216,8 @@ def test_model_ref_canonical_home_is_harness_base():
     from sweave.harness.base import model_ref_to_wire as CanonicalToWire
     from sweave.runtime.specialist_store import (
         ModelRef as CompatModelRef,
+    )
+    from sweave.runtime.specialist_store import (
         model_ref_to_wire as CompatToWire,
     )
     # Same object identity -- the re-export is a name binding, not a copy.
@@ -258,20 +265,10 @@ def test_model_ref_to_wire_canonical_home():
 # client and an _ensure_session path; the send mock is per-instance.
 
 
-import json as _json
-import httpx as _httpx
-
-from sweave.runtime.specialist_runtime import SpecialistRuntime
-from sweave.runtime.serve_runner import ServeRunnerRegistry
-from sweave.runtime.trace_log import TraceLog
-from sweave.runtime.delegation_store import Delegation
-from sweave.runtime.specialist_store import Specialist as _Specialist
-
-
 class _Step1MockProcess:
     """Stand-in OpenCodeProcess; the runtime uses _client + _session_id."""
 
-    def __init__(self, client: _httpx.AsyncClient, session_id: str) -> None:
+    def __init__(self, client: httpx.AsyncClient, session_id: str) -> None:
         self._client = client
         self._session_id = session_id
         self._send_calls: list[dict] = []
@@ -315,21 +312,21 @@ async def test_runtime_records_model_used_on_trace(tmp_path: Path):
     try:
         # Build the runtime. Use the stub `_build_process` to attach a
         # mock process to a real httpx transport.
-        class _T(_httpx.MockTransport):
+        class _T(httpx.MockTransport):
             def __init__(self) -> None:
-                def handler(request: _httpx.Request) -> _httpx.Response:
+                def handler(request: httpx.Request) -> httpx.Response:
                     if request.url.path == "/session" and request.method == "POST":
-                        return _httpx.Response(200, content=_json.dumps({"id": "ses_trace"}))
-                    return _httpx.Response(200, content=_json.dumps({
+                        return httpx.Response(200, content=json.dumps({"id": "ses_trace"}))
+                    return httpx.Response(200, content=json.dumps({
                         "info": {"role": "assistant", "time": {"created": 0, "completed": 1}, "finish": "stop"},
                         "parts": [{"type": "text", "text": "ok"}],
                     }))
                 super().__init__(handler)
 
-        client = _httpx.AsyncClient(transport=_T(), base_url="http://test")
+        client = httpx.AsyncClient(transport=_T(), base_url="http://test")
 
         runtime = SpecialistRuntime(runners=ServeRunnerRegistry())
-        spec = _Specialist(
+        spec = Specialist(
             name="alpha", system_prompt="", current_model="ollama/qwen3:8b"
         )
         # task_override: a structured ModelRef passed to runtime.run.
@@ -359,7 +356,7 @@ async def test_runtime_records_model_used_on_trace(tmp_path: Path):
 
         # Read the trace and assert the model_used event is present.
         events = [
-            _json.loads(line)
+            json.loads(line)
             for line in (trace.path).read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
@@ -398,23 +395,23 @@ async def test_runtime_records_model_used_source_specialist(tmp_path: Path):
     orig_start = _SR.start
     _SR.start = _fake_start  # type: ignore[assignment]
     try:
-        class _T(_httpx.MockTransport):
+        class _T(httpx.MockTransport):
             def __init__(self) -> None:
-                def handler(request: _httpx.Request) -> _httpx.Response:
+                def handler(request: httpx.Request) -> httpx.Response:
                     if request.url.path == "/session" and request.method == "POST":
-                        return _httpx.Response(200, content=_json.dumps({"id": "ses_spec"}))
-                    return _httpx.Response(200, content=_json.dumps({
+                        return httpx.Response(200, content=json.dumps({"id": "ses_spec"}))
+                    return httpx.Response(200, content=json.dumps({
                         "info": {"role": "assistant", "time": {"created": 0, "completed": 1}, "finish": "stop"},
                         "parts": [{"type": "text", "text": "ok"}],
                     }))
                 super().__init__(handler)
 
-        client = _httpx.AsyncClient(transport=_T(), base_url="http://test")
+        client = httpx.AsyncClient(transport=_T(), base_url="http://test")
 
         runtime = SpecialistRuntime(runners=ServeRunnerRegistry())
         # Set current_model to a structured-pair string so model_ref
         # resolves to a real {provider, model_id} dict.
-        spec = _Specialist(
+        spec = Specialist(
             name="alpha", system_prompt="", current_model="ollama/qwen3:8b"
         )
         trace = TraceLog("d-trace-spec", base_dir=tmp_path)
@@ -441,7 +438,7 @@ async def test_runtime_records_model_used_source_specialist(tmp_path: Path):
             await client.aclose()
 
         events = [
-            _json.loads(line)
+            json.loads(line)
             for line in (trace.path).read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]

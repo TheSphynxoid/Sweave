@@ -31,7 +31,6 @@ from sweave.runtime.delegation_store import (
     PerProjectDelegationStores,
 )
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -557,7 +556,7 @@ class _RootAbortingJobRunner:
                     asyncio.gather(self.turn_task, return_exceptions=True),
                     timeout=5.0,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
         return []
 

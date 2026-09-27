@@ -76,7 +76,7 @@ class AgentUpdate(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _active_project_dir(state: AppState) -> "Path | None":
+def _active_project_dir(state: AppState) -> Path | None:
     from sweave.projects import project_manager
 
     active = project_manager.get_active_project()
@@ -106,7 +106,7 @@ def _specialist_dict(rec: Specialist) -> dict:
 
 @router.get("/api/agents")
 async def list_agents(state: AppState = Depends(get_state)):
-    config = state.config_manager.get()
+    state.config_manager.get()
     proj_dir = _active_project_dir(state)
     resolver = state.ensure_specialist_resolver()
 
@@ -217,7 +217,7 @@ async def get_agent(name: str, state: AppState = Depends(get_state)):
     if name == ORCHESTRATOR_NAME:
         # Orchestrator is auto-seeded on first resolve; if it doesn't
         # exist yet, just return its built-in shape.
-        config = state.config_manager.get()
+        state.config_manager.get()
         return {
             "name": ORCHESTRATOR_NAME,
             "role": ORCHESTRATOR_NAME,

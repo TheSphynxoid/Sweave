@@ -24,25 +24,21 @@ Covers:
 
 from __future__ import annotations
 
-import os
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from sweave.chat.transcript import (
-    ComposedPrompt,
     DEFAULT_MEMORY_BUDGET,
     DEFAULT_WHATS_NEW_BUDGET,
+    ComposedPrompt,
     GitSnapshotter,
     compose_turn_prompt,
-    truncate_to_tokens,
 )
 from sweave.memory.backends import MemoryEntry
-from sweave.projects import ProjectManager, Session
-
+from sweave.projects import Session
 
 # ---------------------------------------------------------------------------
 # Session field tests
@@ -193,8 +189,8 @@ async def test_compose_curated_memory_caps_at_topk(tmp_path: Path):
         memory_budget=DEFAULT_MEMORY_BUDGET,
     )
     mem_lines = [
-        l for l in composed.memory_section.splitlines()
-        if l.startswith("- ")
+        line for line in composed.memory_section.splitlines()
+        if line.startswith("- ")
     ]
     assert len(mem_lines) == 5
     # No budget-cap drops; top-k is upstream
@@ -224,7 +220,9 @@ async def test_compose_memory_budget_drops_lowest_priority(tmp_path: Path):
     )
     # At least one entry was dropped (cap is binding)
     assert len(composed.dropped_memory) >= 1
-    kept_lines = [l for l in composed.memory_section.splitlines() if l.startswith("- ")]
+    kept_lines = [
+        line for line in composed.memory_section.splitlines() if line.startswith("- ")
+    ]
     assert len(kept_lines) + len(composed.dropped_memory) == 5
 
 
