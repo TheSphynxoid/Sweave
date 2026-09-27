@@ -33,8 +33,16 @@ describe("CopyIdBadge", () => {
     const writeText = stubClipboard(() => Promise.resolve());
     render(<CopyIdBadge id={FULL_ID} label="Chat turn delegation" testId="badge" />);
     fireEvent.click(screen.getByTestId("badge"));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(FULL_ID));
-    expect(screen.getByTestId("badge").getAttribute("data-copied")).toBe("true");
+    // Wait for the post-click STATE, not for the clipboard call. `copy()`
+    // invokes `writeText` synchronously, so waiting on the spy returns on the
+    // first poll -- before the promise resolves and `setCopied(true)`
+    // re-renders. Under load that race loses and the assertion below reads
+    // the pre-update attribute. Waiting on the attribute asserts the thing
+    // this test is actually about.
+    await waitFor(() =>
+      expect(screen.getByTestId("badge").getAttribute("data-copied")).toBe("true"),
+    );
+    expect(writeText).toHaveBeenCalledWith(FULL_ID);
   });
 
   it("stays silent when the clipboard is unavailable", () => {
