@@ -1,6 +1,6 @@
 # Session lifecycle, turn envelopes, and worktree undo/redo
 
-Status: in progress (2026-09-25; Stop-race finding + Step 3 closed 2026-09-26)
+Status: in progress (2026-09-25; Stop-race finding + Step 3 closed 2026-09-26; Step 4 closed 2026-09-27)
 
 This is the plan of record for the current execution track. It covers the
 session/mode/worktree lifecycle discovered while investigating
@@ -14,12 +14,12 @@ Execution progress (2026-09-25):
 - Step 1 closed 2026-09-25: cancel is a revisioned, `operation_id`-idempotent command with durable receipts, and the UI recovers from a stale-revision conflict by dropping optimistic state, refetching, and notifying (rulings 14-15).
 - Step 2 closed 2026-09-25: the resolved envelope is built once per turn (`sweave/chat/envelope.py`), named by a write policy that shares one table with the runtime's permission map, and recorded as a `turn_envelope` trace event, the turn's user-message facts, and `Session.last_turn_envelope`; the epoch is a fingerprint (rulings 16-17). Legacy pre-capture turns are covered: un-undoable with an explicit reason, migrated in place by a rerun, hidden from the badge/undo affordances, and — new — excluded from the transcript reference together with any staged-undo tail.
 - Step 3 closed 2026-09-26: the ledger is bounded and its bounds are declared (`excluded_files` + `policy` in every manifest), restore works by ownership rather than a blanket `git clean -fdx`, and retention is reachability-first with a loud pre-work refusal when a project is over budget (rulings 18-19).
+- Step 4 closed 2026-09-27: the staged rollback is a WAL-backed transaction. The plan and its phase are durable before the first worktree moves, a cursor advances after each, and a resume finishes what a dead process started (rulings 20-23). The receipt a crash left in flight is settled by the recovery, and a receipt with no live turn behind it now answers honestly instead of fabricating a running turn.
 
-Remaining gates: a durable apply cursor for crash-resumable multi-worktree
-transactions, and Step 5's recovery/conflict events. Step 3 closed 2026-09-26
-(bounded + declared capture policy, ownership restore, reachability-first
-retention, loud budget refusal). Both live findings are now closed
-(2026-09-26). No claim of full milestone completion is made yet.
+Remaining gates: Step 5's recovery/conflict event vocabulary (beyond the
+cursor's own), Step 5's full stream-hold matrix, and Step 6's migration plus
+a live v4 mode-switch/undo/redo scenario. Steps 0-4 are closed; both live
+findings are closed. No claim of full milestone completion is made yet.
 
 Live gate (2026-09-25, scratch git repo in temp as the blast zone; real provider
 turns, server restarted on the new code):
@@ -95,7 +95,17 @@ turns, server restarted on the new code):
     does stop. The deviation was the bubble's shape — a UX/contract defect, not
     a durability one.
 
-Focused evidence (2026-09-26, refreshed after the scope revision; per-file counts measured this round): 16 turn-cancel, 7 envelope, 4 legacy-history, 7 state/mode (2 in mode), **15 worktree-snapshot** (4 pin the scope), **13 snapshot-retention**, 19 transcript, 6 per-session orchestrator binding. 499 frontend Vitest (1 pre-existing theme-token failure, 498 passed) and 14/14 `run.py --check`. The full Python run is **1,508 passed / 6 failures** — the same pre-existing set (2 provider stubs, 4 design/vitest gates; the order-dependent flake did not fire this run). Node sidecar: 27 tests (17 search, 7 revert/live-prompt, 3 tools-search); the engine suites are `node --test "test/*.test.mjs"` (the bare `node --test test/` form matches nothing in this Node build).
+Focused evidence (2026-09-27, refreshed after the apply cursor; per-file counts measured this round): **11 apply-cursor** (`tests/test_undo_apply_cursor.py`, new), 16 turn-cancel, 7 envelope, 4 legacy-history, 7 state/mode (2 in mode), **15 worktree-snapshot** (4 pin the scope), **14 snapshot-retention** (the plan said 13; one landed with the Step 3 close), 19 transcript, 6 per-session orchestrator binding. 504 frontend Vitest (1 pre-existing theme-token failure, 503 passed; +5 for the phase predicate) and 14/14 `run.py --check`. The full Python run is **1,518 passed / 6 failures** — the same pre-existing set (2 provider stubs, 4 design/vitest gates). Node sidecar: 27 tests (17 search, 7 revert/live-prompt, 3 tools-search); the engine suites are `node --test "test/*.test.mjs"` (the bare `node --test test/` form matches nothing in this Node build).
+
+One gate failure was NOT pre-existing and is now fixed:
+`tests/test_tool_lifecycle_2c.py::test_runtime_reader_unknown_part_degrades_too`
+failed 1 run in 6 with a `TimeoutError`. It was a hermeticity bug in the
+test, not in the product: it faked `process._client.stream` but not
+`client.get`, so the reader's `_list_opencode_user_ids` audit call went to
+the wire at `base_url="http://x"` twice, and the reader's `except: return
+[]` swallowed a DNS/connect timeout — 5.5s or 10.2s against the test's own
+10s budget. Stubbing `.get` made it 0.42s and deterministic. See
+`docs/GOTCHAS.md` → "Writing runtime tests" #4.
 
 ## Current starting point (verified 2026-09-25)
 
@@ -217,8 +227,40 @@ reference, not a Sweave harness assumption.
     Direct turn REFUSED with the reason, before any provider work — never
     quietly run without an undo point, and never made room by expiring
     something a session can still undo. An unreadable transcript or an
-    unloaded `ProjectManager` makes retention undecidable and collects
+    unloaded `ProjectManager`     makes retention undecidable and collects
     nothing: an empty thread list must never read as "nothing to protect".
+20. A staged rollback is a TRANSACTION with a write-ahead log, in all three
+    of its directions (user ruling 2026-09-27): the undo apply, the redo
+    apply, and the commit-on-next-message. The plan and its phase are
+    persisted BEFORE the first mutation, a cursor advances durably after
+    each worktree, and the conversation tail is hidden only after the last
+    one lands. Redo and the commit are in scope because they have the
+    identical crash hole and share the same pairs — leaving them out would
+    have meant shipping a resumable undo beside two unresumable
+    neighbours.
+21. A crashed transaction is resumed EAGERLY at boot, with a per-command
+    resume as the backstop (user ruling 2026-09-27). Boot finishes what the
+    user already asked for rather than leaving the server sitting on
+    worktrees it had already rolled back; a client that retries the command
+    resumes it too. Completion is forward, never a compensating rollback:
+    a `committing` transaction's engine cut is a pointer set, so replaying
+    it reaches the same history, and an applied worktree is recognised at
+    its target instead of being restored twice.
+22. A worktree that is at NEITHER the pre- nor the post-transaction state
+    when a resume reaches it is REFUSED, loudly, and the transaction stays
+    in flight (user ruling 2026-09-27). A guard can refuse, never repair —
+    forcing the restore would silently discard work made during the crash
+    window. The refusal is traced (`undo_recovery_blocked`) and the applied
+    half is neither finished nor undone behind the user's back.
+23. Only the cursor's OWN events land with the cursor (user ruling
+    2026-09-27): `undo_recovery_started` / `_completed` / `_blocked` and
+    `undo_conflict`, traced under `undo-{session_id}` (undo runs outside any
+    chat turn, so it has no delegation to hang a trace off) and published on
+    `session.undo_changed` so a live client refetches. The rest of the
+    Step 5 vocabulary (staged / redo / commit / snapshot capture) stays in
+    Step 5. The UI reads the phase, not a boolean: `staged` and
+    `committing` are staged, `applying` is not (the tail is not hidden yet).
+
 
 ## Goal state
 
@@ -443,7 +485,7 @@ Step 0 findings (baseline recorded 2026-09-25):
   refusal. `sweave snapshots <project>` is the operator entry point, dry run
   by default. See "Snapshot policy and retention" below.
 
-### Step 4: Staged undo/redo (1.5 sessions) — partial
+### Step 4: Staged undo/redo (1.5 sessions) — complete
 
 - Add server-side undo/redo commands and durable staged state.
 - Implement target lookup, composer restoration, redo-before-submit, and
@@ -452,6 +494,13 @@ Step 0 findings (baseline recorded 2026-09-25):
   commit.
 - Done gate: full lifecycle tests including two consecutive undos, redo,
   replacement message, restart, and live-turn 409.
+- Closed 2026-09-27 (rulings 20-23): the staged rollback is a
+  write-ahead-logged transaction in all three directions, with a durable
+  apply cursor, an eager boot resume plus a per-command backstop, a
+  fail-loud drift policy, and the cursor's own recovery/conflict events.
+  Every done-gate item is covered, restart included (a new
+  `ProjectManager` reads the transaction back off disk). See "The apply
+  cursor" below.
 
 ### Step 5: Retry/edit/permission integration (1 session) — partial
 
@@ -469,7 +518,7 @@ Step 0 findings (baseline recorded 2026-09-25):
 - Done gate: UI unit tests, frontend build, smoke check, and a live
   mode-switch/undo/redo scenario.
 
-Current status against the code (2026-09-26):
+Current status against the code (2026-09-27):
 
 - Step 1 is complete: send, rerun, undo, redo, and cancel all use revisions
   and operation receipts (cancel with an OPTIONAL revision, ruling 14), the
@@ -487,18 +536,77 @@ Current status against the code (2026-09-26):
   that were open until 2026-09-26 — a bounded, declared capture policy and
   reachability-first retention with a loud budget refusal. Both are covered
   by real-Git tests.
-- Step 4 is partial: staged undo/redo, descendant aggregation, branch rewind,
-  replacement commit, and live-descendant rejection are implemented; the
-  crash-resumable apply cursor, restart/two-undo gates, and live-turn gate
-  remain open.
+- Step 4 is COMPLETE: staged undo/redo, descendant aggregation, branch rewind,
+  replacement commit, and live-descendant rejection, plus the crash-resumable
+  apply cursor across all three directions (rulings 20-23) — see "The apply
+  cursor" below. Every item in its done gate is covered: two consecutive
+  undos + redo + replacement (`tests/test_session_undo.py`), a real restart
+  from disk, a live-turn 409, and the cursor's own crash/resume/refusal
+  matrix (`tests/test_undo_apply_cursor.py`).
 - Step 5 is partial: retry/edit remain separate and engine grants are scoped;
-  recovery/conflict events and the full stream-hold matrix remain open.
+  the cursor's recovery/conflict events are in (ruling 23), and the wider
+  event vocabulary plus the full stream-hold matrix remain open.
 - Step 6 is partial: composer mode capture, undo/redo affordances,
-  authoritative staged rendering, and stale-revision recovery are wired;
-  migration and a live v4 mode-switch/undo/redo scenario remain open.
+  authoritative staged rendering (phase-aware, ruling 23), and
+  stale-revision recovery are wired; a "recovery needed" affordance for a
+  refused resume, migration, and a live v4 mode-switch/undo/redo scenario
+  remain open.
 
-Next step in order: Step 4's crash-resumable apply cursor (the only Step 4
-item left), or Step 5's recovery/conflict events. Step 3 is done.
+Next step in order: Step 5's remaining event vocabulary and stream-hold
+matrix. Steps 0-4 are closed.
+
+## The apply cursor (ruling 20-23, Step 4 close)
+
+**The hole it fills.** `undo_turn` used to validate the whole plan, then
+mutate N worktrees in a loop, and only THEN write `Session.undo_state`. A
+crash in the loop left trees half-rolled-back with nothing on disk saying a
+rollback was in flight, no redo target, and an operation receipt stuck at
+`status="accepted"` — which a client retry read as a turn that was still
+running, via a snapshot the server fabricated. The transaction is now
+write-ahead logged in `undo_state` (a META field, so `save_session` is the
+whole durability story):
+
+| Phase | Meaning | Written by |
+|---|---|---|
+| `applying` | the plan is durable; worktrees may be partly rolled back; the tail is NOT hidden | before the first mutation |
+| `staged` | every worktree is at its target and the tail is hidden; redo replays from here | after the last worktree |
+| `committing` | the engine history cut is in flight | before the cut |
+
+with `cursor` (the next worktree index), `direction`, `operation_id` (the
+undo that created the state) and `driving_operation_id` (the command
+currently applying it). The order inside a transaction is: validate all →
+write `applying` + plan → apply one worktree, persisting the cursor after
+each → hide the tail in the BODY → flip to `staged` in the META. Every step
+is idempotent, so a crash anywhere replays into the same outcome.
+
+**Two effects, not one.** The first implementation of the replay check
+asked "is the worktree already at its target?" and, for a removal, answered
+with `not path.exists()`. That is wrong, and the existing descendant test
+caught it: `remove_worktree` also rewinds the branch to the recorded head,
+so a resume that saw the checkout already gone skipped the rewind and kept
+the exact work the rollback existed to discard. `WorktreeSnapshotStore.
+at_target(snapshot_id, removed=True)` is the honest predicate — the
+checkout gone AND the branch on the snapshot's head. A pair's apply is
+whatever its method does, not what its first observable effect looks like.
+
+**Recovery is forward, and it is visible.** The boot sweep
+(`ChatLoop.resume_undo_transactions`, wired in the lifespan right after the
+ChatLoop is built) finishes every in-flight transaction; each mutating
+session command resumes one first, and a client's retry of the original
+`operation_id` gets the finished transaction plus a settled receipt. A
+`committing` transaction replays the engine cut, which is safe because
+`POST /revert` only sets a pointer (`sweave-engine/src/serve.js:829`).
+Refusals are loud: drift raises `UndoConflict`, leaves the phase in place,
+and traces `undo_recovery_blocked` (ruling 22). One unwedged thread never
+stops boot — the sweep reports it and moves on.
+
+**The receipt honesty fix.** A receipt is written BEFORE the work, so a
+receipt in flight with nothing running is the signature of a process that
+died in between. That used to be answered with a fabricated
+`TurnActiveError` snapshot — a fiction the client could not escape, since
+every retry collected the same phantom. It is now `StaleOperationError`
+(409 `operation_stale`), which names the one thing that moves it forward: a
+fresh `operation_id`.
 
 ## Explicit non-goals
 
@@ -636,11 +744,33 @@ Resolved during execution:
   not `_kill_parent_turn`, is the kill that races the turn body.
 - The snapshot ignored-file policy and retention/GC (rulings 18-19), designed
   and measured in the section above.
+- The apply cursor (rulings 20-23), designed in "The apply cursor" above. The
+  transferable lesson: a multi-target mutation is a transaction or it is a
+  bug, and "already done" has to be asked of the OPERATION, not of its first
+  visible effect.
 
 Still open:
 
 - Server-side commit-range detection when a turn changes the branch.
-- Crash-resumable application of a multi-worktree rollback.
+- **A remedy for a REFUSED recovery.** Ruling 22 makes drift fail loud, and
+  that is the right default, but it leaves the user a half-applied rollback
+  with no in-product way out: the session stays `applying`, every undo/redo
+  is refused by the same guard, and the only resolutions today are manual git
+  or hand-editing `undo_state` out of the session json. The candidates are a
+  `POST .../undo/abandon` that keeps what was applied and clears the
+  transaction (the honest, non-destructive one) and a `force` variant that
+  restores the remaining worktrees. Until one lands, say so in the refusal
+  message rather than leaving a dead end.
+- A "recovery needed" affordance in the composer for a session whose resume
+  was refused. The server exposes it (`undo_state.status`, plus
+  `undo_recovery_blocked` in the trace and `session.undo_changed` on the
+  wire) and the UI reads the phase correctly, but nothing renders the
+  blocked state. Step 6 territory.
+- A duplicate `operation_id` is resolved against the receipt only AFTER the
+  target validation, so replaying a completed undo now fails with "Undo
+  target is not active" instead of returning the recorded result. Harmless
+  (the caller has its answer) and pre-existing, but the ordering reads oddly
+  if a client ever retries blindly.
 - The tracked-file copy in the ledger is largely redundant with the
   `head`/`index.bin`/diff trio Git already provides. Bounding it the way the
   in-scope extras are bounded is a plausible follow-up, but it changes restore
