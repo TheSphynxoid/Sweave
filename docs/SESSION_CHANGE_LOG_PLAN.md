@@ -4,6 +4,52 @@ Status: draft (2026-09-27). Proposed by the user during the Step 4 close;
 supersedes ruling 22 of `docs/SESSION_LIFECYCLE_PLAN.md` (§Failure policy).
 No code changes until Step 0's probe gate passes.
 
+## Starting point (verified against the code 2026-09-27)
+
+Re-verify these before Step 0; they are the surface the log replaces, not a
+description of it.
+
+**The copy-based store that gets replaced** — `sweave/workspace/snapshots.py`:
+`WorktreeSnapshotStore` (41), `capture` copying files (58), `matches` (436),
+`at_target` (443, added by the Step 4 cursor), `restore` (500), `remove_worktree`
+(607), `plan_gc` (317), `usage` (304), the 16 GiB default budget (32). Its
+measured cost is recorded in the lifecycle plan's snapshot-policy section:
+**98.4MB and 10.4s for a 1,501-file capture**, twice per Direct turn.
+
+**Every place the store is written or read** (this is the blast radius):
+
+| Site | What it does |
+|---|---|
+| `sweave/chat/loop.py:1299` (`_capture_chat_snapshot`, 1275) | the before/after capture for a chat turn — the boundary the log replaces |
+| `sweave/chat/loop.py:974` | the `undo_current` capture that makes redo possible |
+| `sweave/chat/loop.py:522 / 600 / 720` | the undo planner, the validator, the cursor's apply |
+| `sweave/runtime/job_runner.py:494` | the child-worktree capture before settle retires the tree |
+| `sweave/workspace/retention.py:162 / 195` | plan + run GC |
+
+**The capture-path gaps** named in §Granularity: the non-Stop cancel branch at
+`sweave/chat/loop.py:2371-2381` (no `after` capture) and the blanket
+`except Exception: pass` at 2319-2320 (a failed capture is invisible).
+
+**The attribution source the log will use** — the tool stream:
+`sweave/chat/tools.py` `tool_event` (386) → `build_tool_detail` (261) →
+`compact_tool_record` (420, the capped persisted row that Step 5's faithful
+projection supersedes), fed by the engine's `tool.started`/`tool.completed`
+events through the harness `on_tool` chain. **The authority the log will be
+checked against** is the reconciliation diff, which is the same
+`WorktreeSnapshotStore._fingerprint` machinery (`matches`, 436) in its
+expensive form — a full re-read of every in-scope file.
+
+**The transaction half that survives** — `sweave/chat/loop.py`: the phases and
+`_undo_cursor` (678) / `_apply_undo_pairs` (699) / `_stage_undo_tail` (738) /
+`_resume_session_undo` (809) / `resume_undo_transactions` (891), the receipts in
+`sweave/projects.py` (`begin_session_operation`, 651), and
+`Session.undo_state` (221). This moves in Step 3; it is not being redesigned.
+
+**State you can rely on**: the lifecycle plan's Steps 0-4 are closed and
+committed (`16541ae`, `99d08ed`, `4ca0afe`), and this plan's first three
+rulings are recorded above. Open: the watcher default (Step 0's numbers) and
+the copy-store retirement gate (conservative default, awaiting confirmation).
+
 ## Why this exists
 
 The user, reviewing the apply cursor that closed Step 4:
