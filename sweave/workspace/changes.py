@@ -1,0 +1,727 @@
+"""Per-session change log: one immutable git tree per turn boundary.
+
+The substrate for ``docs/SESSION_CHANGE_LOG_PLAN.md``. Phase A (Step 1):
+this module RECORDS and nothing reads it for a decision -- the copy store in
+``sweave/workspace/snapshots.py`` still answers every undo. The per-project
+phase switch in :meth:`ChangeLog.set_phase_b` is the seam that ends the
+overlap, and it ships here (defaulting to Phase A) because a handoff whose
+gate is a Step 4 surprise is a handoff with no gate.
+
+What this buys, measured by ``scripts/probe_change_log_step0.py``: capturing an
+unchanged, fully-committed worktree writes **0 bytes** into the sidecar,
+because the sidecar's ``objects/info/alternates`` lets it read blobs the user's
+repo already has. At 20,000 tracked files the copy store costs 175,306 ms and
+3.63 MB where this costs 252 ms and 0 bytes.
+
+Three things this module gets right that are easy to get wrong, each of which
+cost a probe run (GOTCHAS, session-lifecycle group):
+
+- **Paths come out of git as BYTES** and are decoded UTF-8, never
+  locale-decoded text. This process prefers cp1252 while git emits UTF-8, so a
+  text read makes ``src/ümläut-中文.txt`` compare unequal to itself and a
+  correctly recorded file looks missing. Mirrors ``_git_files`` in
+  ``snapshots.py``.
+- **The shadow index is PERSISTED per worktree** (ruling 3a), because an
+  index built with ``read-tree --empty`` carries no stat cache and re-hashes
+  every in-scope file on every capture: 2,752 ms vs 252 ms at 20k files for an
+  identical tree.
+- **Every turn end writes a boundary, including an explicitly incomplete
+  one.** A failed capture is a state the system can state
+  (:meth:`ChangeLog.record_incomplete`) rather than a hole that surfaces later
+  as a confusing conflict at undo time.
+
+Declared limits (ruling 3d, both correct git behaviour, not defects): an
+exec-bit change is invisible under ``core.fileMode=false``, so a
+permission-only edit is not undoable through the log on Windows; and renaming
+a file to a gitignored name leaves the ledger, so undo will not restore it.
+The second is the same family as lifecycle ruling 18's accepted gap.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from sweave.platform import run_no_window
+
+# The change record is its own type, so it starts at 1. Widening it later is
+# additive (``from_dict`` reads every field with a default), so a version bump
+# is only needed if a field's MEANING changes.
+SCHEMA_VERSION = 1
+
+# Phase A: the copy store answers every read; this log only records.
+# Phase B: the log is authoritative for the project and the copy store is
+# read-only legacy. Set per project by an operator, never per session --
+# a per-session switch is a per-session conditional, and a rule that is
+# sometimes false is a rule that stops being read.
+PHASE_A = "A"
+PHASE_B = "B"
+
+
+class ChangeLogError(RuntimeError):
+    pass
+
+
+class ChangeStoreUnavailable(ChangeLogError):
+    """The sidecar store could not be prepared. Never silently degraded."""
+
+
+@dataclass
+class SessionChange:
+    """One recorded state of one worktree at one turn boundary.
+
+    Granularity-agnostic by construction: a row is ``(turn_id, tree_sha, ...)``
+    and *when* one is taken is a capture policy, not a schema question. Finer
+    points stay additive without a migration.
+    """
+
+    session_id: str
+    turn_id: str
+    worktree_path: str
+    # "before" | "after" -- which side of the turn boundary this is.
+    phase: str
+    # The immutable whole-tree state. Empty when ``complete`` is False.
+    tree_sha: str = ""
+    # Branch position this state applies to.
+    base_commit: str | None = None
+    branch: str | None = None
+    captured_at: datetime = field(default_factory=datetime.now)
+    # Step 2 writes these; the fields exist here so Step 1's records are the
+    # same shape Step 2 fills in, and no migration is needed to add them.
+    # Unresolvable tool paths are COUNTED, not kept (ruling 3e), so this stays
+    # a set of paths that exist.
+    attributed_paths: list[str] = field(default_factory=list)
+    attributed_unresolved: int = 0
+    # A boundary that exists but is not a usable rollback point. The log can
+    # then say "we failed to record this" instead of leaving a hole.
+    complete: bool = True
+    incomplete_reason: str | None = None
+    schema_version: int = SCHEMA_VERSION
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "turn_id": self.turn_id,
+            "worktree_path": self.worktree_path,
+            "phase": self.phase,
+            "tree_sha": self.tree_sha,
+            "base_commit": self.base_commit,
+            "branch": self.branch,
+            "captured_at": self.captured_at.isoformat(),
+            "attributed_paths": list(self.attributed_paths),
+            "attributed_unresolved": self.attributed_unresolved,
+            "complete": self.complete,
+            "incomplete_reason": self.incomplete_reason,
+            "schema_version": self.schema_version,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SessionChange:
+        return cls(
+            session_id=data["session_id"],
+            turn_id=data["turn_id"],
+            worktree_path=data["worktree_path"],
+            phase=data["phase"],
+            tree_sha=data.get("tree_sha", ""),
+            base_commit=data.get("base_commit"),
+            branch=data.get("branch"),
+            captured_at=datetime.fromisoformat(data["captured_at"]),
+            attributed_paths=list(data.get("attributed_paths", [])),
+            attributed_unresolved=int(data.get("attributed_unresolved", 0)),
+            complete=bool(data.get("complete", True)),
+            incomplete_reason=data.get("incomplete_reason"),
+            schema_version=int(data.get("schema_version", SCHEMA_VERSION)),
+        )
+
+    @property
+    def is_rollback_point(self) -> bool:
+        """Whether this row can answer "what did the tree look like here"."""
+        return self.complete and bool(self.tree_sha)
+
+
+@dataclass
+class Readiness:
+    """The Step 1 deliverable that makes ruling 5's gate decidable.
+
+    Fails closed, for the same reason ``RetentionUndecidable`` exists: an
+    un-enumerable protected set must never read as "nothing to protect".
+    """
+
+    ready: bool
+    project: str
+    live_sessions: int
+    sessions_missing_records: list[str] = field(default_factory=list)
+    boundaries_missing_from_log: list[str] = field(default_factory=list)
+    undecidable_reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ready": self.ready,
+            "project": self.project,
+            "live_sessions": self.live_sessions,
+            "sessions_missing_records": self.sessions_missing_records,
+            "boundaries_missing_from_log": self.boundaries_missing_from_log,
+            "undecidable_reason": self.undecidable_reason,
+        }
+
+    def summary(self) -> str:
+        if self.undecidable_reason:
+            return f"UNDECIDABLE: {self.undecidable_reason}"
+        if self.ready:
+            return f"ready ({self.live_sessions} live session(s) covered)"
+        return (
+            f"not ready: {len(self.sessions_missing_records)} session(s) and "
+            f"{len(self.boundaries_missing_from_log)} boundary(ies) uncovered"
+        )
+
+
+def _merged_env(env: dict[str, str] | None) -> dict[str, str]:
+    """os.environ with our GIT_* overrides applied and any inherited one gone.
+
+    Stripping first matters: a stray ``GIT_INDEX_FILE`` in the server's
+    environment would silently aim a capture at the wrong index, which is the
+    same class of quiet corruption as reading a path with the wrong codec.
+    """
+    full = dict(os.environ)
+    for key in (
+        "GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ):
+        full.pop(key, None)
+    full.update(env or {})
+    return full
+
+
+def _run(args: list[str], *, cwd: Path | None, env: dict[str, str] | None,
+         check: bool = True) -> subprocess.CompletedProcess:
+    """Run git with no console window (Windows gotcha: otherwise it flashes)."""
+    return run_no_window(["git", *args], cwd=cwd, env=_merged_env(env),
+                         capture_output=True, text=True, check=check)
+
+
+def _git_text(args: list[str], *, cwd: Path, env: dict[str, str] | None = None,
+              check: bool = True) -> str:
+    return _run(args, cwd=cwd, env=env, check=check).stdout
+
+
+def _git_nul_paths(args: list[str], *, cwd: Path,
+                   env: dict[str, str] | None = None) -> list[str]:
+    """NUL-separated path output, decoded as UTF-8.
+
+    Never ``text=True`` for path-bearing output: git emits UTF-8 and this
+    process prefers cp1252, so a text read mangles a non-ASCII filename into
+    something that compares unequal to the path we meant (GOTCHAS #20).
+    """
+    proc = run_no_window(["git", *args], cwd=cwd, env=_merged_env(env),
+                         capture_output=True, check=True)
+    return [os.fsdecode(part) for part in proc.stdout.split(b"\0") if part]
+
+
+class ChangeLog:
+    """The per-project change log: sidecar store + records + phase switch.
+
+    Constructed with the project's metadata dir (``~/.sweave/projects/<name>``)
+    and the user's repo path. The sidecar lives under the metadata dir rather
+    than in the repo or in the worktree, for the reasons in the plan's
+    §Storage: a linked worktree shares the PRIMARY repo's object store, so
+    there is no per-worktree location that outlives the worktree, and home is
+    the only anchor that does not depend on the tree still existing.
+    """
+
+    def __init__(
+        self,
+        project_name: str,
+        project_dir: Path,
+        *,
+        metadata_dir: Path | None = None,
+    ) -> None:
+        self.project_name = project_name
+        self.project_dir = Path(project_dir).resolve()
+        self.root = (
+            Path(metadata_dir).resolve()
+            if metadata_dir is not None
+            else (Path.home() / ".sweave" / "projects" / project_name) / "changes"
+        )
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._store_ready = False
+
+    # -- paths ---------------------------------------------------------
+
+    @property
+    def store_path(self) -> Path:
+        """The bare sidecar object store."""
+        return self.root / "objects.git"
+
+    @property
+    def log_dir(self) -> Path:
+        return self.root / "log"
+
+    @property
+    def shadow_dir(self) -> Path:
+        """Persisted shadow indexes, one per worktree (ruling 3a)."""
+        return self.root / "shadow"
+
+    @property
+    def phase_path(self) -> Path:
+        return self.root / "phase.json"
+
+    # -- sidecar -------------------------------------------------------
+
+    def _project_objects_dir(self) -> Path:
+        """The user's repo object store, via the COMMON dir.
+
+        ``--git-common-dir`` and not ``--git-dir``: a linked worktree has its
+        own git dir but shares the primary's objects, and the alternates must
+        point at the objects, not at the worktree's private dir.
+        """
+        out = _git_text(
+            ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=self.project_dir,
+        ).strip()
+        return Path(out) / "objects"
+
+    def ensure_store(self) -> Path:
+        """Create the sidecar and point its alternates at the user's objects.
+
+        Idempotent. The alternates file is written into the SIDECAR: written
+        into the user's repo instead, that repo would point at its own object
+        dir and quietly break every byte measurement taken afterwards.
+        """
+        if self._store_ready and (self.store_path / "objects").is_dir():
+            return self.store_path
+        if not (self.project_dir / ".git").exists():
+            raise ChangeStoreUnavailable(
+                f"project {self.project_name} is not a git checkout: "
+                f"{self.project_dir}"
+            )
+        if not self.store_path.exists():
+            _run(["init", "-q", "--bare", str(self.store_path)],
+                 cwd=self.root, env=None)
+        alternates = self.store_path / "objects" / "info" / "alternates"
+        target = self._project_objects_dir()
+        if not target.is_dir():
+            raise ChangeStoreUnavailable(
+                f"project object store not found: {target}"
+            )
+        alternates.parent.mkdir(parents=True, exist_ok=True)
+        desired = str(target)
+        current = (
+            alternates.read_text(encoding="utf-8").strip()
+            if alternates.exists() else None
+        )
+        if current != desired:
+            alternates.write_text(desired + "\n", encoding="utf-8")
+        (self.store_path / "objects").mkdir(parents=True, exist_ok=True)
+        self._store_ready = True
+        return self.store_path
+
+    def _capture_env(self, worktree: Path, index_file: Path) -> dict[str, str]:
+        """Env for a capture that reads the user's repo and writes only ours."""
+        git_dir = _git_text(
+            ["rev-parse", "--absolute-git-dir"], cwd=worktree).strip()
+        common = _git_text(
+            ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=worktree).strip()
+        return {
+            "GIT_DIR": git_dir,
+            "GIT_WORK_TREE": str(worktree),
+            "GIT_INDEX_FILE": str(index_file),
+            "GIT_OBJECT_DIRECTORY": str(self.store_path / "objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(Path(common) / "objects"),
+        }
+
+    def _shadow_index_path(self, worktree: Path) -> Path:
+        """Keyed by the worktree's real path plus its git dir (ruling 3a).
+
+        A path that no longer exists means the worktree is gone, so the index
+        goes with it. A ``--force`` checkout deliberately does NOT invalidate
+        the index: that is ordinary worktree state, and ``add -A .`` re-reads
+        whatever changed, which is the entire reason the stat cache is worth
+        keeping.
+        """
+        git_dir = _git_text(
+            ["rev-parse", "--absolute-git-dir"], cwd=worktree).strip()
+        key = hashlib.sha256(
+            f"{worktree.resolve()}|{git_dir}".encode()
+        ).hexdigest()[:32]
+        self.shadow_dir.mkdir(parents=True, exist_ok=True)
+        return self.shadow_dir / f"{key}.index"
+
+    def sweep_shadow_indexes(self) -> int:
+        """Drop persisted indexes whose worktree no longer exists."""
+        if not self.shadow_dir.is_dir():
+            return 0
+        removed = 0
+        for index in self.shadow_dir.glob("*.index"):
+            try:
+                recorded = index.with_suffix(".worktree")
+                target = Path(recorded.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                index.unlink(missing_ok=True)
+                removed += 1
+                continue
+            if not target.is_dir():
+                index.unlink(missing_ok=True)
+                recorded.unlink(missing_ok=True)
+                removed += 1
+        return removed
+
+    # -- capture -------------------------------------------------------
+
+    def capture_tree(self, worktree: Path) -> str:
+        """Build (or refresh) the shadow index and return the whole-tree sha.
+
+        The persistent index is what makes this cheap. On first use it is
+        created empty; every later capture reuses it, so unchanged files are
+        skipped on their stat data instead of being re-read and re-hashed.
+        """
+        worktree = Path(worktree).resolve()
+        self.ensure_store()
+        index = self._shadow_index_path(worktree)
+        index.with_suffix(".worktree").write_text(
+            str(worktree) + "\n", encoding="utf-8")
+        env = self._capture_env(worktree, index)
+        if not index.exists():
+            _run(["read-tree", "--empty"], cwd=worktree, env=env)
+        _run(["add", "-A", "."], cwd=worktree, env=env)
+        return _git_text(["write-tree"], cwd=worktree, env=env).strip()
+
+    def _head(self, worktree: Path) -> str | None:
+        try:
+            return _git_text(["rev-parse", "HEAD"], cwd=worktree).strip() or None
+        except Exception:  # noqa: BLE001 - a repo with no commit has no HEAD
+            return None
+
+    def _branch(self, worktree: Path) -> str | None:
+        try:
+            out = _git_text(
+                ["symbolic-ref", "--short", "-q", "HEAD"], cwd=worktree).strip()
+            return out or None
+        except Exception:  # noqa: BLE001 - detached HEAD is a normal state
+            return None
+
+    def _session_log(self, session_id: str) -> Path:
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        return self.log_dir / f"{session_id}.jsonl"
+
+    def _append(self, change: SessionChange) -> None:
+        path = self._session_log(change.session_id)
+        line = json.dumps(change.to_dict(), ensure_ascii=False) + "\n"
+        # One write of one line in append mode. A torn tail is tolerated on
+        # read rather than fatal: a log that cannot be read because its last
+        # line was interrupted is a log that cannot state its own gaps.
+        with open(path, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(line)
+
+    def capture(
+        self,
+        *,
+        session_id: str,
+        turn_id: str,
+        worktree_path: Path | str,
+        phase: str,
+        branch: str | None = None,
+    ) -> SessionChange:
+        """Record one turn boundary. Raises on a real failure.
+
+        Callers that must not fail a turn use :meth:`capture_or_incomplete`.
+        """
+        worktree = Path(worktree_path).resolve()
+        tree = self.capture_tree(worktree)
+        change = SessionChange(
+            session_id=session_id,
+            turn_id=turn_id,
+            worktree_path=str(worktree),
+            phase=phase,
+            tree_sha=tree,
+            base_commit=self._head(worktree),
+            branch=branch if branch is not None else self._branch(worktree),
+        )
+        self._append(change)
+        return change
+
+    def record_incomplete(
+        self,
+        *,
+        session_id: str,
+        turn_id: str,
+        worktree_path: Path | str,
+        phase: str,
+        reason: str,
+    ) -> SessionChange:
+        """Record a boundary we FAILED to capture, as a first-class state.
+
+        The requirement from the plan's §Granularity: every turn end writes a
+        boundary, including an explicitly incomplete one, so "we failed to
+        record this" is something the system can say rather than a hole that
+        surfaces later as a confusing conflict when the user tries to undo.
+        """
+        change = SessionChange(
+            session_id=session_id,
+            turn_id=turn_id,
+            worktree_path=str(Path(worktree_path).resolve()),
+            phase=phase,
+            tree_sha="",
+            complete=False,
+            incomplete_reason=reason,
+        )
+        self._append(change)
+        return change
+
+    def capture_or_incomplete(
+        self,
+        *,
+        session_id: str,
+        turn_id: str,
+        worktree_path: Path | str,
+        phase: str,
+        branch: str | None = None,
+    ) -> SessionChange:
+        """Capture, degrading to an explicit incomplete record on failure.
+
+        Never raises. Phase A reads nothing from this log, so a capture failure
+        must not be able to fail a turn -- but it must also not disappear.
+        """
+        try:
+            return self.capture(
+                session_id=session_id, turn_id=turn_id,
+                worktree_path=worktree_path, phase=phase, branch=branch,
+            )
+        except Exception as exc:  # noqa: BLE001 - a turn must not die here
+            try:
+                return self.record_incomplete(
+                    session_id=session_id, turn_id=turn_id,
+                    worktree_path=worktree_path, phase=phase,
+                    reason=f"{type(exc).__name__}: {exc}",
+                )
+            except Exception:  # noqa: BLE001
+                raise
+
+    # -- query ---------------------------------------------------------
+
+    def changes(self, session_id: str) -> list[SessionChange]:
+        """Every record for a session, in append order.
+
+        A malformed line is skipped rather than fatal (see ``_append``).
+        """
+        path = self._session_log(session_id)
+        if not path.exists():
+            return []
+        out: list[SessionChange] = []
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            try:
+                out.append(SessionChange.from_dict(json.loads(line)))
+            except (json.JSONDecodeError, KeyError, ValueError):
+                continue
+        return out
+
+    def boundary(self, session_id: str, turn_id: str,
+                 phase: str) -> SessionChange | None:
+        """The record for one (turn, phase), or None."""
+        for change in self.changes(session_id):
+            if change.turn_id == turn_id and change.phase == phase:
+                return change
+        return None
+
+    def state_before(self, session_id: str, turn_id: str) -> SessionChange | None:
+        return self.boundary(session_id, turn_id, "before")
+
+    def state_after(self, session_id: str, turn_id: str) -> SessionChange | None:
+        return self.boundary(session_id, turn_id, "after")
+
+    def sessions(self) -> list[str]:
+        if not self.log_dir.is_dir():
+            return []
+        return sorted(p.stem for p in self.log_dir.glob("*.jsonl"))
+
+    def trees_exist(self, shas: Iterable[str]) -> list[str]:
+        """Which of these tree objects are missing from the sidecar.
+
+        The Phase B precondition that is cheapest to state and easiest to get
+        wrong: a record naming a tree we cannot read is not a rollback point.
+        """
+        missing: list[str] = []
+        for sha in shas:
+            if not sha:
+                continue
+            try:
+                _run(["cat-file", "-e", f"{sha}^{{tree}}"], cwd=self.store_path,
+                     env={"GIT_DIR": str(self.store_path),
+                          "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(
+                              self._project_objects_dir())},
+                     check=True)
+            except Exception:  # noqa: BLE001
+                missing.append(sha)
+        return missing
+
+    def diff_paths(self, older: SessionChange, newer: SessionChange) -> list[str]:
+        """Paths that differ between two recorded trees.
+
+        Tree-to-tree, so added/untracked paths ARE visible -- which is exactly
+        what ``git diff <base>`` misses, and the reason a review built on the
+        latter reads as "nothing to review" for precisely the delegations that
+        created new files.
+        """
+        if not (older.is_rollback_point and newer.is_rollback_point):
+            raise ChangeLogError("cannot diff: one side is not a rollback point")
+        env = {
+            "GIT_DIR": str(self.store_path),
+            "GIT_OBJECT_DIRECTORY": str(self.store_path / "objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(self._project_objects_dir()),
+        }
+        return _git_nul_paths(
+            ["diff", "--name-only", "-z", older.tree_sha, newer.tree_sha],
+            cwd=self.store_path, env=env,
+        )
+
+    # -- phase switch (ruling 5's seam) --------------------------------
+
+    def phase(self) -> str:
+        """The project's phase. Defaults to A: nothing here is authoritative."""
+        if not self.phase_path.exists():
+            return PHASE_A
+        try:
+            data = json.loads(self.phase_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            # An unreadable switch is not consent to switch.
+            return PHASE_A
+        phase = data.get("phase")
+        return phase if phase in (PHASE_A, PHASE_B) else PHASE_A
+
+    def set_phase(
+        self,
+        phase: str,
+        *,
+        live_session_ids: Iterable[str] | None = None,
+        known_boundaries: dict[str, set[tuple[str, str]]] | None = None,
+        note: str | None = None,
+    ) -> Readiness:
+        """Set the project's phase. Returns the readiness report it acted on.
+
+        Phase B is REFUSED unless the caller supplies both enumerated inputs
+        and readiness comes back clean. They are parameters rather than
+        something this module discovers, because discovering them means
+        guessing -- and a gate that guesses is a gate that passes. An operator
+        (Step 4) supplies them from the store being replaced.
+        """
+        if phase not in (PHASE_A, PHASE_B):
+            raise ChangeLogError(f"unknown phase {phase!r}")
+        if phase == PHASE_B:
+            report = self.readiness(
+                live_session_ids=live_session_ids,
+                known_boundaries=known_boundaries,
+            )
+            if not report.ready:
+                raise ChangeLogError(
+                    f"refusing Phase B for {self.project_name}: {report.summary()}"
+                )
+        else:
+            report = self.readiness(
+                live_session_ids=live_session_ids or [],
+                known_boundaries=known_boundaries or {},
+            )
+        self.phase_path.write_text(
+            json.dumps(
+                {
+                    "phase": phase,
+                    "project": self.project_name,
+                    "set_at": datetime.now().isoformat(),
+                    "note": note,
+                },
+                indent=2,
+            ) + "\n",
+            encoding="utf-8",
+        )
+        return report
+
+    def is_authoritative(self) -> bool:
+        """Whether the log answers reads for this project.
+
+        Exactly one reader decision in the codebase, and it is this. There is
+        deliberately no dual-read and no prefer-the-log-fallback merge: a merged
+        read is two answers wearing one API, and the disagreement is invisible
+        exactly when it matters.
+        """
+        return self.phase() == PHASE_B
+
+    # -- readiness (ruling 5's gate) -----------------------------------
+
+    def readiness(
+        self,
+        *,
+        live_session_ids: Iterable[str] | None = None,
+        known_boundaries: dict[str, set[tuple[str, str]]] | None = None,
+    ) -> Readiness:
+        """Is the log authoritative-safe for this project yet?
+
+        The definition, stated once: **the log's boundary set must cover every
+        boundary the copy store knows about, for every live session.** That is
+        the condition under which flipping the switch cannot lose an undo
+        point, which is why the gate is a correctness condition and not a
+        convenience.
+
+        Fails closed. Both inputs are the caller's to supply precisely BECAUSE
+        this module must not guess: an un-enumerable live set or boundary set
+        yields ``undecidable_reason``, never ``ready``.
+
+        Args:
+            live_session_ids: sessions that can still be undone to. Ruling 5
+                lets undo target any user message, so this is every session
+                with messages -- the caller enumerates it, and must raise
+                rather than pass a partial list.
+            known_boundaries: ``{session_id: {(turn_id, phase)}}`` from the
+                store being replaced. Same contract: raise if un-enumerable.
+        """
+        if live_session_ids is None or known_boundaries is None:
+            return Readiness(
+                ready=False,
+                project=self.project_name,
+                live_sessions=0,
+                undecidable_reason=(
+                    "readiness requires an enumerated live-session set and an "
+                    "enumerated boundary set; refusing to guess"
+                ),
+            )
+        live = sorted(set(live_session_ids))
+        missing_sessions: list[str] = []
+        missing_boundaries: list[str] = []
+        for session_id in live:
+            rows = self.changes(session_id)
+            if not rows:
+                missing_sessions.append(session_id)
+                continue
+            have = {(r.turn_id, r.phase) for r in rows}
+            for turn_id, phase in sorted(known_boundaries.get(session_id, set())):
+                if (turn_id, phase) not in have:
+                    missing_boundaries.append(f"{session_id}:{turn_id}:{phase}")
+        unrecorded = self.trees_exist(
+            r.tree_sha for rows in (self.changes(s) for s in live) for r in rows
+        )
+        if unrecorded:
+            missing_boundaries.extend(f"tree:{sha}" for sha in unrecorded)
+        return Readiness(
+            ready=not (missing_sessions or missing_boundaries),
+            project=self.project_name,
+            live_sessions=len(live),
+            sessions_missing_records=missing_sessions,
+            boundaries_missing_from_log=missing_boundaries,
+        )
+
+
+def change_log_for(
+    project_name: str,
+    project_dir: Path,
+    *,
+    metadata_dir: Path | None = None,
+) -> ChangeLog:
+    """Convenience constructor mirroring ``WorktreeSnapshotStore(project_dir)``."""
+    return ChangeLog(project_name, project_dir, metadata_dir=metadata_dir)
