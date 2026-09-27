@@ -24,38 +24,83 @@ FastAPI backend, React SPA (`sweave-web/`), OpenCode as first harness. Windows-f
 
 The most expensive defect in this repo is not a bug; it is a **question framed
 wrong and discovered three steps later**. Both recent tracks started that way,
-so this is a gate, not advice.
+so this is a gate, not advice. Three families, because they fail differently
+and a reader in "just fix this test" mode must still see the one that applies
+to them.
 
-1. **Name the question before the mechanism.** Before adding anything, write
-   the question it answers and check the room first: git already answers "what
-   is this tree's state", the engine journal already answers "what history did
-   the provider see", the delegation record already answers "what work ran". A
-   hand-rolled copy of a primitive that is already sitting there is the
-   costliest mistake available here — the snapshot ledger's copy store, its byte
-   caps and its retention policy were all downstream of asking "how do we copy a
-   tree" instead of "how do we address one".
-2. **One word, one referent.** If a noun carries two meanings in the same
-   conversation, the record or type must carry the distinction and the doc must
-   define it once. All three of these were real defects here: `turn` means the
-   **finished** unit whatever ended it (not the running thing); `accepted`
-   means *a receipt exists, outcome unknown* (not "running"); `undo` means the
-   **conversation** rollback, which is not file restoration.
-3. **Name the owner.** Two places able to answer one question is a coupling bug.
-   Pick one, record it, and make the other a consumer. A fix that needs a
-   "but only if X" branch is the smell that the invariant has no owner. "X is
-   broken" is not a diagnosis: say which layer owns the invariant before touching
-   code.
-4. **Policy or mechanism?** A new cap, threshold, or budget means someone is
-   tuning something that may not deserve to exist. Ask that first.
-5. **Read the evidence before naming a culprit.** A slow, bimodal test is a real
-   call, not the machine — one was carried as a "pre-existing flake" until
-   `--durations` plus the test's own trace timestamps showed an unfaked HTTP
-   request. The environment is the comfortable explanation; earn it.
+### A. Framing errors
 
-**Required artifact.** A plan's *Starting point* names the **owner of each
+**A1. Misframing — name the question before the mechanism.** Before adding
+anything, write the question it answers and check the room first: git already
+answers "what is this tree's state", the engine journal already answers "what
+history did the provider see", the delegation record already answers "what work
+ran". A hand-rolled copy of a primitive that is already sitting there is the
+costliest mistake available here — the snapshot ledger's copy store, its byte
+caps and its retention policy were all downstream of asking "how do we copy a
+tree" instead of "how do we address one".
+
+**A2. Referent drift — one word, one referent, carried in the record.** If a
+noun carries two meanings in the same conversation, the *record or type* must
+carry the distinction and the doc must define it once. Bounded on purpose: the
+distinction lives in the artifact (a field, a type, a phase), not in every
+mention of the word — applied literally to the whole vocabulary it would
+rename half the codebase. All three of these were real defects here: `turn`
+means the **finished** unit whatever ended it (not the running thing);
+`accepted` means *a receipt exists, outcome unknown* (not "running"); `undo`
+means the **conversation** rollback, which is not file restoration.
+
+**A3. Unowned invariant — name the owner, or name the agreement.** Two places
+able to answer one question is a coupling bug. Prefer one owner and make the
+other a consumer. Where co-ownership is genuine (the orchestrator binding lives
+on `Session` and is written through runtime callbacks; `delegation_id` appears
+in a record, a trace filename and WS events), the rule is **one writer plus
+named projections, with the agreement asserted in one place** — not a rule that
+generates false violations, because a rule you violate on purpose is a rule you
+stop reading. A fix that needs a "but only if X" branch is the smell. "X is
+broken" is not a diagnosis: say which layer owns the invariant before touching
+code.
+
+**Required artifact (A).** A plan's *Starting point* names the **owner of each
 invariant it touches**, not just the files. The planning audit (step 2) treats a
 plan that does not as *stale-fix-now*; the execution audit (step 2) checks it
-before running anything.
+before running anything. **Fallback when there is no plan** — most confusion
+happens in small unplanned edits, so the clause cannot live only in the plan: the
+**commit message** states the question being answered and the owner of the
+invariant it touches. This repo already reviews per commit, so the enforcement
+point already exists.
+
+### B. Mechanism judgements
+
+**B1. Policy or mechanism?** A new cap, threshold, or budget means someone is
+tuning something that may not deserve to exist. Ask that first. The test: a cap
+whose *only* job is keeping a cost under a limit the substrate would never have
+hit is evidence that the mechanism is wrong, not that the cap is too loose.
+
+### C. Evidence
+
+**C1. Read the evidence before naming a culprit.** A slow, bimodal test is a
+real call, not the machine — one was carried as a "pre-existing flake" until
+`--durations` plus the test's own trace timestamps showed an unfaked HTTP
+request; the same session then nearly shipped a second one under the same
+excuse. Cheap falsifying test first, theory second: the environment is the
+comfortable explanation, so earn it rather than reaching for it.
+
+### Appendix — how these were attacked
+
+An adversarial pass on this section (2026-09-27) found four holes. They are
+listed so a later session re-attacks cheaply instead of re-deriving, and so the
+clause's known limits stay visible rather than being rediscovered expensively.
+
+| Attack | Verdict | What it changed |
+|---|---|---|
+| The required artifact lives in a *plan*, but most confusion happens in small unplanned edits with no plan. | broke it | commit-message fallback (A) |
+| "Name the owner" is unsatisfiable — some invariants are genuinely co-owned. | broke it | asserted co-ownership: one writer, named projections (A3) |
+| "One word, one referent" applied literally would rename the whole vocabulary. | broke it | bounded to the record, not the prose (A2) |
+| The section bundled framing, mechanism and evidence under one heading, so a reader in "just fix this test" mode would skip the family that applied to them. | broke it, and predicted a recurrence | three labelled families (A/B/C) |
+
+What held: A1's check-the-room list. It is concrete, the three systems it names
+are real, and it is the rule that would have caught the copy-store mistake on
+day one.
 
 ## How we plan — planning session method
 
