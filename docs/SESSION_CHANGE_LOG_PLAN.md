@@ -1,11 +1,13 @@
 # Session change log: one record of what a session changed, and what undoes it
 
-Status: **Step 0 closed, gate PASSED (2026-09-27)**; Step 1 not started.
+Status: **Step 0 closed, gate PASSED (2026-09-27); Step 1 unblocked.**
 Proposed by the user during the Step 4 close; supersedes ruling 22 of
 `docs/SESSION_LIFECYCLE_PLAN.md` (§Failure policy). The probe ran and the
-design survives it — see §Step 0 close for the measured table and the three
-corrections it forces. Those corrections are design-level, so they are
-**open for ruling** (6-8 below) rather than settled by the executor.
+design survives it — see §Step 0 close for the measured table. The three
+corrections it forced were put to the user and **ruled** (3a persist the index,
+3c watcher off, 3d accept and declare the limits, 3e drop-and-count
+unresolvable paths), so nothing from the probe is left open. Still open by
+choice: ruling 5, the copy-store retirement gate.
 
 ## Starting point (verified against the code 2026-09-27)
 
@@ -283,10 +285,22 @@ The dead end this removes: the shipped `abandon`-endpoint follow-up is
 
 ## Storage design (placement ruled 2026-09-27; mechanics probed in Step 0)
 
-- **Shadow index.** `GIT_INDEX_FILE=<tmp> git read-tree --empty && git add -A
-  . && git write-tree` yields a tree of the worktree *including* untracked
-  non-ignored files, without touching the real index. This is the technique
-  `git stash -u` uses, and it is what makes scope and dedup both free.
+- **Shadow index.** `GIT_INDEX_FILE=<index> git add -A . && git write-tree`
+  yields a tree of the worktree *including* untracked non-ignored files,
+  without touching the real index. This is the technique `git stash -u` uses,
+  and it is what makes scope and dedup both free. **The `<index>` is PERSISTED
+  per worktree, not rebuilt per capture** (ruling 3a; the measured difference
+  is 252 ms vs 2,752 ms at 20k files for an identical tree). It lives in the
+  sidecar, named for the worktree's real path plus a fingerprint of its git
+  dir, and is deleted with the worktree. Build it once with
+  `read-tree --empty`; every capture after that reuses it, which is what keeps
+  the stat cache and skips unchanged files without re-hashing.
+- **Every path out of git is read as BYTES** and decoded UTF-8, never as
+  locale-decoded text (GOTCHAS, session-lifecycle #20). This process's
+  preferred encoding is cp1252 while git emits UTF-8, so a text read makes a
+  correctly recorded `src/ümläut-中文.txt` compare unequal to itself. The
+  shipped store already does this (`_git_bytes` + `os.fsdecode`); new code
+  here must too.
 - **Where the objects live: a SIDECAR store, not the user's repo** (user
   ruling 2026-09-27 — "we need to think about users, not just me"). The
   reason is sharper than taste, and it is worth writing down so nobody
@@ -318,14 +332,26 @@ The dead end this removes: the shipped `abandon`-endpoint follow-up is
     alternate, so it lands in **our** store;
   - untracked non-ignored file → also ours.
   So dedup is preserved for the bulk (committed content) while every byte we
-  genuinely depend on is ours. Step 0 verifies this rather than trusting the
-  reasoning.
+  genuinely depend on is ours. **Step 0 verified this rather than trusting the
+  reasoning:** a cold capture of an unchanged, fully-committed tree wrote
+  **0 bytes** into a verified-empty sidecar, at both 548 and 20,000 tracked
+  files, with `git status` unchanged afterwards.
 - **The ledger's own footprint disappears.** With objects in a store rather
   than files in the worktree, the "exclude the ledger's own root from status
   and inventory" trap (GOTCHAS, session-lifecycle #2) largely evaporates.
+  Confirmed: a capture leaves the worktree's status untouched, and capturing
+  this repo's real worktree with 57,767 ignored files present left `.git`
+  byte-identical.
 - **Compatibility.** A session with only `.sweave/snapshots` records stays
   readable; lazy migration, per the standing ruling (nothing rewrites old
   rows, no ledger is destroyed).
+
+**What the substrate does not cover, declared (ruling 3d).** Two limits, both
+correct git behaviour rather than defects, stated here so the ledger's contract
+is honest: an exec-bit change is invisible under `core.fileMode=false`, so a
+permission-only edit is not undoable through the log on Windows; and renaming a
+file to a gitignored name leaves the ledger, so undo will not bring it back.
+The second is the same family as ruling 18's accepted gap.
 
 ## Granularity: agnostic record, turn-end boundaries (user ruling 2026-09-27)
 
@@ -535,11 +561,12 @@ on and neither of which may be deferred to Step 4: the **readiness query**
 ("does every live session in this project have log records covering its
 undoable range?") and the **phase switch** itself. A Step 1 that ships
 without them has built a second source of truth with no way to retire it.
-Carried in from the Step 0 gate: build and **keep** the shadow index per
-worktree rather than rebuilding it per capture (10.9× at 20k files, subject to
-open question 6), and read every path out of git as **bytes** decoded UTF-8 —
+Carried in from the Step 0 gate, all three now ruled: build and **keep** the
+shadow index per worktree in the sidecar, keyed by path and deleted with the
+worktree (ruling 3a); read every path out of git as **bytes** decoded UTF-8,
 never as locale-decoded text, or a non-ASCII filename compares unequal to
-itself.
+itself (GOTCHAS #20); and declare the two substrate limits in the ledger's own
+contract rather than engineering around them (ruling 3d).
 
 **Step 2 — Attribute + reconcile (1 session).** Tool-stream attribution into
 `attributed_paths`; the reconciliation diff as the authority; the optional
@@ -617,58 +644,60 @@ Answered 2026-09-27 (recorded above, each with its reasoning):
    touch" vs "did touch") stays a separate ruling when it is cheap to ask,
    because it is the more interesting one and wants its own yes.
 
-Answered by the Step 0 probe (2026-09-27), measurement in §Step 0 close:
+Answered by the Step 0 probe and **ruled by the user (2026-09-27)**;
+measurement in §Step 0 close:
 
-3a. **Shadow-index seeding — PERSIST one index per worktree.** The plan
-    specified `read-tree --empty`; measured, that is the slow arm (2,752 ms at
-    20k files vs 252 ms reusing a persisted index, identical tree). Not yet
-    ratified as a ruling — see open question 6.
+3a. **Shadow-index seeding — PERSIST one index per worktree, keyed by its
+    path, deleted with the worktree.** The plan specified `read-tree --empty`;
+    measured, that is the slow arm (2,752 ms at 20k files vs 252 ms reusing a
+    persisted index, identical tree). **Ruling:** the index lives in the
+    sidecar, named for the worktree's real path plus a fingerprint of its git
+    dir; a path that no longer exists means the worktree is gone, so the index
+    goes with it. A `--force` checkout deliberately does NOT invalidate it —
+    that is ordinary worktree state, and `add -A .` re-reads whatever changed,
+    which is the whole reason the stat cache is worth keeping. The rejected
+    alternative was invalidating on any HEAD move: it would be safer against a
+    stale index and would pay the full re-hash immediately after an undo,
+    which is the moment we least want to be slow. Staleness is bounded because
+    a wrong index entry still has to match the file's current stat to survive
+    `add -A .`.
 3b. **The mechanism's win is BYTES, not milliseconds.** "write-tree in
-    milliseconds" was true and beside the point: the cost is building the index.
-    Recorded so no future session re-derives the wrong claim.
+    milliseconds" was true and beside the point: the cost is building the
+    index. Recorded so no future session re-derives the wrong claim.
+3c. **Watcher default — OFF.** Reconciliation detects everything (41/41 paths,
+    zero sha mismatches, no trust in the event stream) while the tool stream
+    missed *every* `bash` write. Detection is therefore already solved, and a
+    watcher's only remaining value is **attributing** foreign writes. The
+    `ReadDirectoryChangesW` burst was not measured and this ruling does not
+    need it; if a real foreign-write case ever appears, that is the probe to
+    run before turning it on.
+3d. **The two new limits are ACCEPTED and DECLARED, not engineered around.**
+    An exec-bit change is invisible under `core.fileMode=false`, and a rename
+    into a gitignored name leaves the ledger. Both belong in the ledger's own
+    contract, beside ruling 18's already-accepted "an ignored file the turn
+    deleted is not restored". Recording mode bits ourselves would reopen the
+    byte/ownership complexity this plan exists to delete.
+3e. **Unresolvable attribution paths are DROPPED and COUNTED.** A tool event
+    whose `filePath` does not resolve against the worktree contributes to an
+    `attributed_unresolved` tally rather than to `attributed_paths`. The
+    consequence is the point: `attributed_paths` is a set of real paths, and
+    the gap stays visible instead of being a string that names nothing.
+    (Expanding relative paths against the turn cwd was the alternative; the
+    envelope records a cwd, so it remains available if this proves too lossy.)
 
 Still open, and deliberately not pre-decided:
 
-4. **Watcher default** — off until a real foreign-write case demands it, or
-   on for Direct worktrees? **The probe has now answered the half that
-   mattered:** reconciliation detects everything (41/41, zero mismatches, no
-   trust in the event stream) while the tool stream missed *every* `bash`
-   write. So a watcher's only remaining value is **attributing** foreign
-   writes; detection is already solved. That argues for **off**. The
-   `ReadDirectoryChangesW` burst measurement was not run (Step 0 amendment),
-   and this ruling does not need it — but if a foreign-write case ever
-   appears, that is the probe to run before turning it on.
 5. **When the copy store retires** — proposed default, for confirmation: per
    project, gated on the log being authoritative for every live session in
    that project, with the copy store left on disk and read-only as the
    fallback for anything not yet migrated, never destroyed. The gate is a
    correctness condition, not a convenience: the two-sources-of-truth window
-   is the plan's top risk. Now sharpened by §Authority handoff: the gate is a
+   is the plan's top risk. Sharpened by §Authority handoff: the gate is a
    readiness query that is a **Step 1 deliverable**, not a Step 4 surprise.
 
-**New, raised by the probe. Design-level, so they want the user's yes before
-Step 1 rather than an executor amendment:**
-
-6. **Persist the shadow index per worktree, or rebuild it per capture?**
-   Measured 10.9× apart at 20k files, identical trees. Persisting is the
-   obvious answer, but it makes the index *state* that must be invalidated
-   when a worktree is reset, a `--force` checkout lands, or a worktree is
-   removed and recreated — and a stale index silently produces a wrong tree
-   rather than an error. Needs a ruling on where that state lives and what
-   invalidates it.
-7. **Are the two new limits acceptable, or do they need machinery?** An
-   exec-bit change is invisible under `core.fileMode=false`, and a rename into
-   a gitignored name leaves the ledger. Both are stated consequences of correct
-   git behaviour, and the second sits beside ruling 18's already-accepted
-   "an ignored file the turn deleted is not restored". The alternative is
-   recording mode bits ourselves, which reopens the byte/ownership complexity
-   the plan exists to delete. Recommendation: accept both, state them in the
-   ledger's own contract.
-8. **Attribution's resolution policy.** A tool event whose `filePath` is
-   relative and does not resolve from the worktree is currently kept verbatim,
-   which puts a path in `attributed_paths` that names nothing. Drop it, keep it
-   as unresolvable, or expand against the turn cwd? Small, but it decides
-   whether `attributed_paths` is a set of real paths.
+Closed by this round: 3c (watcher off), 3d (limits accepted), 3e (drop and
+count). Questions 6-8 from the probe are these three rulings; nothing else
+from the probe's findings is outstanding, so **Step 1 is unblocked**.
 
 ## Relationship to the session lifecycle plan
 
