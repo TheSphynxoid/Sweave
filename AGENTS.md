@@ -227,6 +227,7 @@ amendments.
 | `sweave/workspace/manager.py` | git worktrees `.worktrees/{task_id}/{agent}` + PR |
 | `sweave/workspace/snapshots.py` | Lossless Git/worktree snapshot ledger, restore/remove, fingerprint guards (session lifecycle plan) |
 | `sweave/workspace/changes.py` | Per-session change log: `SessionChange`, per-project sidecar store with alternates, persisted shadow index, readiness query + phase switch (change-log Step 1; **Phase A = records only, nothing reads it yet**) |
+| `sweave/workspace/transaction.py` | `RollbackTransaction` — the undo transaction half (intent, cursor, resume) + the `WorktreeBackend` seam Phase A/B selects between; relocated out of `chat/loop.py` in Step 3a |
 | `sweave/projects.py` + `sweave/api/projects.py` | Project/Session/ChildSession model + endpoints |
 | `sweave/config/` | pydantic schemas, ConfigManager (hot reload) |
 | `sweave/memory/backends.py` | hindsight embedded/docker/cloud |

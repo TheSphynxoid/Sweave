@@ -1,6 +1,7 @@
 # Session change log: one record of what a session changed, and what undoes it
 
-Status: **Steps 0-2 closed (Step 0 gate PASSED, Steps 1-2 done); Step 3 next.**
+Status: **Steps 0-2 closed, Step 3a closed; Step 3b (apply over the log) is
+next.**
 Proposed by the user during the Step 4 close; supersedes ruling 22 of
 `docs/SESSION_LIFECYCLE_PLAN.md` (§Failure policy). The probe ran and the
 design survives it — see §Step 0 close for the measured table. The three
@@ -70,11 +71,16 @@ checked against** is the reconciliation diff, which is the same
 `WorktreeSnapshotStore._fingerprint` machinery (`matches`, 436) in its
 expensive form — a full re-read of every in-scope file.
 
-**The transaction half that survives** — `sweave/chat/loop.py`: the phases and
-`_undo_cursor` (679) / `_apply_undo_pairs` (700) / `_stage_undo_tail` (739) /
-`_resume_session_undo` (810) / `resume_undo_transactions` (892), the receipts in
-`sweave/projects.py` (`begin_session_operation`, 649), and
-`Session.undo_state` (219). This moves in Step 3; it is not being redesigned.
+**The transaction half that survives** — **MOVED 2026-09-27 in Step 3a** to
+`sweave/workspace/transaction.py`, as `RollbackTransaction`: the phases and
+`cursor` / `apply` / `stage_tail` / `clear_tail` / `pending` / `trace` /
+`resume_session` / `resume_all`. It was not redesigned; see §Step 3 split for
+the gate (15 apply-cursor tests unmodified, `undo_turn`/`redo_turn` zero
+changed lines). What deliberately did **not** move, and why, is recorded
+there too: `begin_session_operation` (`sweave/projects.py`) and
+`Session.undo_state` are separately-owned — the first is the shared operation
+receipt that send/rerun/cancel use, the second is a session meta field where
+old rows live.
 
 **State you can rely on**: the lifecycle plan's Steps 0-4 are closed and
 committed (`16541ae`, `99d08ed`, `4ca0afe`), and this plan's first three
@@ -678,6 +684,67 @@ touch") now has both inputs and stays its own ruling.
 lifecycle, branch rewind, created-in-range removal. The transaction half
 moves here from `chat/loop.py`. Built and tested against a project whose
 Phase B switch is set (a scratch project), never against a live one.
+
+#### Step 3 split (execution session, 2026-09-27) — amendment
+
+The plan bundled new apply logic with a relocation of live, tested transaction
+code in one 1.5-session step. The executor put the ordering to the user because
+the difference is whether there is ever a moment with **two copies of the
+cursor/resume logic** — the same shape as the copy-store/tree-log overlap the
+plan calls its top risk. **Ruling: relocate first, then build apply.** Step 3 is
+therefore two commits, and only the first has landed.
+
+**Step 3a — Relocate (DONE, `b00c542`).** `sweave/workspace/transaction.py` owns
+"intent, cursor, resume". Nothing redesigned. The gate is the move itself:
+
+- the 15 apply-cursor tests pass with **zero edits to the test files**;
+- `undo_turn` and `redo_turn` have **zero changed lines** — the diff does not
+  touch the command surface at all, because the moved methods became one-line
+  delegations;
+- `server.py` untouched — it calls `resume_undo_transactions()`, still exported.
+
+Three things did **not** move, and the amendment records why, because the plan
+listed them as part of the half and they are not:
+
+- `undo_turn` / `redo_turn` — the command surface (validation, the revision and
+  receipt state machine, the conversation effects), not transaction state;
+- `begin_session_operation` — the operation-receipt mechanism, which send,
+  rerun and cancel share;
+- `Session.undo_state` — a session meta field, where old rows live.
+
+Moving any of them would have been scope, not tidiness.
+
+Two things the move forced, both caught rather than shipped:
+
+- `UndoNotAvailable(ValueError)` and `UndoConflict(RuntimeError)` were *defined*
+  in `loop.py`, and the router maps on those bases. Re-declaring them in the new
+  module as plain `Exception`s would have changed the HTTP status of every undo
+  refusal. They moved **with** the half, bases intact — a "pure move" that drops
+  an exception's base class is not a pure move.
+- Every refusal string is byte-identical. An earlier draft generalised "no
+  worktree snapshot ledger" into "no worktree state", which would have broken a
+  test that asserts on the message and, more importantly, changed what the user
+  is told. Error text is part of the contract.
+
+`SessionChange` gains `created: bool` (additive, default `False`). The
+relocation surfaced that apply needs it and the Step 1 record could not express
+it: an undo must **delete** a worktree the turn created and rewind its branch,
+not restore files into a checkout that did not exist before the turn. `False`
+is the safe default — restore rather than remove, never delete a worktree
+because a field is missing.
+
+`SnapshotStoreBackend` is the Phase A implementation of a narrow
+`WorktreeBackend` protocol, translating `snapshot_id` into the generic
+`state_id`. The translation is load-bearing: the transaction half must not be
+able to tell which store it is driving, or the day the log backs it every
+`pair[...]` lookup becomes a place that only works for one of them.
+`_worktree_backend_for` is the single reader decision.
+
+**Step 3b — Apply over the log (NOT STARTED).** A `ChangeLogBackend`
+implementing the same protocol, plus the phase-selected dispatch and the
+scratch-project gate. Still owed: child-worktree lifecycle, branch rewind on
+removal, created-in-range removal, and the main-checkout protect (the plan's
+last unmoved invariant, whose owner becomes the apply step here).
 
 **Step 4 — Retire the copy store (1 session).** `WorktreeSnapshotStore`'s
 file copying, the byte caps, `excluded_files`, and the byte-budget machinery
