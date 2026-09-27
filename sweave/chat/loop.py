@@ -175,6 +175,11 @@ class _ActiveTurn:
     pending_question: bool = False
     task: asyncio.Task | None = None
     tools: list = field(default_factory=list)
+    # Change log Step 2: the turn's path attributor, published here because
+    # `_on_tool` (which feeds it) and the `finally` that records the turn's
+    # after-boundary (which reads it) are in different scopes. Not part of
+    # `snapshot()` -- this is bookkeeping for the log, not client state.
+    attributor: Any = None
 
     def snapshot(self) -> dict[str, Any]:
         if self.pending_question:
@@ -2435,6 +2440,15 @@ class ChatLoop:
         same way. Split out as a method because the ``finally`` block needs it
         and a closure defined inside the try body is not in scope there in a
         way worth reading. Never raises.
+
+        Picks up the turn's attributor off the active-turn entry (published by
+        ``_run_turn_body``) and rides it on the ``after`` record, which is the
+        turn's outcome. The reconciler is NOT run here: the ``after`` tree
+        does not exist until this capture has written it, and reconciliation
+        is a query over two recorded rows rather than something to do at write
+        time -- which is also why the diff is not stored on the record. Both
+        tree shas are, and the diff is derivable from them, so persisting it
+        would be a second copy of something the log can already answer.
         """
         try:
             session = self.project_manager.get_session(session_id)
@@ -2443,12 +2457,20 @@ class ChatLoop:
             effective_mode = requested_mode or getattr(
                 session, "mode", "orchestrate"
             )
+            attribution = None
+            entry = self._active_turns.get(session_id)
+            if entry is not None and entry.attributor is not None:
+                try:
+                    attribution = entry.attributor.result()
+                except Exception:  # noqa: BLE001
+                    attribution = None
             await self._capture_change_log(
                 session=session,
                 project_dir=self.project_dir_resolver(session.project_name),
                 turn_id=turn_id,
                 phase="after",
                 mode=effective_mode,
+                attribution=attribution,
             )
         except Exception:  # noqa: BLE001
             pass
@@ -2461,6 +2483,7 @@ class ChatLoop:
         turn_id: str,
         phase: str,
         mode: str,
+        attribution: Any = None,
     ) -> bool:
         """Record this turn boundary in the per-session change log.
 
@@ -2506,6 +2529,7 @@ class ChatLoop:
                     worktree_path=Path(worktree),
                     phase=phase,
                     branch=getattr(session, "direct_branch", None),
+                    attribution=attribution,
                 )
                 try:
                     change_trace.append(
@@ -2516,6 +2540,8 @@ class ChatLoop:
                             "phase": phase,
                             "tree": change.tree_sha or None,
                             "worktree": str(worktree),
+                            "attributed": len(change.attributed_paths),
+                            "attributed_unresolved": change.attributed_unresolved,
                             "reason": change.incomplete_reason,
                         },
                     )
@@ -3616,6 +3642,27 @@ class ChatLoop:
                 segments.append(("reasoning", text))
                 thinking_coalescer.push(text)
 
+            # Change log, Step 2: the turn's attributor. Created here (Direct
+            # turns only -- Orchestrate has no worktree, so there is nothing
+            # to attribute against) and published on the active-turn entry,
+            # because `_on_tool` lives in this scope while the `finally` that
+            # records the after boundary lives in the CALLER's. The registry
+            # entry is the one place both can reach; it is popped after that
+            # `finally` runs, so the attributor is still there when needed.
+            attributor: Any = None
+            if mode == "direct":
+                direct_wt = getattr(session, "direct_worktree_path", None)
+                if direct_wt:
+                    try:
+                        from sweave.chat.attribution import TurnAttributor
+
+                        attributor = TurnAttributor(direct_wt)
+                        _entry = self._active_turns.get(session_id)
+                        if _entry is not None:
+                            _entry.attributor = attributor
+                    except Exception:  # noqa: BLE001
+                        attributor = None
+
             # Tool transparency: per-callID compact rows for the live
             # round. The harness reports every transition via on_tool;
             # latest-status-wins per callID (pending -> running ->
@@ -3633,6 +3680,17 @@ class ChatLoop:
             tools_order: list[str] = []
 
             async def _on_tool(event: dict[str, Any]) -> None:
+                # Change log, Step 2: the attributor reads the SAME event
+                # stream that builds the tool rows, so there is exactly one
+                # reader of the harness wire and no second place where a
+                # tool's path could be parsed differently. Fed first and
+                # unguarded-past-its-own-try because attribution must not
+                # depend on the row cap below: a turn that runs out of
+                # MAX_TOOLS_PER_MESSAGE rows has still changed files, and an
+                # attribution that silently stopped would look like a turn
+                # that touched nothing.
+                if attributor is not None:
+                    attributor.observe(event)
                 try:
                     row = compact_tool_record(
                         event, round=round_box["round"]

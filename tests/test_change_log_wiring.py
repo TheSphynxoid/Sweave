@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from sweave.chat.loop import ChatLoop
+from sweave.chat.tools import tool_event
 from sweave.projects import ProjectManager
 from sweave.runtime.delegation_store import PerProjectDelegationStores
 from sweave.runtime.specialist_store import Specialist
@@ -269,3 +270,97 @@ async def test_an_orchestrate_turn_records_nothing(tmp_path: Path):
                         mode="orchestrate", operation_id="op-1",
                         expected_revision=0)
     assert _log_for(pm, project).changes(session.id) == []
+
+
+# -- Step 2: attribution rides the after record ---------------------------
+
+
+class _WritingRuntime(_Runtime):
+    """A runtime that writes files and reports the tools it used.
+
+    The tools are fired through the real ``on_tool`` chain with the real
+    ``tool_event`` shape, so this exercises the same path a live harness
+    does -- not a hand-built dict that happens to match.
+    """
+
+    def __init__(self, *, writes: list[tuple[str, str]], bash_makes: list[str]):
+        super().__init__()
+        self.writes = writes
+        self.bash_makes = bash_makes
+
+    async def run(self, **kwargs: Any) -> str:
+        await super().run(**kwargs)
+        on_tool = kwargs.get("on_tool")
+        worktree = Path(kwargs.get("worktree_path") or ".")
+        for i, (tool, rel) in enumerate(self.writes):
+            target = worktree / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"written by {tool}\n", encoding="utf-8")
+            if on_tool is not None:
+                await on_tool(tool_event(f"w{i}", tool, {
+                    "status": "completed",
+                    "input": {"filePath": str(target)},
+                }))
+        for i, rel in enumerate(self.bash_makes):
+            target = worktree / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("written by a shell\n", encoding="utf-8")
+            if on_tool is not None:
+                await on_tool(tool_event(f"b{i}", "bash", {
+                    "status": "completed",
+                    "input": {"command": f"cat > {rel}"},
+                }))
+        # A read that must NOT be attributed.
+        if on_tool is not None:
+            await on_tool(tool_event("r0", "read", {
+                "status": "completed",
+                "input": {"filePath": str(worktree / "state.txt")},
+            }))
+        return "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_records_the_paths_its_tools_claimed(tmp_path: Path):
+    project, direct = _git_project(tmp_path)
+    pm = ProjectManager(base_path=tmp_path / "state")
+    pm.create_project("demo", path=project)
+    session = pm.create_session("demo", session_name="s1")
+    session.direct_worktree_path = str(direct)
+    session.direct_branch = "sweave/direct/s1"
+    pm.save_session(session)
+    chat = ChatLoop(
+        project_manager=pm,
+        specialist_runtime=_WritingRuntime(
+            writes=[("write", "made_by_write.txt"), ("edit", "made_by_edit.txt")],
+            bash_makes=["made_by_bash.txt"],
+        ),
+        specialist_factory=lambda name, project_name=None: Specialist(
+            name="orchestrator", scope="project", is_orchestrator=True,
+            system_prompt="seed",
+        ),
+        project_dir_resolver=lambda name: project,
+        delegation_stores=PerProjectDelegationStores(),
+        turn_timeout=10,
+    )
+
+    await chat.run_turn(session_id=session.id, user_content="write",
+                        mode="direct", operation_id="op-1", expected_revision=0)
+
+    log = _log_for(pm, project)
+    rows = log.changes(session.id)
+    after = [r for r in rows if r.phase == "after"]
+    assert len(after) == 1, rows
+    change = after[0]
+
+    # Attributed: the two path-bearing writes. NOT the read, NOT the bash file.
+    assert change.attributed_paths == ["made_by_edit.txt", "made_by_write.txt"]
+    assert "state.txt" not in change.attributed_paths
+    assert "made_by_bash.txt" not in change.attributed_paths
+
+    # And the authority sees all three, naming the gap.
+    rec = log.reconcile_turn(session.id, rows[0].turn_id)
+    assert rec.complete is True
+    assert set(rec.changed_paths) == {
+        "made_by_write.txt", "made_by_edit.txt", "made_by_bash.txt"}
+    assert rec.unattributed == ["made_by_bash.txt"]
+    assert rec.phantom == []

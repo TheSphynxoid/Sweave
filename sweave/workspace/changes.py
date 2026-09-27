@@ -147,6 +147,59 @@ class SessionChange:
 
 
 @dataclass
+class Reconciliation:
+    """One turn's authoritative change set, against what it claimed.
+
+    The diff is the authority. ``attributed_paths`` is the belief being
+    checked, never the answer -- Step 0 measured the tool stream naming 2 of 4
+    changed paths, and this class is the reason that is survivable rather
+    than alarming.
+    """
+
+    turn_id: str
+    worktree_path: str
+    #: False when a boundary is missing or incomplete, in which case the path
+    #: sets below are empty and ``incomplete_reason`` says why. Never a
+    #: half-answer.
+    complete: bool
+    changed_paths: list[str] = field(default_factory=list)
+    #: path -> git status letter (M/A/D/R100/...).
+    changed_status: dict[str, str] = field(default_factory=dict)
+    attributed_paths: list[str] = field(default_factory=list)
+    #: Changed but never claimed by the tool stream. Bash, a build script, a
+    #: human in a terminal.
+    unattributed: list[str] = field(default_factory=list)
+    #: Claimed but not changed. A failed write, or a no-op edit.
+    phantom: list[str] = field(default_factory=list)
+    incomplete_reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "turn_id": self.turn_id,
+            "worktree_path": self.worktree_path,
+            "complete": self.complete,
+            "changed_paths": list(self.changed_paths),
+            "changed_status": dict(self.changed_status),
+            "attributed_paths": list(self.attributed_paths),
+            "unattributed": list(self.unattributed),
+            "phantom": list(self.phantom),
+            "incomplete_reason": self.incomplete_reason,
+        }
+
+    @property
+    def added(self) -> list[str]:
+        return sorted(p for p, s in self.changed_status.items() if s.startswith("A"))
+
+    @property
+    def deleted(self) -> list[str]:
+        return sorted(p for p, s in self.changed_status.items() if s.startswith("D"))
+
+    @property
+    def modified(self) -> list[str]:
+        return sorted(p for p, s in self.changed_status.items() if s.startswith("M"))
+
+
+@dataclass
 class Readiness:
     """The Step 1 deliverable that makes ruling 5's gate decidable.
 
@@ -428,8 +481,15 @@ class ChangeLog:
         worktree_path: Path | str,
         phase: str,
         branch: str | None = None,
+        attribution: Any = None,
     ) -> SessionChange:
         """Record one turn boundary. Raises on a real failure.
+
+        ``attribution`` is the turn's belief about what it changed (an
+        :class:`~sweave.chat.attribution.Attribution`, or anything with
+        ``as_record_fields()``). It rides on the ``after`` boundary, which is
+        the turn's outcome; the ``before`` boundary describes the state the
+        turn started from and has nothing to attribute.
 
         Callers that must not fail a turn use :meth:`capture_or_incomplete`.
         """
@@ -444,6 +504,18 @@ class ChangeLog:
             base_commit=self._head(worktree),
             branch=branch if branch is not None else self._branch(worktree),
         )
+        if attribution is not None and phase == "after":
+            fields = (
+                attribution.as_record_fields()
+                if hasattr(attribution, "as_record_fields")
+                else dict(attribution)
+            )
+            change.attributed_paths = sorted(
+                str(p) for p in (fields.get("attributed_paths") or [])
+            )
+            change.attributed_unresolved = int(
+                fields.get("attributed_unresolved") or 0
+            )
         self._append(change)
         return change
 
@@ -483,6 +555,7 @@ class ChangeLog:
         worktree_path: Path | str,
         phase: str,
         branch: str | None = None,
+        attribution: Any = None,
     ) -> SessionChange:
         """Capture, degrading to an explicit incomplete record on failure.
 
@@ -493,6 +566,7 @@ class ChangeLog:
             return self.capture(
                 session_id=session_id, turn_id=turn_id,
                 worktree_path=worktree_path, phase=phase, branch=branch,
+                attribution=attribution,
             )
         except Exception as exc:  # noqa: BLE001 - a turn must not die here
             try:
@@ -573,14 +647,134 @@ class ChangeLog:
         """
         if not (older.is_rollback_point and newer.is_rollback_point):
             raise ChangeLogError("cannot diff: one side is not a rollback point")
+        return sorted(self._diff_name_status(older, newer).keys())
+
+    def _diff_name_status(
+        self, older: SessionChange, newer: SessionChange
+    ) -> dict[str, str]:
+        """``{path: status}`` between two recorded trees.
+
+        ``-z`` output, NUL-separated, decoded as UTF-8 (GOTCHAS #20). Rename
+        and copy entries carry TWO paths; the status is attached to the NEW
+        path and the old one is recorded under the same status with a
+        ``->``-free convention, so a caller asking "what changed" gets every
+        affected path exactly once.
+        """
         env = {
             "GIT_DIR": str(self.store_path),
             "GIT_OBJECT_DIRECTORY": str(self.store_path / "objects"),
             "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(self._project_objects_dir()),
         }
-        return _git_nul_paths(
-            ["diff", "--name-only", "-z", older.tree_sha, newer.tree_sha],
-            cwd=self.store_path, env=env,
+        proc = run_no_window(
+            ["git", "diff", "--name-status", "-z", older.tree_sha, newer.tree_sha],
+            cwd=self.store_path, env=_merged_env(env), capture_output=True,
+            check=True,
+        )
+        tokens = proc.stdout.split(b"\0")
+        out: dict[str, str] = {}
+        i = 0
+        while i < len(tokens) and tokens[i]:
+            status = os.fsdecode(tokens[i])
+            code = status[:1]
+            if code in ("R", "C"):
+                # R100\0old\0new\0 -- two paths follow the status.
+                if i + 2 >= len(tokens):
+                    break
+                old_path = os.fsdecode(tokens[i + 1])
+                new_path = os.fsdecode(tokens[i + 2])
+                out[old_path] = f"{code}old"
+                out[new_path] = status
+                i += 3
+                continue
+            if i + 1 >= len(tokens):
+                break
+            out[os.fsdecode(tokens[i + 1])] = status
+            i += 2
+        return out
+
+    def reconcile(
+        self,
+        before: SessionChange,
+        after: SessionChange,
+        *,
+        attributed_paths: Iterable[str] | None = None,
+    ) -> Reconciliation:
+        """The authority: what ACTUALLY changed, against what we claimed.
+
+        ``before`` and ``after`` are one turn's two boundaries for the same
+        worktree. The diff between their trees is the answer, and it needs no
+        trust in the tool event stream at all -- which is the point, because
+        the stream is measurably incomplete (it misses every ``bash`` write).
+
+        The three comparisons are all worth having, and they say different
+        things:
+
+        * ``unattributed`` -- changed, but the tool stream never claimed it.
+          The normal case is bash; a non-empty list is the visible form of the
+          blind spot, and a reader can judge it per turn instead of trusting a
+          blanket claim that attribution is good enough.
+        * ``phantom`` -- claimed, but not changed. Usually a failed write or a
+          no-op edit, and worth knowing because it means the record's
+          attribution is not a description of the world.
+        * ``complete`` -- the boolean an undo may act on. A turn is complete
+          only when both boundaries are real rollback points; the diff is
+          meaningless against a boundary that failed to record.
+        """
+        if not (before.is_rollback_point and after.is_rollback_point):
+            return Reconciliation(
+                turn_id=after.turn_id,
+                worktree_path=after.worktree_path,
+                complete=False,
+                incomplete_reason=(
+                    before.incomplete_reason if not before.is_rollback_point
+                    else after.incomplete_reason
+                ) or "boundary is not a rollback point",
+            )
+        status = self._diff_name_status(before, after)
+        changed = set(status)
+        claimed = {str(p) for p in (attributed_paths or ())}
+        return Reconciliation(
+            turn_id=after.turn_id,
+            worktree_path=after.worktree_path,
+            complete=True,
+            changed_paths=sorted(changed),
+            changed_status=status,
+            attributed_paths=sorted(claimed),
+            unattributed=sorted(changed - claimed),
+            phantom=sorted(claimed - changed),
+        )
+
+    def reconcile_turn(
+        self, session_id: str, turn_id: str
+    ) -> Reconciliation:
+        """Reconcile one recorded turn, using the attribution it stored.
+
+        The shape Step 5's projection and any future permission comparison
+        will read: one call, one answer, no caller assembling it by hand from
+        two rows and a diff.
+        """
+        before = self.state_before(session_id, turn_id)
+        after = self.state_after(session_id, turn_id)
+        if before is None or after is None:
+            missing = "before" if before is None else "after"
+            return Reconciliation(
+                turn_id=turn_id,
+                worktree_path="",
+                complete=False,
+                incomplete_reason=f"no {missing} boundary recorded",
+            )
+        if before.worktree_path != after.worktree_path:
+            return Reconciliation(
+                turn_id=turn_id,
+                worktree_path=after.worktree_path,
+                complete=False,
+                incomplete_reason=(
+                    "before and after describe different worktrees; a turn "
+                    "that moves worktrees has no single diff"
+                ),
+            )
+        return self.reconcile(
+            before, after, attributed_paths=after.attributed_paths
         )
 
     # -- phase switch (ruling 5's seam) --------------------------------
