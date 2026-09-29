@@ -200,6 +200,23 @@ class Session:
     # -- three Sweave sessions get three independent orchestrator
     # contexts.
     orchestrator_session_id: str | None = None
+    # SPECIALIST engine session ids, keyed by specialist name. Same
+    # owner, same unit, same reason as ``orchestrator_session_id``:
+    # a conversation belongs to the chat Session that dispatched it,
+    # never to the Specialist CONFIG record (whose ``scope`` answers
+    # "which config wins", not "whose transcript is this"). Incident
+    # 2026-09-27: the ``scope="global"`` ``software-engineer`` record
+    # carried a session id minted in the Sweave project, so a
+    # delegation in project TP resumed a 1040-message transcript of
+    # this repo AND its 2026-09-14 charter ("isolated git worktree:
+    # C:\\Users\\user\\sweave"). Two failure shapes fell out of the
+    # old home, both wrong: a persisted record = ONE conversation
+    # reused across every project forever; a seed view = a brand new
+    # conversation per delegation (no memory at all). This map is the
+    # unit the design actually wants -- per (session, specialist).
+    # Additive meta field, no schema bump: pre-existing session files
+    # load as {} and simply mint on first dispatch.
+    specialist_sessions: dict[str, str] = field(default_factory=dict)
     # M1.7 step 4: the multi-source "what's new" delta. The runtime
     # uses these to compute the per-turn "what's new" section of the
     # composed prompt: memory entries with ts > last_memory_recall_ts,
@@ -284,6 +301,7 @@ class Session:
             "undo_state": self.undo_state,
             "last_turn_envelope": self.last_turn_envelope,
             "orchestrator_session_id": self.orchestrator_session_id,
+            "specialist_sessions": dict(self.specialist_sessions),
             "last_memory_recall_ts": (
                 self.last_memory_recall_ts.isoformat()
                 if self.last_memory_recall_ts is not None
@@ -336,6 +354,7 @@ class Session:
             undo_state=data.get("undo_state"),
             last_turn_envelope=data.get("last_turn_envelope"),
             orchestrator_session_id=data.get("orchestrator_session_id"),
+            specialist_sessions=dict(data.get("specialist_sessions") or {}),
             last_memory_recall_ts=last_recall,
             last_git_snapshot=data.get("last_git_snapshot"),
         )

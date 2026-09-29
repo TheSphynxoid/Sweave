@@ -672,13 +672,14 @@ async def test_engine_attempt_fresh_done_on_resume_traces_recreated(
     trace = _Trace()
     delegation = _delegation()
     out, fallback = await runtime._run_engine_attempt(
-        specialist=_specialist(session_id="eng_old_and_gone"),
+        specialist=_specialist(),
         delegation=delegation,
         worktree_path=tmp_path,
         message="do the thing",
         trace=trace,  # type: ignore[arg-type]
         project_dir=tmp_path,
         permission_roots=[],
+        session_id_getter=lambda: "eng_old_and_gone",
     )
     assert fallback is None
     assert out == "did it charter-less"
@@ -705,13 +706,14 @@ async def test_engine_attempt_plain_resume_traces_resumed(
     trace = _Trace()
     delegation = _delegation()
     out, fallback = await runtime._run_engine_attempt(
-        specialist=_specialist(session_id="eng_old_and_fine"),
+        specialist=_specialist(),
         delegation=delegation,
         worktree_path=tmp_path,
         message="do the thing",
         trace=trace,  # type: ignore[arg-type]
         project_dir=tmp_path,
         permission_roots=[],
+        session_id_getter=lambda: "eng_old_and_fine",
     )
     assert fallback is None
     assert out == "did it"
@@ -747,7 +749,7 @@ async def test_variant_refused_verified_means_drift(monkeypatch, tmp_path: Path)
     trace = _Trace()
     delegation = _delegation()
     out, fallback = await runtime._run_engine_attempt(
-        specialist=_specialist(session_id="eng_old_1"),
+        specialist=_specialist(),
         delegation=delegation,
         worktree_path=tmp_path,
         message="do the thing",
@@ -756,6 +758,7 @@ async def test_variant_refused_verified_means_drift(monkeypatch, tmp_path: Path)
                    "variant": "max"},
         project_dir=tmp_path,
         permission_roots=[],
+        session_id_getter=lambda: "eng_old_1",
     )
     assert fallback is None
     assert out == "did it stripped"
@@ -778,7 +781,7 @@ async def test_variant_refused_unverified_names_remedy(monkeypatch, tmp_path: Pa
     trace = _Trace()
     delegation = _delegation()
     out, fallback = await runtime._run_engine_attempt(
-        specialist=_specialist(session_id="eng_old_2"),
+        specialist=_specialist(),
         delegation=delegation,
         worktree_path=tmp_path,
         message="do the thing",
@@ -787,6 +790,7 @@ async def test_variant_refused_unverified_names_remedy(monkeypatch, tmp_path: Pa
                    "variant": "bogus"},
         project_dir=tmp_path,
         permission_roots=[],
+        session_id_getter=lambda: "eng_old_2",
     )
     assert fallback is None
     refused = [p for e, p in trace.events if e == "variant_refused"]
@@ -809,13 +813,14 @@ async def test_no_strip_no_variant_event(monkeypatch, tmp_path: Path):
     runtime = _runtime()
     trace = _Trace()
     out, fallback = await runtime._run_engine_attempt(
-        specialist=_specialist(session_id="eng_old_3"),
+        specialist=_specialist(),
         delegation=_delegation(),
         worktree_path=tmp_path,
         message="do the thing",
         trace=trace,  # type: ignore[arg-type]
         project_dir=tmp_path,
         permission_roots=[],
+        session_id_getter=lambda: "eng_old_3",
     )
     assert (out, fallback) == ("clean", None)
     assert "variant_refused" not in [e for e, _ in trace.events]
@@ -830,7 +835,7 @@ async def test_variant_refused_verified_claude(monkeypatch, tmp_path: Path):
     runtime = _runtime()
     trace = _Trace()
     out, fallback = await runtime._run_engine_attempt(
-        specialist=_specialist(session_id="eng_old_4"),
+        specialist=_specialist(),
         delegation=_delegation(),
         worktree_path=tmp_path,
         message="do the thing",
@@ -839,6 +844,7 @@ async def test_variant_refused_verified_claude(monkeypatch, tmp_path: Path):
                    "variant": "high"},
         project_dir=tmp_path,
         permission_roots=[],
+        session_id_getter=lambda: "eng_old_4",
     )
     assert fallback is None
     refused = [p for e, p in trace.events if e == "variant_refused"]

@@ -38,7 +38,13 @@ def test_specialist_default_status():
     # Step-4 parity flip: new records default to the native engine.
     assert s.harness == "sweave-engine"
     assert s.current_model is None
-    assert s.session_id is None
+    # A config record carries NO runtime state. The durable session id
+    # moved to Session.specialist_sessions on 2026-09-27 (a
+    # scope="global" record could only ever name one project's
+    # conversation and handed it to every other project).
+    assert "session_id" not in s.to_dict()
+    assert "session_id" not in s.public_dict()
+    assert not hasattr(s, "session_id")
 
 
 def test_specialist_orchestrator_flag():
@@ -118,17 +124,17 @@ def test_specialist_from_dict_ignores_unknown_fields():
 
 
 def test_specialist_public_dict_omits_internal_fields():
-    """M1.3 amendment: session_id IS exposed (it's the cross-restart
-    session-reuse key, useful API surface). schema_version + timestamps
-    remain internal."""
+    """M1.3 amendment exposed ``session_id`` as API surface. Reversed
+    2026-09-27: the id moved to ``Session.specialist_sessions``, so a
+    config record has none to expose and the payload is pure config.
+    schema_version + timestamps remain internal."""
     s = Specialist(name="x", description="d", current_model="m")
     pub = s.public_dict()
     assert pub["name"] == "x"
     assert pub["description"] == "d"
     assert pub["current_model"] == "m"
-    # session_id exposed (None until the runtime sets it)
-    assert "session_id" in pub
-    assert pub["session_id"] is None
+    # No runtime state on the wire.
+    assert "session_id" not in pub
     # Internal fields stripped
     assert "schema_version" not in pub
     assert "created_at" not in pub

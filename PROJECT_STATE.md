@@ -24,6 +24,39 @@
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
 ### What Works (Verified - focused gates)
+- ✅ **Specialist context is now owned by the chat Session (2026-09-27)**:
+  a specialist's durable conversation is per **(Session, specialist)** on
+  `Session.specialist_sessions[name]` — the same owner, unit and seam as
+  `Session.orchestrator_session_id`. Found while investigating a live
+  delegation: `79031df02e7b` (`software-engineer`, project **TP**) had
+  attached to engine session `eng_be1457465ace`, minted on 2026-09-14 for
+  the **Sweave** project, so the worker ran with 1040 messages of this
+  repo's transcript and that session's stale charter ("isolated git
+  worktree: `C:\Users\user\sweave`") while pointed at an unrelated Node
+  course project. Cause: the name resolved to the `scope="global"` config
+  record, and `Specialist.session_id` — a *runtime* id on a *config*
+  record — can only ever name one project's conversation. There was no
+  unit at all: a persisted record meant one conversation reused across
+  every project forever, a seed view meant a fresh conversation per
+  delegation (10 `reviewer-specialist` delegations → 10 sessions), and
+  the designed `fresh=True` clean slate had **no caller**. Fixed by
+  moving the binding to the Session, anchoring it on the chain ROOT
+  (`chain_root_id`, pinned at every depth — it differs from
+  `parent_task_id` at depth 2, so the parent task is the wrong anchor),
+  deleting `Specialist.session_id`, and making `SpecialistResolver.update()`
+  route on `rec.scope` rather than the caller's `project_dir` (which had
+  been materialising `scope="global"` shadow copies inside project
+  `agents.json` files). **No owner ⇒ no resume** — a fresh conversation is
+  always safe, a wrong resume is not. DESIGN.md §2.1 amended (the old
+  "per-project" wording could not be honoured by the record it was
+  implemented on); detail + the charter-resume corollary in GOTCHAS
+  §"Lifecycle & engine contracts" 25–26. Pinned by
+  `tests/test_specialist_session_binding.py` (12 tests). Gates: 1,596
+  pytest, 504/504 Vitest, 14/14 `run.py --check`, `npm run build`, ruff 0.
+  **Open follow-up (not this change)**: the DelegationManager loop guard
+  left `backend-specialist` listed as active on a chain after it failed,
+  which blocked the orchestrator's re-defer in the same session — a
+  separate stale-chain-state defect, still to be triaged.
 - ✅ **Gate hygiene + provider-error truth (2026-09-27)**: the repo is **green
   end to end** — 1,526 pytest, 504/504 Vitest (exit 0, 58/58 files), 14/14
   `run.py --check`, `npm run build`, and **ruff 0 errors** (was 852; config

@@ -241,6 +241,11 @@ def build_template_context(
         "branch": branch,
         "git_status": status,
         "recent_commits": log,
-        "session_id": getattr(specialist, "session_id", None) or "",
+        # Empty since 2026-09-27: the durable session id moved off the
+        # Specialist record to Session.specialist_sessions, so a
+        # config record has none. No seed prompt references
+        # {{session_id}}; the key stays so a custom charter that does
+        # renders "" rather than blowing up.
+        "session_id": "",
         "tools": tools_line,
     }

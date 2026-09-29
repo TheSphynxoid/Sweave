@@ -234,9 +234,10 @@ async def test_corrupted_disk_file_does_not_500(tmp_path: Path):
 
 
 class _StubSpecialistRuntime:
-    """Mimics SpecialistRuntime.run: records the call, stamps a
-    session id on the specialist (the M1.3 contract the saver
-    persists), and returns canned output. No subprocess."""
+    """Mimics SpecialistRuntime.run: records the call, binds a session
+    id through the seam it was given (Session.specialist_sessions
+    since 2026-09-27 — never the Specialist record), and returns
+    canned output. No subprocess."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -270,9 +271,20 @@ class _StubSpecialistRuntime:
         # Stop-button fix: bind-time session persist hook (accepted
         # and ignored — the double binds nothing live).
         on_session_bound=None,
+        # The Session-owned specialist binding. The double USES it, so
+        # a test can assert what a turn bound and where.
+        session_id_getter=None,
+        session_id_setter=None,
     ) -> str:
-        self.calls.append({"specialist": specialist.name, "message": message})
-        specialist.session_id = "ses_stub_1"
+        self.calls.append(
+            {
+                "specialist": specialist.name,
+                "message": message,
+                "bound_before": session_id_getter() if session_id_getter else None,
+            }
+        )
+        if session_id_setter is not None:
+            session_id_setter("ses_stub_1")
         return "stub output"
 
 
@@ -293,7 +305,7 @@ def _make_runtime_runner(
         specialist_runtime=_StubSpecialistRuntime(),
         specialist_factory=factory,
         specialist_saver=lambda spec, project: saver_calls.append(
-            (spec.name, spec.scope, spec.session_id, project)
+            (spec.name, spec.scope, project)
         ),
         worktree_manager_factory=fake_worktree_manager_factory()[0],
     )
@@ -312,13 +324,15 @@ def _seed_backend() -> Any:
 
 
 @pytest.mark.asyncio
-async def test_seed_specialist_session_never_persisted(tmp_path: Path):
+async def test_seed_record_never_persisted(tmp_path: Path):
     """Seed-scope views must not materialise store copies.
 
     2026-09-09: seed `backend-specialist` vanished behind an
     auto-saved global of the same name (resolution shadowing).
-    The delegation still succeeds; only the saver call is skipped,
-    with a `session_id_transient` trace note."""
+    The delegation still succeeds; only the saver call is skipped.
+    (The `session_id_transient` trace note that used to ride along is
+    gone with the field — the session lives on the Session record
+    now, and a seed is a read-only view either way.)"""
     saver_calls: list = []
     runner = _make_runtime_runner(tmp_path, lambda name, project=None: _seed_backend(), saver_calls)
 
@@ -326,15 +340,13 @@ async def test_seed_specialist_session_never_persisted(tmp_path: Path):
     final = await runner.wait(d.delegation_id, timeout=10)
     assert final is not None and final.status == "review"
     assert saver_calls == []
-    events = read_trace(d.delegation_id, base_dir=tmp_path / "traces")
-    kinds = [e.get("event") for e in events]
-    assert "session_id_transient" in kinds
-    assert "session_id_persisted" not in kinds
 
 
 @pytest.mark.asyncio
-async def test_project_specialist_session_persisted(tmp_path: Path):
-    """Control: project/global records still persist their session."""
+async def test_project_record_still_persisted(tmp_path: Path):
+    """Control: a project/global CONFIG record is still written back
+    after a delegation (its ``updated_at`` refresh). The session id it
+    used to carry is not part of this any more."""
     from sweave.runtime.specialist_store import Specialist
 
     saver_calls: list = []
@@ -350,6 +362,4 @@ async def test_project_specialist_session_persisted(tmp_path: Path):
     d = await runner.submit("alpha", "do work", project_name="p1")
     final = await runner.wait(d.delegation_id, timeout=10)
     assert final is not None and final.status == "review"
-    assert saver_calls == [("alpha", "project", "ses_stub_1", "p1")]
-    events = read_trace(d.delegation_id, base_dir=tmp_path / "traces")
-    assert "session_id_persisted" in [e.get("event") for e in events]
+    assert saver_calls == [("alpha", "project", "p1")]

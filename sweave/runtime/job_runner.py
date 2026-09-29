@@ -210,6 +210,22 @@ class JobRunner:
         # manager with async_create_worktree / async_remove_worktree.
         # None = the real WorktreeManager (git CLI).
         worktree_manager_factory: Callable[[str, Path], Any] | None = None,
+        # (session_id, specialist_name) -> (getter, setter) for a
+        # SPECIALIST's durable engine session, backed by
+        # Session.specialist_sessions[name] (the owner, same unit as
+        # orchestrator_session_id). The AppState supplies a closure
+        # over the ProjectManager; the runner owns only the
+        # delegation->Session resolution, because that needs the
+        # DelegationStore. None = no specialist session is ever reused
+        # (every delegation gets a fresh conversation), which is the
+        # safe direction: a wrong resume hands an agent another
+        # project's transcript (incident 2026-09-27, delegation
+        # 79031df02e7b).
+        session_bindings: Callable[
+            [str, str],
+            tuple[Callable[[], str | None], Callable[[str], None]] | None,
+        ]
+        | None = None,
     ) -> None:
         self.delegate_tool = delegate_tool
         self.stores = delegation_stores
@@ -254,15 +270,17 @@ class JobRunner:
         # keeps the schema default so legacy/tests without a resolver
         # behave like the chat path.
         self.turn_retries = turn_retries if turn_retries is not None else self.DEFAULT_TURN_RETRIES
-        # M1.3 step 5 (live-gate fix): persists the Specialist record
-        # (including the session_id the runtime set during run()) back
-        # to its store. Signature: (specialist, project_name) -> None.
-        # The AppState supplies a closure over the SpecialistResolver;
-        # best-effort (failures logged, never raised). Without this,
-        # the session_id only lives in the in-memory Specialist object
-        # and is lost on restart -- contradicting the opencode.db
-        # session-persistence contract (M1.3 post-step-0 amendment).
+        # M1.3 step 5: persists the Specialist CONFIG record back to
+        # its store after a delegation. The session id it used to carry
+        # is gone (it lives on Session.specialist_sessions now); what
+        # remains is the record's own ``updated_at`` refresh.
+        # Signature: (specialist, project_name) -> None. The AppState
+        # supplies a closure over the SpecialistResolver; best-effort
+        # (failures logged, never raised).
         self.specialist_saver = specialist_saver
+        # (session_id) -> (getter, setter) over
+        # Session.specialist_sessions. See __init__.
+        self.session_bindings = session_bindings
         # M1.6 step 2: per-process DelegationManager. On terminal
         # status, we call ``record_terminal`` to free the per-chain
         # cache (so a new defer on the same chain can pick a new
@@ -363,6 +381,59 @@ class JobRunner:
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+
+    async def _owning_session_id(self, delegation: Delegation) -> str | None:
+        """The chat Session that owns *delegation*'s specialist context.
+
+        Anchored on ``chain_root_id``, which the store pins to the ROOT
+        chat delegation at every depth (verified on the one live
+        depth-2 chain: ``chain_root_id != parent_task_id`` there, so
+        keying on the parent task would answer a different question).
+        A root chat delegation carries ``parent_session_id`` directly;
+        a task carries none, so the chain root is looked up. Returns
+        None when there is no chain to follow (a task submitted
+        straight through the API with no parent), which means "no
+        owner" -> the caller must not reuse a session.
+        """
+        if delegation.parent_session_id:
+            return delegation.parent_session_id
+        root_id = delegation.chain_root_id
+        if not root_id or root_id == delegation.delegation_id:
+            return None
+        try:
+            store = await self._store_for(delegation)
+            root = store.get(root_id)
+        except Exception:  # noqa: BLE001
+            return None
+        if root is None or root.delegation_id == delegation.delegation_id:
+            return None
+        return root.parent_session_id or None
+
+    async def _session_binding(
+        self, delegation: Delegation, specialist_name: str
+    ) -> tuple[Callable[[], str | None], Callable[[str], None]] | None:
+        """(getter, setter) for this delegation's specialist session.
+
+        None whenever the owner can't be named — no session_bindings
+        wiring, no chain root, an unknown Session, or a binding
+        factory that declines. Every one of those means "do not
+        resume": a fresh conversation is always correct, a wrong
+        resume is not (incident 2026-09-27).
+        """
+        if self.session_bindings is None:
+            return None
+        session_id = await self._owning_session_id(delegation)
+        if not session_id:
+            return None
+        try:
+            binding = self.session_bindings(session_id, specialist_name)
+        except Exception:  # noqa: BLE001
+            return None
+        if binding is None:
+            return None
+        getter, setter = binding
+        return getter, setter
+
 
     def _effective_config_for(self, delegation: Delegation) -> Any | None:
         """Effective config for delegation's own project (two-file
@@ -2003,6 +2074,34 @@ class JobRunner:
                         except Exception:  # noqa: BLE001
                             pass
 
+                # Specialist session binding: per (owning Session,
+                # specialist), resolved through the seam the AppState
+                # wires over Session.specialist_sessions. Chat turns
+                # are excluded on purpose — the orchestrator's context
+                # belongs to Session.orchestrator_session_id and is
+                # bound by the ChatLoop, which drives those turns.
+                _spec_binding: tuple[Callable[[], str | None], Callable[[str], None]] | None = None
+                if delegation.kind != "chat":
+                    _spec_binding = await self._session_binding(
+                        delegation, specialist.name
+                    )
+                    try:
+                        trace.append(
+                            "session_binding_resolved"
+                            if _spec_binding is not None
+                            else "session_binding_absent",
+                            {
+                                "specialist": specialist.name,
+                                "reason": (
+                                    ""
+                                    if _spec_binding is not None
+                                    else "no_owning_session"
+                                ),
+                            },
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+
                 async def _attempt():
                     # One attempt: same tree, resumed session on
                     # re-runs (nothing is re-created — worktree +
@@ -2022,6 +2121,12 @@ class JobRunner:
                                 max_retries=self._turn_retries_for(delegation),
                                 project_harness_default=self._project_harness_for(
                                     delegation
+                                ),
+                                session_id_getter=(
+                                    _spec_binding[0] if _spec_binding else None
+                                ),
+                                session_id_setter=(
+                                    _spec_binding[1] if _spec_binding else None
                                 ),
                                 # One clock owner (supervisor step 1):
                                 # the same budget the outer wait enforces
@@ -2209,40 +2314,27 @@ class JobRunner:
                             {"error": wire_error},
                         )
                     break
-                # Persist the Specialist (the runtime set
-                # specialist.session_id during run()). Best-effort:
-                # a saver failure is logged, never raised -- the
-                # delegation result stands on its own.
+                # Persist the Specialist CONFIG record (the runtime
+                # no longer mutates it — the session id it used to
+                # carry now lives on Session.specialist_sessions, bound
+                # at dispatch time, so nothing here is load-bearing for
+                # context any more). Best-effort: a saver failure is
+                # logged, never raised -- the delegation result stands
+                # on its own.
                 #
                 # Seed-scope views are NEVER persisted: writing one
                 # would materialise a global/project shadow copy
                 # that hides the seed via resolution shadowing
                 # (2026-09-09: seed `backend-specialist` vanished
                 # behind an auto-saved global of the same name).
-                # Seed sessions are intentionally transient.
                 if self.specialist_saver is not None and specialist.scope != "seed":
                     try:
                         self.specialist_saver(specialist, delegation.project_name)
-                        trace.append(
-                            "session_id_persisted",
-                            {
-                                "specialist": specialist.name,
-                                "session_id": specialist.session_id,
-                            },
-                        )
                     except Exception as saver_err:  # noqa: BLE001
                         logger.warning(
                             "JobRunner: specialist_saver failed for %s: %s",
                             specialist.name, saver_err,
                         )
-                elif specialist.scope == "seed":
-                    trace.append(
-                        "session_id_transient",
-                        {
-                            "specialist": specialist.name,
-                            "reason": "seed-scope views are never persisted",
-                        },
-                    )
                 from sweave.tools import DelegationResult
 
             else:

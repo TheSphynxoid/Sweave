@@ -39,7 +39,6 @@ function specialist(overrides?: Partial<SpecialistSummary>): SpecialistSummary {
     system_prompt: "Old prompt with {{task}} var",
     harness: "opencode",
     current_model: null,
-    session_id: null,
     ...overrides,
   };
 }

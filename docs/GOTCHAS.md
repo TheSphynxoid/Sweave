@@ -964,6 +964,45 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
     (axios names only the status). Pinned by
     `tests/test_models_sync_overlay.py` + `ModelsSync.test.tsx`.
 24. **Search path authorization is separate from tool authorization** (2026-09-24). `grep`/`glob` evaluate the tool key against the pattern, then the resolved `path` against `external_directory`; a primary `ask` can be followed by a second external ask. The worker receives only the resulting outside authorization and restricts followed symlinks to the authorized target boundary. Do not pass a blanket `allowOutside` through a new caller without that boundary, or a symlink can escape an approved directory. Hard exclusions are checked against the resolved real path, not only the display alias. Match counts continue past the 500-row presentation cap; never derive them from formatted output.
+25. **A specialist's durable context belongs to the chat Session, not to
+    the Specialist record** (incident 2026-09-27, delegation
+    `79031df02e7b`). The name `software-engineer` resolved to the
+    `scope="global"` record in `~/.sweave/agents.yaml`, which carried
+    `session_id: eng_be1457465ace` — an engine session minted on
+    2026-09-14 for the **Sweave** project. A task in project **TP**
+    resumed it, so the worker ran with 1040 messages of this repo's
+    transcript AND that session's 2026-09-14 charter ("isolated git
+    worktree: `C:\Users\user\sweave`") while `worktree_path` pointed at
+    an unrelated Node course project. Two shapes, both wrong, and which
+    one you got was an accident of whether a record had been
+    persisted: a persisted record = ONE conversation reused across
+    every project forever; a seed view = a brand-new conversation per
+    delegation (no memory at all — 10 `reviewer-specialist` delegations
+    produced 10 sessions). `fresh=True` was the designed clean slate
+    and **no caller ever passed it**, so nothing chose a unit.
+    Fixed: the binding is `Session.specialist_sessions[name]`, the same
+    owner and seam as `Session.orchestrator_session_id`, resolved from
+    the deferral chain's ROOT (`chain_root_id`, pinned at every depth —
+    at depth 2 it differs from `parent_task_id`, so "the parent task"
+    is the wrong anchor). `Specialist.session_id` is deleted;
+    `Specialist.scope` answers only "which config wins". **No owner ⇒
+    no resume** — a fresh conversation is always safe, a wrong resume
+    is not. Pinned by `tests/test_specialist_session_binding.py`.
+    Corollary for `update()`: it routes on `rec.scope`, never on the
+    caller's `project_dir` — a `scope="global"` record written back
+    during a project dispatch used to materialise a shadow copy in that
+    project's `agents.json`, so the project read a duplicate of the
+    global config while every other project read the original (this is
+    how the stale id reached `sweave/.sweave/agents.json` at all).
+26. **Reading a stored session id never re-binds its owner.** The
+    2026-09-27 fix made resume safe by construction, but the
+    charter rule is what makes it *correct*: `resume ⇒ no charter
+    re-send` (`specialist_runtime.py`), because a rendered charter bakes
+    in `{{worktree_path}}` and a per-turn `{{tools}}` line. That is only
+    sound while a resumed id cannot name a different project. If anyone
+    reintroduces a cross-project id source, that rule silently becomes
+    amnesia-with-a-wrong-worktree — restore the charter on resume, or
+    invalidate the id, not just the resume check.
 
 ## Paths & config
 

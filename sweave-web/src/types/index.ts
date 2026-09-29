@@ -243,7 +243,6 @@ export interface SpecialistSummary {
       LLM parameter): isolated | inherit | absent on legacy payloads. */
   worktree_policy?: string;
   current_model: string | null;
-  session_id: string | null;
 }
 
 export interface SpecialistCreate {

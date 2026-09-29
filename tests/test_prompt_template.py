@@ -66,7 +66,6 @@ def test_context_covers_documented_vocabulary(tmp_path: Path):
 
     spec = Specialist(name="templ", scope="project", is_orchestrator=False,
                       system_prompt="x", harness="opencode")
-    spec.session_id = "ses_1"
     d = Delegation(agent="templ", task="do it", project_name="shop")
     ctx = build_template_context(
         specialist=spec, delegation=d, worktree_path=tmp_path, model="opencode/m",
@@ -78,7 +77,10 @@ def test_context_covers_documented_vocabulary(tmp_path: Path):
     assert ctx["task"] == "do it"
     assert ctx["worktree_path"] == str(tmp_path)
     assert ctx["model"] == "opencode/m"
-    assert ctx["session_id"] == "ses_1"
+    # Empty: the durable id lives on Session.specialist_sessions, not
+    # on the config record. A charter that references {{session_id}}
+    # renders "" instead of raising.
+    assert ctx["session_id"] == ""
     # tmp_path is not a git repo: advisory keys degrade to "".
     assert ctx["branch"] == ""
     assert ctx["git_status"] == ""
@@ -171,6 +173,40 @@ async def test_templated_prompt_sent_every_turn(monkeypatch, tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_static_prompt_sent_once(monkeypatch, tmp_path: Path):
+    """A static charter rides a RESUMED session exactly once.
+
+    The "once" is a property of resuming, so the test has to resume:
+    it binds both turns to one Session-owned conversation (the seam
+    every real caller supplies since 2026-09-27). Without a binding
+    each turn is a fresh session and legitimately re-sends the
+    charter — pinned separately by
+    ``test_static_prompt_resent_when_no_binding``.
+    """
+    from sweave.runtime.trace_log import TraceLog
+
+    runtime, system_sends = _make_runtime(monkeypatch, tmp_path)
+    spec = _spec("plain", "You are a plain specialist.")
+    box: dict[str, str | None] = {"id": None}
+    for i in range(2):
+        d = _delegation("plain", f"task {i}")
+        trace = TraceLog(d.delegation_id, base_dir=tmp_path / "traces")
+        await runtime.run(
+            specialist=spec, delegation=d, worktree_path=tmp_path,
+            message=d.task, trace=trace,
+            session_id_getter=lambda: box["id"],
+            session_id_setter=lambda v: box.__setitem__("id", v),
+        )
+        trace.close()
+    assert box["id"] is not None
+    assert len(system_sends) == 1
+    assert system_sends[0] == "system:You are a plain specialist."
+
+
+@pytest.mark.asyncio
+async def test_static_prompt_resent_when_no_binding(monkeypatch, tmp_path: Path):
+    """No binding = no resume = a fresh session, which must re-send the
+    charter (a fresh session has no memory of it). The counterpart to
+    the test above: the charter is never silently dropped."""
     from sweave.runtime.trace_log import TraceLog
 
     runtime, system_sends = _make_runtime(monkeypatch, tmp_path)
@@ -183,8 +219,7 @@ async def test_static_prompt_sent_once(monkeypatch, tmp_path: Path):
             message=d.task, trace=trace,
         )
         trace.close()
-    assert len(system_sends) == 1
-    assert system_sends[0] == "system:You are a plain specialist."
+    assert len(system_sends) == 2
 
 
 # ---------------------------------------------------------------------------

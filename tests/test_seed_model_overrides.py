@@ -92,7 +92,8 @@ def test_seed_override_survives_store_round_trip(tmp_path: Path):
     assert ov.public_model() == "zai-coding-plan/glm-5.3-flash+high"
     assert ov.system_prompt == ""
     assert ov.description == ""
-    assert ov.session_id is None
+    # No runtime state on a config record (session id -> Session).
+    assert "session_id" not in ov.to_dict()
     # And a fresh resolver reads it back (resolve merges again)
     r2 = _make_resolver(tmp_path, "backend", "backend-specialist")
     rec = r2.resolve("backend-specialist")
@@ -134,7 +135,7 @@ def test_make_seed_override_keeps_minimal_shape():
     assert ov.scope == "seed"
     assert ov.system_prompt == ""
     assert ov.description == ""
-    assert ov.session_id is None
+    assert "session_id" not in ov.to_dict()
     assert json.loads(ov.current_model or "{}") == {
         "provider": "p", "model_id": "m", "variant": "high",
     }
@@ -144,22 +145,20 @@ def test_make_seed_override_keeps_minimal_shape():
 
 
 def _write_materialized_copy(path: Path, name: str) -> None:
+    # The dict is written raw, not via to_dict(), so it can carry a
+    # legacy ``session_id`` key the dataclass no longer has — that is
+    # exactly the on-disk shape this migration has to tolerate.
+    record = Specialist(
+        name=name,
+        scope="global",
+        role_ref="backend",
+        description="stale copy",
+        system_prompt="stale prompt copy",
+        current_model="zai-coding-plan/glm-5.3-flash+high",
+    ).to_dict()
+    record["session_id"] = "ses_old"
     path.write_text(
-        json.dumps(
-            {
-                "specialists": [
-                    Specialist(
-                        name=name,
-                        scope="global",
-                        role_ref="backend",
-                        description="stale copy",
-                        system_prompt="stale prompt copy",
-                        current_model="zai-coding-plan/glm-5.3-flash+high",
-                        session_id="ses_old",
-                    ).to_dict()
-                ]
-            }
-        ),
+        json.dumps({"specialists": [record]}),
         encoding="utf-8",
     )
 
@@ -178,7 +177,7 @@ def test_fold_migration_materialized_seed_copy(tmp_path: Path, monkeypatch):
     # The stale full-record copy is dropped
     assert rec.system_prompt == ""
     assert rec.description == ""
-    assert rec.session_id is None
+    assert "session_id" not in rec.to_dict()
     # Fold-migration persisted the normalized file (one-time write)
     raw = json.loads(f.read_text(encoding="utf-8"))
     on_disk = [s for s in raw["specialists"] if s["name"] == "backend-specialist"]

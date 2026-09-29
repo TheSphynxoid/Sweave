@@ -454,36 +454,37 @@ class SpecialistRuntime:
     ) -> OpenCodeProcess:
         """Return a process ready to receive a message.
 
-        If ``fresh`` is True OR the stored session id is None/empty,
-        we create a new session, persist the id via the provided
-        setter (or ``specialist.session_id`` by default), and return
-        the process.
+        If ``fresh`` is True OR there is no bound session id, we
+        create a new session, persist the id via the provided setter,
+        and return the process.
 
-        If a stored session id exists, we ``GET /session/{id}`` to
+        If a bound session id exists, we ``GET /session/{id}`` to
         verify; 404 means the serve was restarted (probe 4: sessions
         are in-memory) and the id is stale -> recreate and warn-trace.
 
-        M1.7 step 1: ``session_id_getter`` / ``session_id_setter`` are
-        the seam that lets the orchestrator persist the opencode
+        M1.7 step 1 introduced ``session_id_getter`` /
+        ``session_id_setter`` so the orchestrator could persist its
         session id on the **Session** record (per project × session)
-        instead of on the **Specialist** record (per project). When
-        both are None, the runtime falls back to reading/writing
-        ``specialist.session_id`` (the M1.3 behaviour, still used for
-        non-orchestrator specialists).
+        instead of the **Specialist** record. That migration is now
+        COMPLETE: specialists bind the same way, through
+        ``Session.specialist_sessions[name]``. There is deliberately
+        NO ``specialist.session_id`` fallback any more — a config
+        record's ``scope`` says which config wins, never whose
+        transcript an id names, so a ``scope="global"`` record could
+        only ever hold one project's conversation and handed it to
+        every other project (incident 2026-09-27, delegation
+        79031df02e7b: a TP task resumed a 1040-message Sweave-repo
+        transcript plus its 2026-09-14 charter). With no binding
+        supplied, every turn is a fresh session.
         """
-        # M1.7 step 1: support an external binding. When the caller
-        # passes the getters/setters, the binding lives outside the
-        # Specialist record (today: Session.orchestrator_session_id).
         def _get() -> str:
-            if session_id_getter is not None:
-                return session_id_getter() or ""
-            return specialist.session_id or ""
+            if session_id_getter is None:
+                return ""
+            return session_id_getter() or ""
 
         def _set(new_id: str) -> None:
             if session_id_setter is not None:
                 session_id_setter(new_id)
-                return
-            specialist.session_id = new_id
 
         stored = _get()
         if stored and not stored.startswith("ses_"):
@@ -1018,9 +1019,9 @@ class SpecialistRuntime:
             else:
                 model_str = ""
 
-            # Session binding: same rule as _ensure_session —
-            # external getter wins, else the specialist record. The
-            # engine owns durable sessions; attach resumes, spawn
+            # Session binding: the caller's getter is the ONLY source
+            # (Session.specialist_sessions[name] — see _ensure_session).
+            # The engine owns durable sessions; attach resumes, spawn
             # starts. A turn that mints the binding is a new session.
             # Foreign ids (opencode `ses_*`) are NEVER attached: the
             # sidecar would ensure() a FRESH engine session under that
@@ -1029,10 +1030,7 @@ class SpecialistRuntime:
             # (re-)injected, and the setter rebinds going forward.
             # Old sessions don't break: the opencode conversation stays
             # intact in opencode.db, reachable by switching back.
-            if session_id_getter is not None:
-                stored = session_id_getter() or ""
-            else:
-                stored = specialist.session_id or ""
+            stored = (session_id_getter() or "") if session_id_getter else ""
             resume = _engine_session_resume(stored, fresh)
             new_session = not resume
 
@@ -1141,8 +1139,6 @@ class SpecialistRuntime:
                 if _bound_sid:
                     if session_id_setter is not None:
                         session_id_setter(_bound_sid)
-                    else:
-                        specialist.session_id = _bound_sid
                     delegation.engine_session_id = _bound_sid
                     await _notify_session_bound(on_session_bound, _bound_sid)
                     trace.append(
@@ -1313,8 +1309,6 @@ class SpecialistRuntime:
                     if engine_sid:
                         if session_id_setter is not None:
                             session_id_setter(engine_sid)
-                        else:
-                            specialist.session_id = engine_sid
                         delegation.engine_session_id = engine_sid
                         await _notify_session_bound(on_session_bound, engine_sid)
                         trace.append(
@@ -1438,10 +1432,10 @@ class SpecialistRuntime:
         same key serialise; different keys run in parallel.
 
         M1.7 step 1: ``session_id_getter`` / ``session_id_setter``
-        let the orchestrator bind the durable opencode session id to
-        the **Session** record (one per project × session) instead of
-        the **Specialist** record. When None, the runtime reads/writes
-        ``specialist.session_id`` (the M1.3 default).
+        let the caller bind the durable opencode session id to the
+        **Session** record (one per project × session). Specialists
+        bind the same way now (Session.specialist_sessions[name]);
+        with no getter supplied, every turn is a fresh session.
         """
         # Turn-start clock for truthful stall errors (follow-up
         # hardening, incident Sweave-20260911-213619-096e65): passed

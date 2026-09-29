@@ -121,6 +121,20 @@ def _build_runner_with_mock_process(
     return runner, mock_proc
 
 
+def _binding(initial: str | None = None):
+    """(getter, setter, box) standing in for one Session's
+    ``specialist_sessions[name]`` entry.
+
+    The durable session id is owned by the chat Session since
+    2026-09-27, NOT by the Specialist config record, so every test
+    that used to seed ``Specialist(session_id=...)`` and read it back
+    off the record drives this seam instead. ``box`` is the storage,
+    so an assertion can read what the runtime bound.
+    """
+    box: dict[str, str | None] = {"id": initial}
+    return (lambda: box["id"]), (lambda v: box.__setitem__("id", v)), box
+
+
 # ---------------------------------------------------------------------------
 # Mock httpx transport
 # ---------------------------------------------------------------------------
@@ -184,12 +198,14 @@ async def test_ensure_session_creates_when_no_stored_id(tmp_path: Path):
         spec = Specialist(name="alpha", system_prompt="you are alpha")
         trace = TraceLog("d1", base_dir=tmp_path)
         runtime = SpecialistRuntime(runners=ServeRunnerRegistry())
+        getter, setter, box = _binding()
 
         result_proc = await runtime._ensure_session(
-            runner, proc, spec, trace, fresh=True
+            runner, proc, spec, trace, fresh=True,
+            session_id_getter=getter, session_id_setter=setter,
         )
         assert result_proc is proc
-        assert spec.session_id == "sid-fresh"
+        assert box["id"] == "sid-fresh"
 
 
 @pytest.mark.asyncio
@@ -210,12 +226,16 @@ async def test_ensure_session_reuses_when_stored_id_valid(tmp_path: Path):
         runner, proc = _build_runner_with_mock_process(
             tmp_path, http_client=client, session_id="ses_stored"
         )
-        spec = Specialist(name="alpha", system_prompt="", session_id="ses_stored")
+        spec = Specialist(name="alpha", system_prompt="")
         trace = TraceLog("d2", base_dir=tmp_path)
         runtime = SpecialistRuntime(runners=ServeRunnerRegistry())
+        getter, setter, box = _binding("ses_stored")
 
-        await runtime._ensure_session(runner, proc, spec, trace, fresh=False)
-        assert spec.session_id == "ses_stored"
+        await runtime._ensure_session(
+            runner, proc, spec, trace, fresh=False,
+            session_id_getter=getter, session_id_setter=setter,
+        )
+        assert box["id"] == "ses_stored"
         # The GET path is the only one called; POST must NOT be invoked.
         assert all(c[0] == "GET" for c in called), f"unexpected calls: {called}"
 
@@ -231,12 +251,16 @@ async def test_ensure_session_recreates_on_404(tmp_path: Path):
         runner, proc = _build_runner_with_mock_process(
             tmp_path, http_client=client, session_id="ses_stale"
         )
-        spec = Specialist(name="alpha", system_prompt="", session_id="ses_stale")
+        spec = Specialist(name="alpha", system_prompt="")
         trace = TraceLog("d3", base_dir=tmp_path)
         runtime = SpecialistRuntime(runners=ServeRunnerRegistry())
+        getter, setter, box = _binding("ses_stale")
 
-        await runtime._ensure_session(runner, proc, spec, trace, fresh=False)
-        assert spec.session_id == "sid-recreated"
+        await runtime._ensure_session(
+            runner, proc, spec, trace, fresh=False,
+            session_id_getter=getter, session_id_setter=setter,
+        )
+        assert box["id"] == "sid-recreated"
         events = [e["event"] for e in read_trace(trace.delegation_id, base_dir=tmp_path)]
         assert "session_recreated_after_404" in events
         assert "session_recreated" in events
@@ -267,12 +291,16 @@ async def test_ensure_session_ignores_foreign_engine_id(tmp_path: Path):
         runner, proc = _build_runner_with_mock_process(
             tmp_path, http_client=client, session_id="sid-init"
         )
-        spec = Specialist(name="alpha", system_prompt="", session_id="eng_9dd37cb9ff1e")
+        spec = Specialist(name="alpha", system_prompt="")
         trace = TraceLog("d-foreign", base_dir=tmp_path)
         runtime = SpecialistRuntime(runners=ServeRunnerRegistry())
+        getter, setter, box = _binding("eng_9dd37cb9ff1e")
 
-        await runtime._ensure_session(runner, proc, spec, trace, fresh=False)
-        assert spec.session_id == "ses-fresh-after-eng"
+        await runtime._ensure_session(
+            runner, proc, spec, trace, fresh=False,
+            session_id_getter=getter, session_id_setter=setter,
+        )
+        assert box["id"] == "ses-fresh-after-eng"
         assert proc._session_id == "ses-fresh-after-eng"
         # No verify GET for the foreign id — straight to create.
         assert get_paths == []
@@ -292,12 +320,16 @@ async def test_ensure_session_recreates_on_verify_500(tmp_path: Path):
         runner, proc = _build_runner_with_mock_process(
             tmp_path, http_client=client, session_id="sid-init"
         )
-        spec = Specialist(name="alpha", system_prompt="", session_id="ses_old")
+        spec = Specialist(name="alpha", system_prompt="")
         trace = TraceLog("d-verify500", base_dir=tmp_path)
         runtime = SpecialistRuntime(runners=ServeRunnerRegistry())
+        getter, setter, box = _binding("ses_old")
 
-        await runtime._ensure_session(runner, proc, spec, trace, fresh=False)
-        assert spec.session_id == "ses-new2"
+        await runtime._ensure_session(
+            runner, proc, spec, trace, fresh=False,
+            session_id_getter=getter, session_id_setter=setter,
+        )
+        assert box["id"] == "ses-new2"
         events = [e["event"] for e in read_trace(trace.delegation_id, base_dir=tmp_path)]
         assert "session_recreated_after_verify" in events
         assert "session_recreated" in events
@@ -456,6 +488,7 @@ async def test_run_emits_structured_model_with_k_revised(tmp_path: Path):
         try:
             runtime = SpecialistRuntime(runners=runner_reg)
             model_ref = ModelRef(provider="zai", model_id="glm-5.3")
+            getter, setter, box = _binding()
             output = await runtime.run(
                 specialist=spec,
                 delegation=delegation,
@@ -463,9 +496,11 @@ async def test_run_emits_structured_model_with_k_revised(tmp_path: Path):
                 message="do the thing",
                 trace=trace,
                 model_ref=model_ref,
+                session_id_getter=getter,
+                session_id_setter=setter,
             )
             assert output == "hello back"
-            assert spec.session_id == "sid-e2e"
+            assert box["id"] == "sid-e2e"
             assert len(sent_to_message) == 1
             body = sent_to_message[0]
             assert body["model"] == {
@@ -625,9 +660,7 @@ async def test_run_with_fresh_creates_new_session_each_time(tmp_path: Path):
     try:
         worktree = tmp_path / "wt"
         worktree.mkdir(parents=True, exist_ok=True)
-        spec = Specialist(
-            name="alpha", system_prompt="", session_id="sid-pre-existing"
-        )
+        spec = Specialist(name="alpha", system_prompt="")
         trace = TraceLog("d-fresh", base_dir=tmp_path)
         delegation = Delegation(agent="alpha", task="x", model="")
         client = httpx.AsyncClient(transport=_T(), base_url="http://test")
@@ -639,6 +672,7 @@ async def test_run_with_fresh_creates_new_session_each_time(tmp_path: Path):
         sr_mod.SpecialistRuntime._build_process = fake_build  # type: ignore[assignment]
         try:
             runtime = SpecialistRuntime(runners=runner_reg)
+            getter, setter, box = _binding("sid-pre-existing")
             await runtime.run(
                 specialist=spec,
                 delegation=delegation,
@@ -646,8 +680,11 @@ async def test_run_with_fresh_creates_new_session_each_time(tmp_path: Path):
                 message="x",
                 trace=trace,
                 fresh=True,
+                session_id_getter=getter,
+                session_id_setter=setter,
             )
-            assert spec.session_id == "sid-1"
+            # fresh=True overwrites the pre-existing binding.
+            assert box["id"] == "sid-1"
             assert session_create_count == 1
         finally:
             sr_mod.SpecialistRuntime._build_process = orig_build  # type: ignore[assignment]

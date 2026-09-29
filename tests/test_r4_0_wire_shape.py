@@ -15,8 +15,8 @@ in all three paths (create / 404-recreate / reuse); ``_send_message``
 asserts the resolved id starts with ``ses_`` before posting.
 
 These tests pin the wire-shape contract the M1.7 + M1.8 + M1.9 tests
-left as a coverage gap (they asserted ``spec.session_id`` / callback
-state but never the actual URL the runtime POSTed to).
+left as a coverage gap (they asserted the binding's state but never
+the actual URL the runtime POSTed to).
 
 R4.0 ruling (locked 2026-09-05): the chat-{hex} prefix is *internal*
 (``delegation_id``); it must never appear in any wire URL. The runtime
@@ -241,7 +241,7 @@ async def test_chat_turn_posts_to_resolved_ses_id_not_chat_hex(tmp_path: Path):
 
     _install_handler(transport, _handler_factory(issue="ses_real_001"))
 
-    spec = Specialist(name="orchestrator", system_prompt="", session_id="")
+    spec = Specialist(name="orchestrator", system_prompt="")
     trace = TraceLog("chat-abc123def456", base_dir=tmp_path)
     proc = await runtime._ensure_session(
         runner=runner,
@@ -285,7 +285,7 @@ async def test_chat_second_turn_reuses_same_ses_id(tmp_path: Path):
         _handler_factory(issue="ses_reuse_42", reuse_id="ses_reuse_42"),
     )
 
-    spec = Specialist(name="orchestrator", system_prompt="", session_id="")
+    spec = Specialist(name="orchestrator", system_prompt="")
     trace = TraceLog("d2", base_dir=tmp_path)
 
     proc = await runtime._ensure_session(
@@ -328,7 +328,7 @@ async def test_stale_binding_recreates_and_rebinds(tmp_path: Path):
         transport, _handler_factory(issue="ses_fresh_99", reuse_id=None)
     )
 
-    spec = Specialist(name="orchestrator", system_prompt="", session_id="")
+    spec = Specialist(name="orchestrator", system_prompt="")
     trace = TraceLog("d3", base_dir=tmp_path)
 
     proc = await runtime._ensure_session(
@@ -371,7 +371,7 @@ async def test_chat_hex_never_appears_in_any_wire_url(tmp_path: Path):
     # 1. Create path: fresh=True, no stored id -> POST /session -> ses_b
     bound: dict[str, str | None] = {"id": None}
     _install_handler(transport, _handler_factory(issue="ses_b", reuse_id="ses_b"))
-    spec = Specialist(name="orchestrator", system_prompt="", session_id="")
+    spec = Specialist(name="orchestrator", system_prompt="")
     trace = TraceLog("d4a", base_dir=tmp_path)
     proc = await runtime._ensure_session(
         runner=runner,
@@ -447,7 +447,7 @@ async def test_send_message_refuses_non_ses_process_session_id(tmp_path: Path):
         tmp_path, transport, session_id="chat-deadbeef1234"
     )
     runtime = _make_runtime()
-    Specialist(name="orchestrator", system_prompt="", session_id="")
+    Specialist(name="orchestrator", system_prompt="")
     trace = TraceLog("d5", base_dir=tmp_path)
 
     with pytest.raises(RuntimeError, match="refusing to send"):

@@ -386,7 +386,10 @@ function SpecialistCard({
 
         {open && (
           <div className="rounded-md border border-border bg-muted/40 p-3 text-xs space-y-1.5">
-            <Row label="Session" value={specialist.session_id ?? "—"} />
+            {/* No Session row: a specialist's durable conversation is
+                per (chat Session, specialist) and lives on the Session
+                record, not on this config record — so there is no
+                single value to show here. */}
             <Row label="Role ref" value={specialist.role_ref ?? "—"} />
             <div>
               <p className="text-muted-foreground mb-1">System prompt</p>

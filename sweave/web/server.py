@@ -151,6 +151,41 @@ def _project_dir_for_name(project_manager: Any, project_name: str | None) -> Any
     return None
 
 
+def _specialist_session_binding(
+    project_manager: Any,
+    session_id: str,
+    specialist_name: str,
+) -> tuple[Any, Any] | None:
+    """(getter, setter) over ``Session.specialist_sessions[specialist]``.
+
+    The owner of a specialist's durable conversation, mirroring the
+    orchestrator's ``Session.orchestrator_session_id`` seam in
+    ``chat/loop.py``: the getter reads the live Session object, the
+    setter writes the key and persists the meta. Returns None for an
+    unknown Session — the caller then runs a fresh conversation, which
+    is the safe direction.
+
+    Deliberately meta-only (``get_session_meta``): a specialist binding
+    must not fault a transcript off disk, and a 200-turn chat
+    transcript is the largest thing in the store.
+    """
+    try:
+        session = project_manager.get_session_meta(session_id)
+    except Exception:  # noqa: BLE001
+        return None
+    if session is None:
+        return None
+
+    def _get() -> str | None:
+        return session.specialist_sessions.get(specialist_name) or None
+
+    def _set(new_id: str) -> None:
+        session.specialist_sessions[specialist_name] = new_id
+        project_manager.save_session(session)
+
+    return _get, _set
+
+
 def _worktree_base_for_name(
     config_manager: Any, project_manager: Any, project_name: str | None
 ) -> str | None:
@@ -277,16 +312,34 @@ async def lifespan(app: FastAPI):
                 ),
             )
         ),
-        # M1.3 step 5: persist the Specialist record (including the
-        # session_id the runtime set) back to its store after each
-        # delegation. Best-effort; the store's own atomic write
-        # contract applies.
+        # M1.3 step 5: persist the Specialist CONFIG record back to
+        # its store after each delegation. Best-effort; the store's own
+        # atomic write contract applies. (It no longer carries a
+        # session id — see session_bindings below.)
         specialist_saver=lambda specialist, project_name: (
             state.specialist_resolver.update(specialist, project_dir=(
                 project_manager.get_project(project_name).path
                 if project_name and project_manager.get_project(project_name) is not None
                 else None
             ))
+        ),
+        # A specialist's durable engine session is owned by the chat
+        # Session that dispatched it, keyed by specialist name
+        # (Session.specialist_sessions) — the same owner and the same
+        # unit as orchestrator_session_id, and for the same reason: a
+        # ``scope="global"`` Specialist CONFIG record can only name one
+        # project's conversation and hands it to every other project
+        # (incident 2026-09-27, delegation 79031df02e7b). The runner
+        # resolves delegation -> owning Session (chain root); we
+        # resolve Session -> (getter, setter) here, because only the
+        # ProjectManager can load and persist one.
+        #
+        # get_session_meta, not get_session: binding a specialist must
+        # never fault a transcript off disk. Declining (None) is safe —
+        # the runner treats it as "do not resume" and the turn gets a
+        # fresh conversation.
+        session_bindings=lambda session_id, specialist_name: (
+            _specialist_session_binding(project_manager, session_id, specialist_name)
         ),
         # M1.6 step 2: the DelegationManager is wired in so the
         # runner can notify it on terminal transitions. The v2 task

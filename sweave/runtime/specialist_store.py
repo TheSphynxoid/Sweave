@@ -249,7 +249,17 @@ class Specialist:
     # falls back to project root); ``none`` = project root, no tree.
     worktree_policy: str = DEFAULT_WORKTREE_POLICY
     current_model: str | None = None
-    session_id: str | None = None  # M1.3 fills
+    # NOT HERE. A durable session id used to live on this record
+    # (M1.3) and was read/written as the resume key. It moved to
+    # Session.specialist_sessions[name] on 2026-09-27: ``scope``
+    # answers "which config record wins", never "whose transcript is
+    # this", so a ``scope="global"`` record could only carry ONE
+    # project's conversation and handed it to every other project
+    # (delegation 79031df02e7b: a task in project TP resumed a
+    # 1040-message Sweave-repo transcript and its stale charter). Old
+    # on-disk records may still carry a ``session_id`` key; from_dict
+    # filters to known fields, so it is ignored on load and dropped on
+    # the next write.
     created_at: datetime = field(default_factory=_now)
     updated_at: datetime = field(default_factory=_now)
 
@@ -333,12 +343,13 @@ class Specialist:
         return f"{base}+{variant}" if variant else base
 
     def public_dict(self) -> dict[str, Any]:
-        """API-facing view: identity + config + the durable session link.
+        """API-facing view: identity + config, nothing else.
 
-        ``session_id`` is included since M1.3: it's the key to
-        cross-restart session reuse (opencode persists sessions in
-        opencode.db; our stored session_id is how a fresh serve finds
-        the conversation). Omits schema_version + timestamps as
+        This is a CONFIG record's public shape, so it carries no
+        runtime state — the durable session id it used to advertise
+        (``session_id``) belongs to ``Session.specialist_sessions``
+        since 2026-09-27 and is per (session, specialist), which this
+        record cannot name. Omits schema_version + timestamps as
         internal noise. ``current_model`` renders via
         :meth:`public_model` — the canonical ``provider/model[+variant]``
         string, not the raw storage shape (M1.13 step 3).
@@ -353,7 +364,6 @@ class Specialist:
             "harness": self.harness,
             "worktree_policy": self.worktree_policy,
             "current_model": self.public_model(),
-            "session_id": self.session_id,
         }
 
 
@@ -565,7 +575,6 @@ def _seed_as_specialist(defn: AgentDefinition) -> Specialist:
         system_prompt=defn.prompt,
         harness=defn.harness,
         current_model=None,  # seeds don't pin a model; resolve() does
-        session_id=None,
     )
 
 
@@ -891,10 +900,20 @@ class SpecialistResolver:
                 "set_seed_model()/set_seed_harness()/set_seed_worktree_policy() "
                 "for the per-seed choices"
             )
-        store = self._project_store(project_dir) if project_dir is not None else None
-        if store is None:
-            if rec.scope == "project":
+        # The store follows ``rec.scope``, NOT the caller's
+        # project_dir. Passing a project_dir used to be enough to
+        # route the write into that project's store whatever the
+        # record's scope, which is how a ``scope="global"`` record
+        # ended up living in ``sweave/.sweave/agents.json``: the
+        # global config was shadowed by a project copy of itself, so a
+        # later resolve() in that project read the shadow and every
+        # other project read the original. ``project_dir`` is now only
+        # the directory a ``scope="project"`` record writes into.
+        if rec.scope == "project":
+            if project_dir is None:
                 raise ValueError("project-scope update requires project_dir")
+            store = self._project_store(project_dir)
+        else:
             store = self.global_store
         store.upsert(rec)
         return rec

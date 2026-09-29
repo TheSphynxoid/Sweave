@@ -92,7 +92,7 @@ Router    TEMPORARY hard-edge fallback: pattern → recommended (specialist, mod
 
 - **Specialists are not sub-agents.** They persist per project with their own context.
   Current v1 behavior (fresh session per delegation) is transitional; R1 introduces
-  durable context via stored `session_id` + resume (`fresh: true` per task = clean slate).
+  durable context via a Session-owned `session_id` + resume.
 - **Context is conversational, never filesystem.** A specialist's durable context is its
   transcript + memory bank; worktrees are per-task and may be removed after merge. Each
   delegation re-injects the current worktree path; a removed worktree never invalidates
@@ -100,8 +100,18 @@ Router    TEMPORARY hard-edge fallback: pattern → recommended (specialist, mod
 - **One active task per specialist.** Parallel work (/fanout) routes across the
   specialist pool; tasks exceeding the pool queue. "Idle/running" is therefore
   load-bearing state, and model switches queue while running.
-- **Context scoping**: specialist context is per-project; the orchestrator's context is
-  per-Session (a project may run several independent orchestrated conversations).
+- **Context scoping** (amended 2026-09-27, user-locked): a specialist's durable context
+  is per **(Session, specialist)** — the same owner and the same unit as the
+  orchestrator's, which is per-Session. The earlier "per-project" wording could not be
+  honoured by the record it was implemented on: a `scope="global"` Specialist CONFIG
+  record can name exactly one project's conversation, and handed it to every other
+  project (2026-09-27: delegation 79031df02e7b in project TP resumed a 1040-message
+  transcript of the Sweave repo plus its 2026-09-14 charter). Per-project is also too
+  coarse on its own — three chat sessions in one project should not share a worker
+  context, and per-run is too fine (no memory at all, which is what seed views got).
+  `Specialist.scope` therefore answers only "which config record wins" and carries no
+  runtime state; the binding lives on `Session.specialist_sessions[name]`, anchored on
+  the deferral chain's ROOT (pinned at every depth, so depth does not change the owner).
 - **Deferral, not spawning.** Specialists never spawn specialists. A specialist returns a
   structured `defer{target, task}` result; only the orchestrator/runtime performs the
   spawn. One authority; mirrors Polly's supervisor-only delegation. **M1.6 ships**:

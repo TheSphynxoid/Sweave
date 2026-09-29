@@ -88,15 +88,47 @@ def test_locate_unknown_and_orchestrator(tmp_path: Path):
 
 
 def test_update_round_trip_on_located_store(tmp_path: Path):
-    """Write-back goes to the file the record came from."""
+    """Write-back goes to the store the record's SCOPE names.
+
+    The invariant is unchanged (an edit lands in the file the record
+    belongs to); the mechanism is not. ``update()`` used to route on
+    the caller's ``project_dir`` alone, so a ``scope="global"`` record
+    was written into whichever project happened to dispatch it — that
+    is how the global config ended up shadowed by a project copy of
+    itself in ``sweave/.sweave/agents.json``.
+    """
     r = _resolver(tmp_path)
     proj = tmp_path / "proj"
     proj.mkdir()
-    ProjectSpecialistStore(proj).upsert(_rec("gamma", "global", harness="opencode"))
+
+    # A project-scope record round-trips through the project store.
+    ProjectSpecialistStore(proj).upsert(_rec("gamma", "project", harness="opencode"))
     rec, loc = r.locate("gamma", project_dir=proj)
     assert loc == "project" and rec is not None
     rec.harness = "sweave-engine"
-    r.update(rec, project_dir=proj if loc == "project" else None)
-    # Project file holds the edit; the global file never learned the name.
+    r.update(rec, project_dir=proj)
     assert ProjectSpecialistStore(proj).get("gamma").harness == "sweave-engine"  # type: ignore[union-attr]
     assert r.global_store.get("gamma") is None
+
+    # A global-scope record round-trips through the GLOBAL store, even
+    # when a project is what dispatched it.
+    r.global_store.upsert(_rec("delta", "global", harness="opencode"))
+    rec2, loc2 = r.locate("delta", project_dir=proj)
+    assert loc2 == "global" and rec2 is not None
+    rec2.harness = "sweave-engine"
+    r.update(rec2, project_dir=proj)
+    assert r.global_store.get("delta").harness == "sweave-engine"  # type: ignore[union-attr]
+    # The project store never learned the name — no shadow copy.
+    assert ProjectSpecialistStore(proj).get("delta") is None
+
+
+def test_global_record_never_materialises_into_a_project_store(tmp_path: Path):
+    """The shadowing trap itself: a global record written back during
+    a project dispatch must not appear in that project's agents.json."""
+    r = _resolver(tmp_path)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    rec = _rec("eps", "global", harness="opencode")
+    r.update(rec, project_dir=proj)
+    assert not (proj / ".sweave" / "agents.json").exists()
+    assert r.global_store.get("eps") is not None

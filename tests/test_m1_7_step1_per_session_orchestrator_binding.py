@@ -13,10 +13,11 @@ Covers:
 * ``Session.to_dict`` / ``Session.from_dict`` roundtrip preserves the
   binding.
 * ``SpecialistRuntime`` accepts ``session_id_getter`` /
-  ``session_id_setter`` callbacks; the orchestrator path uses them
-  (the binding lives on the Session record, not the Specialist
-  record). The default (no callbacks) keeps the M1.3 behaviour
-  (``specialist.session_id`` is read/written) — backwards compatible.
+  ``session_id_setter`` callbacks; the binding lives on the Session
+  record, never on the Specialist record. With no callbacks the turn
+  runs fresh and binds nothing (the M1.3
+  ``specialist.session_id`` fallback was removed 2026-09-27 — it let
+  a ``scope="global"`` record's session leak across projects).
 """
 
 from __future__ import annotations
@@ -180,18 +181,17 @@ def _make_runtime_with_mock_send() -> tuple[SpecialistRuntime, list[dict[str, An
 
 
 @pytest.mark.asyncio
-async def test_specialist_runtime_default_uses_specialist_session_id(tmp_path: Path):
-    """Backwards-compat invariant: no callbacks = specialist.session_id is
-    read/written (M1.3 behaviour). Pinned by the test so M1.7 step 1
-    can't silently regress existing specialists.
+async def test_specialist_runtime_without_binding_never_resumes(tmp_path: Path):
+    """No callbacks = NO session to resume, so every turn is fresh.
 
-    R4.0: the mock now 404s unknown ids (matching the real serve),
-    so the ``legacy-stored-id`` prefix is treated as stale and the
-    runtime recreates -- overwriting the stored id with the new
-    ``ses_mock_*`` issued by POST /session. The behaviour we still
-    pin here is *that the binding lives on the specialist record,
-    not on a Session callback*; the exact value now reflects the
-    404-recreate path, not the reuse path.
+    This inverts the M1.3 backwards-compat invariant on purpose. The
+    old fallback read/wrote ``specialist.session_id``, which is how a
+    ``scope="global"`` record's session leaked into every other project
+    (2026-09-27: delegation 79031df02e7b, project TP, resumed a
+    1040-message transcript of the Sweave repo plus its stale charter).
+    There is no safe default left on a config record, so "no binding
+    supplied" now means "do not resume" — a fresh conversation, which
+    is always correct.
     """
     from sweave.runtime.delegation_store import Delegation
 
@@ -203,10 +203,6 @@ async def test_specialist_runtime_default_uses_specialist_session_id(tmp_path: P
         task="hi",
         project_name="p",
     )
-    # Pre-set the binding on the specialist (M1.3 style). R4.0:
-    # the mock now rejects non-``ses_`` ids with 404, so this
-    # drives the recreate-on-404 path.
-    spec.session_id = "legacy-stored-id"
     out = await runtime.run(
         specialist=spec,
         delegation=d,
@@ -216,24 +212,18 @@ async def test_specialist_runtime_default_uses_specialist_session_id(tmp_path: P
         # no session_id_getter / session_id_setter
     )
     assert out == "ok"
-    # The M1.3 path persists on the specialist. Because the stub
-    # client under SWEAVE_MOCK_OPENCODE=1 returns a 404 for unknown
-    # ids (R4.0 wire-shape tightening), the runtime hit the
-    # recreate branch and overwrote the stored id with the new
-    # ``ses_mock_orchestrator`` id. The invariant we still pin:
-    # the binding lives on the specialist, not on a Session
-    # callback. (See the callback variant below for that
-    # contract.)
-    assert spec.session_id == "ses_mock_orchestrator"
-    assert spec.session_id.startswith("ses_")
+    # The session was created and used, but the id went nowhere: there
+    # is no owner to hold it.
+    assert not hasattr(spec, "session_id")
 
 
 @pytest.mark.asyncio
 async def test_specialist_runtime_uses_callback_when_orchestrator(tmp_path: Path):
     """The M1.7 step-1 seam: when callbacks are passed, the binding
-    is read/written through them, NOT through
-    ``specialist.session_id``. The orchestrator path uses Session
-    storage; the specialist record is untouched.
+    is read/written through them. The orchestrator path uses
+    ``Session.orchestrator_session_id``; specialists use
+    ``Session.specialist_sessions[name]`` (same seam, same owner). The
+    Specialist record is untouched either way.
     """
     from sweave.runtime.delegation_store import Delegation
 
@@ -263,11 +253,10 @@ async def test_specialist_runtime_uses_callback_when_orchestrator(tmp_path: Path
     )
     # The callback was written to (the runtime created a session under
     # SWEAVE_MOCK_OPENCODE=1 and persisted the canned id through the
-    # setter). The specialist record is untouched.
+    # setter). The Specialist record holds no session state at all.
     assert bound["id"] is not None
-    assert spec.session_id is None or spec.session_id == ""
-    # The id persisted via callback != specialist.session_id
-    assert bound["id"] != (spec.session_id or None)
+    assert bound["id"].startswith("ses_")
+    assert not hasattr(spec, "session_id")
 
 
 # ---------------------------------------------------------------------------

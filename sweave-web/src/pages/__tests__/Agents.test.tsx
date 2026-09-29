@@ -41,7 +41,6 @@ function spec(overrides?: Partial<SpecialistSummary>): SpecialistSummary {
     system_prompt: "You are a backend specialist",
     harness: "opencode",
     current_model: null,
-    session_id: null,
     ...overrides,
   };
 }
