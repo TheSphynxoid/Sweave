@@ -251,6 +251,7 @@ read that whole group first.
 | touch the MCP surface (`sweave/mcp/`, `/api/mcp/specialists`, per-project opencode.json) | MCP surface |
 | add a field to a Delegation or Session record | Delegation & Session schema |
 | wire a new orchestrator surface or add a new engine | Lifecycle & engine contracts |
+| change rerun / edit-and-resend, or what a superseded turn means | Rerun / edit-and-resend: record vs context |
 | construct a path for `agents.yaml` / home-anchored config | Paths & config |
 | touch the chat Thread / assistant-ui primitives / ThreadMessageLike projection | assistant-ui 0.15 primitives |
 | bulk-edit UTF-8 source files (string replaces, encodings) | sweave-web UI (last item) |

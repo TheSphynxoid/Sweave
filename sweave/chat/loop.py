@@ -1819,8 +1819,8 @@ class ChatLoop:
     ) -> dict[str, Any]:
         """Re-run the turn starting at a past user message.
 
-        The target message must be role=user (`TypeError` otherwise;
-        unknown session/message is `ValueError`). Supersede is record,
+        The target message must be role=user (``TypeError`` otherwise;
+        unknown session/message is ``ValueError``). Supersede is record,
         not deletion: child delegations of superseded turns stay exactly
         as they were. A retry (no *content*, or identical text) keeps
         the target live, flags every message after it
@@ -1830,12 +1830,23 @@ class ChatLoop:
         target, ``metadata.revision`` marks the revision) and flags the
         target plus its tail superseded - the original prompt text
         survives on record so the pager has something to flip between
-        (revision-preserving rerun, 2026-09-14). An edit rewrites
-        history in place (engine ``/revert``, opencode native revert)
-        while the session binding is always kept. The turn then runs
-        through the same body as a fresh turn. The double-send guard
-        applies here too: a rerun while a turn is already running for
-        the session raises ``TurnActiveError``.
+        (revision-preserving rerun, 2026-09-14).
+
+        A rerun is a REDO in the engine's history either way: the
+        provider view is cut at the target's own prompt and everything
+        after it, then the (possibly edited) text is sent. The two
+        concerns are separate and used to be conflated — the record
+        keeps every superseded row, but only the engine cut changes what
+        the model reads. Before 2026-09-27 the cut was gated on
+        ``edited`` and anchored on the superseded tail, so a retry
+        inherited the answer it was replacing, and an edit landed its
+        prompt directly after the superseded ask.
+
+        An edit rewrites history in place (engine ``/revert``, opencode
+        native revert) while the session binding is always kept. The
+        turn then runs through the same body as a fresh turn. The
+        double-send guard applies here too: a rerun while a turn is
+        already running for the session raises ``TurnActiveError``.
 
         Returns the new assistant message dict.
         """
@@ -1918,7 +1929,9 @@ class ChatLoop:
         # Revision-preserving rerun (2026-09-14): a retry reuses the
         # live target row; an edit APPENDS a new user message with
         # fork linkage and supersedes the target plus its tail, so
-        # the original prompt text survives for the pager.
+        # the original prompt text survives for the pager. That is a
+        # RECORD decision; the engine-side cut is below and is the same
+        # for both flavours.
         rerun_user_msg = target
         new_message_id: str | None = None
         if edited:
@@ -1953,16 +1966,16 @@ class ChatLoop:
             for later in session.messages[idx + 1:]:
                 later.metadata["superseded"] = True
                 superseded += 1
-        # No-rotation invariant: an edit rewrites history in place
-        # (drops the superseded prompts from the provider session),
-        # never discards the session. The rewrite runs synchronously
-        # here — the session is idle (the guard above rejected an
-        # active turn), so the revert busy-guard cannot trip.
-        history_rewrite = "not_edited"
-        if edited:
-            history_rewrite = await self._rewrite_superseded_history(
-                session=session, from_index=idx
-            )
+        # No-rotation invariant: a rerun rewrites history in place
+        # (drops the redone prompt and its tail from the provider
+        # session), never discards the session. EVERY rerun cuts — a
+        # retry is a redo too, and leaving the superseded answer in the
+        # engine's history is the 2026-09-27 incident. The rewrite runs
+        # synchronously here — the session is idle (the guard above
+        # rejected an active turn), so the revert busy-guard cannot trip.
+        history_rewrite = await self._rewrite_superseded_history(
+            session=session, from_index=idx
+        )
         # History rewrite path: the supersede flags mutated already-
         # persisted rows, so the log needs a full rewrite (rare) plus
         # the meta bump save_messages carries.
@@ -2405,17 +2418,55 @@ class ChatLoop:
     async def _rewrite_superseded_history(
         self, *, session: Any, from_index: int
     ) -> str:
-        """Rewrite provider history for an edit-rerun (never rotate).
+        """Rewrite provider history for a rerun (never rotate).
 
-        Collects the traced prompt ids of the superseded turns (chat
-        delegations after *from_index*, oldest first) and drops them
-        from the provider session via the runtime, so the re-run's
-        replacement prompt does not sit beside the superseded
-        original. The binding is kept on every outcome; without an id
-        mapping the caller falls back to a rewrite preamble (named in
-        the returned outcome). Never raises.
+        Cuts the engine's view of history at the TARGET's own prompt and
+        everything after it, so the re-run's prompt does not sit beside
+        the turn it replaces. Both rerun flavours cut: a retry is a redo
+        too. Incident 2026-09-27 (session TP-20260927-214744-66d0b7) —
+        the cut was gated on ``edited``, so a retry re-posted its prompt
+        into a session still holding the original prompt, the original
+        answer and the rest of the thread, and the re-run continued from
+        the state it was supposed to replace. The ``superseded`` flag is
+        a RECORD annotation; context is conversational, so a record-only
+        supersede changes nothing the model reads.
+
+        The cut point used to be the superseded TAIL, which kept the
+        target's prompt in engine history and put the replacement
+        straight after the superseded ask. Dropping the target's prompt
+        too is what makes it a redo.
+
+        The target's prompt id belongs to the turn that CONSUMED it, and
+        the store records that turn on the assistant row after the
+        target (a user row carries no ``delegation_id``) — so the anchor
+        is ``dep_ids[0]``, the first turn at or after the target. That
+        turn's trace holds exactly the target's prompt, because its
+        answer is an assistant message and traces no prompt id.
+
+        If that first turn has no mapping there is no honest cut point
+        and we do NOT degrade to cutting at the tail — that is the
+        behaviour being fixed. We return the preamble fallback instead,
+        which at least tells the model the re-run replaces those turns.
+        Never raises.
         """
         from sweave.runtime.trace_log import read_trace
+
+        def _engine_ids(did: str | None) -> list[str]:
+            if not did:
+                return []
+            try:
+                events = read_trace(did)
+            except Exception:  # noqa: BLE001
+                return []
+            ids: list[str] = []
+            for ev in events:
+                if not isinstance(ev, dict):
+                    continue
+                if ev.get("event") == "engine_user_message" and ev.get("id"):
+                    ids.append(str(ev["id"]))
+                elif ev.get("event") == "opencode_user_messages":
+                    ids.extend(str(i) for i in (ev.get("ids") or []))
+            return ids
 
         dep_ids: list[str] = []
         for later in session.messages[from_index + 1:]:
@@ -2423,23 +2474,18 @@ class ChatLoop:
             did = meta.get("delegation_id")
             if did and did not in dep_ids:
                 dep_ids.append(did)
-        before_ids: list[str] = []
-        for did in dep_ids:
-            try:
-                events = read_trace(did)
-            except Exception:  # noqa: BLE001
-                continue
-            for ev in events:
-                if not isinstance(ev, dict):
-                    continue
-                if ev.get("event") == "engine_user_message" and ev.get("id"):
-                    before_ids.append(str(ev["id"]))
-                elif ev.get("event") == "opencode_user_messages":
-                    before_ids.extend(
-                        str(i) for i in (ev.get("ids") or [])
-                    )
+        if not dep_ids:
+            return "preamble_fallback:no_mapping"
+        # dep_ids[0] is the turn that consumed the target's prompt, so
+        # its ids lead the cut and ``rewrite_history_before`` (which
+        # drops the earliest id and everything after) makes this a redo.
+        before_ids: list[str] = _engine_ids(dep_ids[0])
         if not before_ids:
             return "preamble_fallback:no_mapping"
+        for did in dep_ids[1:]:
+            for mid in _engine_ids(did):
+                if mid not in before_ids:
+                    before_ids.append(mid)
         try:
             project_dir = self.project_dir_resolver(session.project_name)
         except Exception:  # noqa: BLE001
@@ -3216,10 +3262,11 @@ class ChatLoop:
                 + "\n\n"
                 + composed.to_body()
             )
-            # Preamble fallback (edit-rerun without an id mapping):
-            # the binding was kept but the superseded prompts could
-            # not be reverted — name the rewrite explicitly so the
-            # model does not treat stale history as live intent.
+            # Preamble fallback (a rerun with no id mapping): the
+            # binding was kept but the redone prompt and its tail could
+            # not be reverted — name the rewrite explicitly so the model
+            # does not treat stale history as live intent. Reached by
+            # retries too, not just edits (2026-09-27).
             if rerun_info is not None and str(
                 rerun_info.get("history_rewrite", "")
             ).startswith("preamble_fallback"):

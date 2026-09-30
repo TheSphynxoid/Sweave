@@ -24,6 +24,27 @@
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
 ### What Works (Verified - focused gates)
+- ✅ **A rerun is a redo, retry included (2026-09-27)**: edit-and-resend and
+  retry now both cut the engine's history at the target's own prompt and
+  everything after it, then send the (possibly edited) content. Found by
+  reading the traces of session `TP-20260927-214744-66d0b7`: two reruns logged
+  `history_rewrite: "not_edited"`, `edited: false`, and `user_chars: 101` —
+  identical to the original prompt — because the cut was gated on `edited`,
+  so a **retry** re-posted its prompt into a session still holding the original
+  prompt, the original answer and the rest of the thread, and continued from
+  the state it was supposed to replace. The edit flavour was wrong too, less
+  visibly: the cut was anchored on the superseded *tail*, so the target's
+  prompt survived and the replacement landed directly after the superseded
+  ask. The root confusion is worth naming: `metadata["superseded"]` is a
+  RECORD annotation, and context is conversational — flagging rows in
+  `messages.jsonl` cannot substitute for cutting the provider session. Those
+  two concerns are now separate and asserted separately. Two pre-existing
+  assertions pinned the defect (`history_rewrite == "not_edited"`) and were
+  inverted rather than deleted; three new tests cover the retry cut, the
+  target-anchored cut point, and the retry preamble fallback (a retry with no
+  id mapping previously got neither a cut nor a preamble, so it was silently
+  wrong). Detail in GOTCHAS §"Rerun / edit-and-resend". Gates: 1,599 pytest,
+  504/504 Vitest, 14/14 `run.py --check`, ruff 0.
 - ✅ **Specialist context is now owned by the chat Session (2026-09-27)**:
   a specialist's durable conversation is per **(Session, specialist)** on
   `Session.specialist_sessions[name]` — the same owner, unit and seam as

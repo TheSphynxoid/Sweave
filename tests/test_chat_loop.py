@@ -691,7 +691,11 @@ async def test_retry_reruns_same_content_and_keeps_session(tmp_path: Path):
     assert reruns[0]["revision"] is False
     assert reruns[0]["fork_from"] is None
     assert reruns[0]["new_message_id"] is None
-    assert reruns[0]["history_rewrite"] == "not_edited"
+    # A retry is a redo too, so it asks the engine to cut (2026-09-27).
+    # The canned wire traces no prompt ids, so the honest outcome is the
+    # preamble fallback — never the old "not_edited" no-op, which left the
+    # re-run sitting on top of the answer it was replacing.
+    assert reruns[0]["history_rewrite"] == "preamble_fallback:no_mapping"
     assert reruns[0]["superseded_count"] == 1
 
 
@@ -719,7 +723,9 @@ async def test_retry_same_text_is_not_an_edit(tmp_path: Path):
     new_chat_id = loaded.messages[2].metadata["delegation_id"]
     reruns = _rerun_events(new_chat_id)
     assert reruns[0]["edited"] is False
-    assert reruns[0]["history_rewrite"] == "not_edited"
+    # Same-text is still a REDO: the engine cut is not gated on the text
+    # having changed (2026-09-27).
+    assert reruns[0]["history_rewrite"] == "preamble_fallback:no_mapping"
 
 
 # ---------------------------------------------------------------------------
@@ -931,6 +937,169 @@ async def test_edit_history_rewrite_collects_the_superseded_tail(
 # ---------------------------------------------------------------------------
 # Transcript exclusion (unchanged): only the live thread defines context
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Redo semantics: a rerun is a REDO, whatever the text did or didn't change
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_retry_also_cuts_engine_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A retry must drop the superseded answer from the ENGINE, not just
+    from the record.
+
+    Incident 2026-09-27 (session TP-20260927-214744-66d0b7): two reruns
+    both logged ``history_rewrite: "not_edited"`` and re-posted the same
+    prompt into an engine session that still held the original prompt,
+    the original answer, and everything after it — the re-run continued
+    from the state it was supposed to replace. ``superseded`` is a RECORD
+    flag; it does nothing to conversational context, and context is what
+    the model reads. So a retry has to cut too.
+    """
+    pm = ProjectManager(base_path=tmp_path / "projects")
+    session = _new_session(pm, tmp_path)
+    chat = _build_chat_loop(pm=pm, send_responses=["first", "second"])
+
+    await chat.run_turn(session_id=session.id, user_content="hi")
+    user_id = pm.get_session(session.id).messages[0].id
+    tail_chat_id = pm.get_session(session.id).messages[1].metadata["delegation_id"]
+    binding = pm.get_session(session.id).orchestrator_session_id
+
+    from sweave.runtime import trace_log
+
+    real_read = trace_log.read_trace
+
+    def fake_read(did: str):
+        events = list(real_read(did))
+        if did == tail_chat_id:
+            events.append({"event": "engine_user_message", "id": "engine-msg-1"})
+        return events
+
+    monkeypatch.setattr(trace_log, "read_trace", fake_read)
+
+    captured: list[dict[str, Any]] = []
+
+    async def fake_rewrite(**kwargs):
+        captured.append(kwargs)
+        return "revert:ok"
+
+    chat.runtime.rewrite_history_before = fake_rewrite  # type: ignore[assignment]
+
+    await chat.rerun_turn(session_id=session.id, from_message_id=user_id)
+
+    # The retry asked the engine to cut. Before the fix this list was
+    # empty and the re-run inherited the superseded answer.
+    assert len(captured) == 1
+    assert captured[0]["session_id"] == binding
+    loaded = pm.get_session(session.id)
+    new_chat_id = loaded.messages[2].metadata["delegation_id"]
+    assert _rerun_events(new_chat_id)[0]["history_rewrite"] == "revert:ok"
+    # Still a retry on the record: same row reused, no revision appended.
+    assert _rerun_events(new_chat_id)[0]["edited"] is False
+    assert loaded.messages[0].id == user_id
+    assert "revision" not in loaded.messages[0].metadata
+
+
+@pytest.mark.asyncio
+async def test_redo_cuts_at_the_target_prompt_not_the_tail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The cut point is the TARGET's own prompt.
+
+    ``_rewrite_superseded_history`` used to collect the ids of the
+    messages *after* the target, so the target's prompt survived in
+    engine history and the re-run's prompt landed beside it: the model
+    read the superseded ask and the replacement ask back to back. A
+    redo drops the target prompt and everything after it, then sends the
+    (possibly edited) text — the record keeps the original rows, which
+    is a separate concern and is what the pager flips between.
+    """
+    pm = ProjectManager(base_path=tmp_path / "projects")
+    session = _new_session(pm, tmp_path)
+    chat = _build_chat_loop(pm=pm, send_responses=["first", "second"])
+
+    await chat.run_turn(session_id=session.id, user_content="hi")
+    user_id = pm.get_session(session.id).messages[0].id
+    # The turn that CONSUMED the target prompt is recorded on the
+    # assistant row after it (a user row carries no delegation_id).
+    target_chat_id = pm.get_session(session.id).messages[1].metadata["delegation_id"]
+    binding = pm.get_session(session.id).orchestrator_session_id
+
+    from sweave.runtime import trace_log
+
+    real_read = trace_log.read_trace
+
+    def fake_read(did: str):
+        events = list(real_read(did))
+        if did == target_chat_id:
+            events.append({"event": "engine_user_message", "id": "engine-msg-target"})
+        if did == "other-turn":
+            events.append({"event": "engine_user_message", "id": "engine-msg-tail"})
+        return events
+
+    monkeypatch.setattr(trace_log, "read_trace", fake_read)
+
+    captured: list[dict[str, Any]] = []
+
+    async def fake_rewrite(**kwargs):
+        captured.append(kwargs)
+        return "revert:ok"
+
+    chat.runtime.rewrite_history_before = fake_rewrite  # type: ignore[assignment]
+
+    await chat.rerun_turn(session_id=session.id, from_message_id=user_id)
+
+    assert len(captured) == 1
+    assert captured[0]["session_id"] == binding
+    # The TARGET's prompt id leads the cut list. ``rewrite_history_before``
+    # drops the earliest id and everything after it, so this is the redo.
+    assert captured[0]["before_ids"][0] == "engine-msg-target"
+    assert "engine-msg-target" in captured[0]["before_ids"]
+    # The target row and its reply stay on record, flagged superseded.
+    loaded = pm.get_session(session.id)
+    assert loaded.messages[0].id == user_id
+    assert loaded.messages[1].metadata.get("superseded") is True
+
+
+@pytest.mark.asyncio
+async def test_retry_preamble_fallback_reaches_the_prompt(tmp_path: Path):
+    """No id mapping => the retry still tells the model, input-side, that
+    the re-run replaces the superseded turns.
+
+    A retry used to get no rewrite and no preamble at all, so with no
+    mapping it silently continued from the old answer. The fallback is
+    the only thing standing between a redo and that, so it is not
+    optional.
+    """
+    pm = ProjectManager(base_path=tmp_path / "projects")
+    session = _new_session(pm, tmp_path)
+    chat = _build_chat_loop(pm=pm, send_responses=["first", "second"])
+    sent_bodies: list[str] = []
+    orig_send = chat.runtime._send_message
+
+    async def _recording_send(self, body=None, trace=None, **kwargs):
+        try:
+            parts = (body or {}).get("parts", [{}])
+            sent_bodies.append(str(parts[0].get("text", "")))
+        except Exception:  # noqa: BLE001
+            pass
+        return await orig_send(body=body, trace=trace, **kwargs)
+
+    chat.runtime._send_message = _recording_send  # type: ignore[assignment]
+
+    await chat.run_turn(session_id=session.id, user_content="hi")
+    user_id = pm.get_session(session.id).messages[0].id
+    await chat.rerun_turn(session_id=session.id, from_message_id=user_id)
+
+    assert len(sent_bodies) == 2
+    assert "[sweave: history rewrite" in sent_bodies[1]
+    new_chat_id = pm.get_session(session.id).messages[2].metadata["delegation_id"]
+    assert _rerun_events(new_chat_id)[0]["history_rewrite"].startswith(
+        "preamble_fallback:"
+    )
 
 
 @pytest.mark.asyncio

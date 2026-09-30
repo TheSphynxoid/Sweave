@@ -1549,3 +1549,50 @@ group below for the traps that REPLACE this one.
    log). Registry snapshots (`GET /api/sessions/{id}/turn`) are
    in-memory only: they cover refreshes of the SAME process, never
    express them as durable state.
+
+## Rerun / edit-and-resend: record vs context (2026-09-27)
+
+1. **A rerun is a REDO in the engine's history, whatever the text did.**
+   `rerun_turn` cuts the provider view at the target's own prompt and
+   everything after it, then sends the (possibly edited) content. The
+   cut used to be gated on `edited` and anchored on the superseded
+   TAIL, so a **retry** never cut at all — it re-posted the same prompt
+   into a session still holding the original prompt, the original
+   answer and the rest of the thread, and continued from the state it
+   was supposed to replace. Two reruns in session
+   `TP-20260927-214744-66d0b7` both logged
+   `history_rewrite: "not_edited"`, `edited: false`,
+   `user_chars: 101` (identical to the original). The edit flavour was
+   wrong too, less visibly: the target's prompt survived, so the
+   replacement landed directly after the superseded ask.
+2. **`metadata["superseded"]` is a RECORD annotation; it changes nothing
+   the model reads.** Context is conversational (DESIGN §2.1), so
+   flagging rows in `messages.jsonl` cannot substitute for cutting the
+   provider session. The two concerns are separate and were conflated:
+   the record keeps every superseded row (that is what the pager flips
+   between, 2026-09-14), the engine cut is what makes it a redo. When
+   changing rerun behaviour, decide which of the two you are changing
+   and assert it separately.
+3. **The target's prompt id belongs to the turn that CONSUMED it**, and
+   the store records that turn on the *assistant* row after the target
+   — a user row carries no `delegation_id`. So the cut anchor is
+   `dep_ids[0]` (first turn at or after the target), whose trace holds
+   exactly the target's prompt because its answer is an assistant
+   message and traces no prompt id. Reaching for the target row's own
+   metadata finds nothing and silently yields `no_mapping`.
+4. **No honest cut point ⇒ preamble fallback, never a tail cut.** If
+   `dep_ids[0]` has no prompt-id mapping, `_rewrite_superseded_history`
+   returns `preamble_fallback:no_mapping` and the rewrite preamble is
+   composed into the sent prompt (input-side, loud). Degrading to
+   "cut at the tail instead" is the exact defect above. The fallback is
+   not optional and not edit-only: before the fix a retry got neither a
+   cut nor a preamble, so with no mapping it was silently wrong.
+5. `rewrite_history_before` drops the **earliest** id in `before_ids`
+   and everything after it, so the list must be oldest-first with the
+   cut anchor first. Pinned by `tests/test_chat_loop.py`
+   (`test_retry_also_cuts_engine_history`,
+   `test_redo_cuts_at_the_target_prompt_not_the_tail`,
+   `test_retry_preamble_fallback_reaches_the_prompt`); the two
+   pre-existing `history_rewrite == "not_edited"` assertions pinned the
+   defect and were inverted, not deleted.
+
