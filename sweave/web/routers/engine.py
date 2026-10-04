@@ -60,6 +60,41 @@ def map_engine_answer(status: str, response: Any) -> str:
     return "once"
 
 
+def _occupant_blocks_slot(occupant: Any, request_id: str) -> bool:
+    """True when a pending occupant owns the slot and is not this ask.
+
+    The one-record-per-delegation slot is owned by
+    :class:`~sweave.runtime.escalation.EscalationStore`; this is the
+    engine endpoint's named projection of that discipline, mirroring
+    ``permission_bridge.resolve_hijack_request``. A pending occupant
+    blocks the claim when it is
+
+    * not a permission ask (a human question / notice owns its slot
+      unconditionally - no-timeout questions can pend for days), or
+    * a permission ask carrying a DIFFERENT ``requestID`` (a stranger's
+      live ask).
+
+    An ID-less permission occupant is a pre-ID-era corpse no live
+    waiter can own, so this ask may reclaim it; a same-``requestID``
+    occupant IS this same ask (``create_or_reuse`` returns it
+    untouched). Pure function, so every caller shares one rule.
+
+    Failing closed is the point: the engine cannot ask a second human
+    question inside one slot, so an occupied slot must REJECT this ask
+    (loop.js turns that into a loud ``permission rejected`` tool
+    failure), never overwrite the stranger's record and never inherit
+    its answer.
+    """
+    if not isinstance(occupant, dict):
+        return False
+    if occupant.get("status") != "pending":
+        return False
+    if occupant.get("kind") != "permission":
+        return True
+    occupant_id = (occupant.get("metadata") or {}).get("requestID")
+    return occupant_id is not None and str(occupant_id) != str(request_id)
+
+
 async def resolve_engine_permission(
     payload: dict[str, Any],
     *,
@@ -85,7 +120,38 @@ async def resolve_engine_permission(
         import uuid as _uuid
 
         request_id = f"eng_{_uuid.uuid4().hex[:10]}"
-        metadata = {**metadata, "requestID": request_id}
+    # One spelling on the record, always: the store's reuse key reads
+    # ``metadata.requestID`` (escalation.py) and the bridge's slot guard
+    # reads the same key. loop.js sends ``requestId``; carrying both
+    # forward under the canonical name means the ask this endpoint
+    # creates is actually the ask ``create_or_reuse`` can recognise -
+    # without it the engine's own re-ask never reuses, and the slot
+    # guard below can never tell "mine" from "a stranger's".
+    metadata = {**metadata, "requestID": request_id}
+    try:
+        occupying = await escalation_store.get(delegation_id=delegation_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("engine_permission: slot read failed: %s", e)
+        return {
+            "status": "error",
+            "reason": "escalation store unreadable",
+            "response": "reject",
+            "delegation_id": delegation_id,
+        }
+    if _occupant_blocks_slot(occupying, request_id):
+        logger.warning(
+            "engine_permission: slot occupied by %s (requestID %s); "
+            "refusing to overwrite for %s",
+            (occupying or {}).get("kind"),
+            ((occupying or {}).get("metadata") or {}).get("requestID"),
+            request_id,
+        )
+        return {
+            "status": "error",
+            "reason": "slot_occupied",
+            "response": "reject",
+            "delegation_id": delegation_id,
+        }
     try:
         rec, _created = await escalation_store.create_or_reuse(
             delegation_id=delegation_id,
@@ -112,15 +178,27 @@ async def resolve_engine_permission(
             "escalation_id": rec.get("escalation_id"),
             "delegation_id": delegation_id,
         }
+    # Blocking mode waits on THIS ask, never on whoever holds the slot:
+    # a bare delegation_id read would resolve on a stranger's answer and
+    # hand this tool call a grant the human never gave (the cross-talk
+    # the slot guard above exists to prevent). The record's own
+    # escalation_id is the identity; a record that changes hands (or
+    # vanishes) breaks the wait and maps fail-closed to reject.
+    esc: dict[str, Any] = {}
     while True:
         await asyncio.sleep(0.5)
         try:
-            esc = (await escalation_store.get(delegation_id=delegation_id)) or {}
-        except Exception:
-            esc = {}
+            candidate = await escalation_store.get(delegation_id=delegation_id)
+        except Exception:  # noqa: BLE001
+            candidate = None
+        if not isinstance(candidate, dict):
+            break  # record gone: fail closed rather than wait on a ghost
+        if candidate.get("escalation_id") != rec.get("escalation_id"):
+            break  # changed hands: this ask was replaced, never assume
+        esc = candidate
         if esc.get("status") != "pending":
             break
-    status = str(esc.get("status", ""))
+    status = str(esc.get("status", "")) if esc else "gone"
     response_value = map_engine_answer(status, esc.get("response"))
     return {
         "status": status,

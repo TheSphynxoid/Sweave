@@ -79,7 +79,17 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/api/mcp/specialists":
             return self._send(200, {"specialists": [{"name": "backend", "description": "Builds APIs"}]})
         if self.path.startswith("/api/delegations/") and self.path.endswith("/escalation"):
-            return self._send(200, dict(STUB["escalation_status"]))
+            rec = dict(STUB["escalation_status"])
+            # Mirror the real EscalationStore.get(): the record comes
+            # back WITH its metadata, and the permission poll is pinned
+            # to its own ask's requestID (sweave.js waitEscalation). The
+            # stub used to answer the poll with an identity-free dict,
+            # which no live store would ever produce for a permission
+            # record (engine.py always stamps requestID).
+            last = STUB["permissions"][-1] if STUB["permissions"] else None
+            if last and last.get("metadata"):
+                rec["metadata"] = last["metadata"]
+            return self._send(200, rec)
         return self._send(404, {"detail": "stub: unknown GET " + self.path})
 
     def do_POST(self):

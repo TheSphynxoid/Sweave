@@ -310,7 +310,31 @@ export async function callListSpecialists() {
     return { ok: false, text: `error: ${e.name || "Error"}: ${e.message}` };
   }
 }
-async function waitEscalation(delegationId, isAborted, signal) {
+// Identity of an escalation record, as the waiter sees it over the
+// GET projection. The store's canonical key is metadata.requestID;
+// loop.js sends metadata.requestId. Both spellings are accepted so a
+// record created by either caller still identifies itself.
+export function escalationRequestId(rec) {
+  if (!rec || typeof rec !== "object") return null;
+  const meta = rec.metadata;
+  if (!meta || typeof meta !== "object") return null;
+  const id = meta.requestID || meta.requestId;
+  return id ? String(id) : null;
+}
+
+/**
+ * Wait for one escalation to settle, optionally pinned to an ask id.
+ *
+ * When ``requestId`` is set, ONLY a record carrying that id can ever
+ * settle the wait. A record that is not this ask (another writer took
+ * the one-record-per-delegation slot) is skipped and the wait
+ * continues -- crucially, a record with NO id does NOT count as ours:
+ * absence of evidence is not identity, and treating it as such is what
+ * let a stranger's answer unblock a gated tool call (the engine
+ * cross-talk this pinning closes). The caller therefore blocks rather
+ * than grants on a slot it can no longer attribute.
+ */
+export async function waitEscalation(delegationId, isAborted, signal, requestId) {
   for (;;) {
     if (isAborted()) throw Object.assign(new Error("aborted"), { code: "aborted" });
     if (signal && signal.aborted) throw Object.assign(new Error("aborted"), { code: "aborted" });
@@ -322,6 +346,10 @@ async function waitEscalation(delegationId, isAborted, signal) {
       if (e && e.code === "aborted") throw e;
       if (signal && signal.aborted) throw Object.assign(new Error("aborted"), { code: "aborted" });
       continue;
+    }
+    if (requestId) {
+      const recId = escalationRequestId(rec);
+      if (recId !== String(requestId)) continue;
     }
     const status = rec && rec.status;
     if (status && status !== "pending") return rec;
@@ -508,8 +536,23 @@ export async function callEnginePermission({ delegationId, question, options, me
   if (created && created.status && created.status !== "pending") {
     return created.response || "reject";
   }
-  const rec = await waitEscalation(delegationId, isAborted, signal);
+  // A refused claim (slot_occupied / unreadable store) is an ERROR, not
+  // a pending ask: there is no record for us to wait on, so waiting
+  // would hang the turn forever. Fail the tool closed instead.
+  if (created && created.status === "error") return "reject";
+  // Poll keyed on THIS ask's requestID (carried in metadata at the
+  // create). waitEscalation ignores a record belonging to another ask,
+  // so a stranger's answer can never unblock this gate.
+  const rec = await waitEscalation(
+    delegationId,
+    isAborted,
+    signal,
+    (metadata && (metadata.requestId || metadata.requestID)) || null
+  );
   if (!rec || rec.status !== "answered") return "reject";
+  // An empty response still means a real answer, and mapPermissionResponse
+  // maps "" to "once"; an UNANSWERED record never reaches here (the
+  // branch above already returned), so this is not a fail-open.
   return rec.response || "once";
 }
 

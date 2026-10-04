@@ -36,25 +36,51 @@ class FakeStore:
         self.responses.setdefault(
             did, {"status": "answered", "response": "allow once"}
         )
-        return {"status": "pending"}, True
+        # Answer with the fields a real EscalationStore.create_or_reuse
+        # returns: the endpoint's blocking wait pins on escalation_id, so
+        # a fake that omits it teaches the test a shape no live store
+        # produces.
+        return {
+            "status": "pending",
+            "escalation_id": "esc-1",
+            "kind": "permission",
+            "metadata": kwargs.get("metadata"),
+        }, True
 
     async def get(self, *, delegation_id: str):
-        return self.responses.get(delegation_id)
+        rec = self.responses.get(delegation_id)
+        if rec is None:
+            return None
+        # Backfill the fields a real EscalationStore.get() always
+        # projects (kind/audience backfill for legacy records, plus
+        # escalation_id). The endpoint reads these: the slot guard
+        # needs kind, the blocking wait pins on escalation_id.
+        out = dict(rec)
+        out.setdefault("kind", "permission")
+        out.setdefault("audience", "human")
+        out.setdefault("escalation_id", "esc-1")
+        return out
 
 
 class FlipStore(FakeStore):
     """Answers after N polls (proves the wait path, fast)."""
 
     def __init__(self, flips_after: int = 2):
-        super().__init__({"d-wait": {"status": "pending"}})
+        super().__init__()
         self.flips_after = flips_after
         self.polls = 0
 
     async def get(self, *, delegation_id: str):
         self.polls += 1
-        if self.polls >= self.flips_after:
-            return {"status": "answered", "response": "allow once"}
-        return {"status": "pending"}
+        answered = self.polls >= self.flips_after
+        # Identity is stable across the flip: the wait pins on
+        # escalation_id, never on the bare delegation_id.
+        return {
+            "status": "answered" if answered else "pending",
+            "response": "allow once" if answered else None,
+            "escalation_id": "esc-1",
+            "kind": "permission",
+        }
 
 
 class BoomStore:
@@ -63,7 +89,6 @@ class BoomStore:
 
     async def get(self, *, delegation_id: str):
         raise RuntimeError("store down")
-
 
 def _payload(**overrides):
     body = {
@@ -175,13 +200,18 @@ class NeverStore:
 
     async def get(self, *, delegation_id: str):
         self.polls += 1
-        return {"status": "pending"}
+        # Same record shape a live store projects on create.
+        return {"status": "pending", "kind": "permission",
+                "escalation_id": "esc-wait-1"}
 
 
 def test_resolve_wait_false_returns_immediately():
     """Incident 2026-09-16: with wait:false the endpoint hands the
     live escalation back at once (no socket held open for minutes)
-    and never polls — the caller waits via GET polling."""
+    and never polls FOR THE ANSWER — the caller waits via
+    GET polling. Exactly one store read happens, and it is the slot
+    guard's pre-claim read (who owns this single slot?), not a wait
+    loop."""
     store = NeverStore()
     out = asyncio.run(
         resolve_engine_permission(
@@ -194,7 +224,8 @@ def test_resolve_wait_false_returns_immediately():
         "escalation_id": "esc-wait-1",
         "delegation_id": "d-1",
     }
-    assert store.polls == 0
+    # One read (the slot guard), never a wait loop.
+    assert store.polls == 1
 
 
 def test_resolve_missing_fields_rejected():
