@@ -24,6 +24,61 @@
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
 ### What Works (Verified - focused gates)
+- ✅ **Security pass landed (2026-10-02)**: audit + live pentest +
+  fixes, all gates green. Live-confirmed before: unauthenticated
+  arbitrary `*.jsonl` read via `%5C` traversal on
+  `/api/delegations/{id}/detail`, unauthenticated spawn/config/fs
+  surface, forgeable + self-answerable escalations, secrets-reachable
+  `GET /api/config`. Fixed: (1) `sweave/security.py` — one
+  identifier-validation owner (`require_safe_identifier` /
+  `require_strict_identifier`) wired into every identifier→path site
+  (traces, projects rmtree, worktrees, escalation files, MCP caller
+  ids, serve logs); `TraceLog.path_for` is the single trace-path
+  writer. (2) `sweave/web/auth.py` — pure-ASGI token gate on every
+  `/api` route + `/ws` (header or SPA cookie; cookie minted only for
+  loopback Hosts; Origin check; 10 MiB body cap); suite opts out via
+  one autouse fixture, `tests/test_api_auth.py` pins the gate;
+  `run.py`/`sweave log` send the header. (3) Secret redaction shared
+  by review bundles AND trace writes (`redact_secrets` moved to
+  `sweave/security.py`; new `json_kv` pattern); `GET /api/config`
+  values redacted. (4) Engine bash/git children get scrubbed env
+  (`scrubEnv` strips `SWEAVE_*`/provider keys); PowerShell pid
+  site int-coerces. (5) AI-side: child outputs labeled untrusted in
+  synthesis, escalation Q/A provenance-labeled
+  (child-authored vs human-supplied), memory header labels recalled
+  claims, orchestrator persona gains untrusted-content discipline.
+  (6) Docs off by default (`SWEAVE_EXPOSE_DOCS=1` opts in); WS
+  subscriber cap 64; constant-time token compare. Deps: pip audit
+  18→0 (pyjwt 2.15, urllib3 2.8, pip 26.2.1); npm prod vuln fixed
+  (`react-router-dom` 6→7 — 504/504 Vitest + build green); vite/
+  vitest major upgrades DEFERRED (dev-only chain: exploits need a
+  running dev/UI server; follow-up). Rulings: `permission_watch.py`
+  `timeout=None` and the `ask_human` no-timeout wait are INTENTIONAL.
+  GOTCHAS §"Security pass (2026-10-02)". Gates: 1,707 pytest,
+  504/504 Vitest, 14/14 `run.py --check` (with token headers), ruff
+  0, live replay: all probed attacks 401/400. NOTE: a server
+  started before 2026-10-02 runs the old surface — restart to pick
+  the fixes up.
+- ✅ **A deferred child inherits its parent's project (2026-10-03)**: found while
+  triaging a "specialists run in the wrong directory" report on session
+  `Sweave-20260927-160116-a03dec`. A chat turn in **Sweave** deferred to
+  `backend-specialist` and the child landed in **EspritMarket**
+  (`project_name="EspritMarket"`, `parent_task_id=chat-3c798a4aa246`), so with
+  `worktree_policy: none` — where the project root *is* the working directory —
+  it spent a whole turn `cd`-ing around an unrelated repo hunting for
+  `sweave-engine/`. Cause: the MCP `defer` tool posts
+  `{task, agent, parent_task_id}` with **no** `project_name`, and
+  `POST /api/v2/tasks` fell back to `state.active_project_name()` — a property
+  of whichever project the *browser* had focused. Pre-existing (that fallback
+  dates to M1.1 step 4) and the same family as the specialist-session leak
+  below: a runtime fact landing on the wrong owner. It also violated a ruling
+  already documented in `job_runner.py` ("never the UI-focused active project —
+  task scope, not focus scope"), and the in-process child submit already
+  inherited from its target, so the HTTP route was the lone outlier. Precedence
+  is now explicit request → parent's project → active project, the last kept for
+  genuinely top-level submits (pinned by two control tests). 4 tests in
+  `tests/test_defer_project_inheritance.py`; detail in GOTCHAS §"Delegation &
+  Session schema" 6.
 - ✅ **A rerun is a redo, retry included (2026-09-27)**: edit-and-resend and
   retry now both cut the engine's history at the target's own prompt and
   everything after it, then send the (possibly edited) content. Found by
@@ -74,10 +129,72 @@
   §"Lifecycle & engine contracts" 25–26. Pinned by
   `tests/test_specialist_session_binding.py` (12 tests). Gates: 1,596
   pytest, 504/504 Vitest, 14/14 `run.py --check`, `npm run build`, ruff 0.
-  **Open follow-up (not this change)**: the DelegationManager loop guard
-  left `backend-specialist` listed as active on a chain after it failed,
-  which blocked the orchestrator's re-defer in the same session — a
-  separate stale-chain-state defect, still to be triaged.
+  ~~Open follow-up~~ **closed 2026-09-30** — the stale-chain-state defect was
+  worse than the note above claimed; see the chain-reservation entry below.
+- ✅ **The chain guard no longer lies — twice over (2026-09-30)**: found by
+  reading the chain root in the 2026-09-18 trace (`submit_task_v2: chain
+  loop_detected rejected ... active=['backend-specialist','reviewer-specialist']`
+  after `backend-specialist` had failed). It reserved a specialist name inside
+  `validate()` and released it only from `JobRunner._transition` — and only for
+  `{done, failed}`. Since a **successful** delegation lands in `review`, success
+  NEVER released, so the orchestrator could defer to a given specialist **once
+  per turn**; the second attempt came back `409 rejected: loop detected` while
+  the specialist sat in review owing the chain nothing. Failure was the
+  well-behaved case. Three defects, not one:
+  (a) **three disagreeing definitions of "settled"** in one process —
+  `JOIN_SETTLED_STATUSES = {done,failed,review}` (the store, "the ONE settled
+  rule"), `record_terminal`'s `{done,failed}`, and `rebuild_chain_state`'s
+  `{queued,running,review}`-as-active; **ruled by the user: `review` is settled**,
+  so the guard now consumes `is_join_settled` — the join's own predicate, no second
+  vocabulary.
+  (b) a reservation could outlive its delegation: `validate` reserved *before* the
+  record existed, so anything raising in between (unknown harness override → 400,
+  a store failure) stranded a target nothing backed. `validate` is now a **pure
+  check** and `commit` — called after the record exists, taking the record
+  `validate` returned so name and tokens cannot drift — is the single writer; the
+  release is `record_settled` (renamed from `record_terminal`, which the ruling
+  made a lie). Reservations are **counted**, not boolean: with `validate` pure,
+  two defers to one agent can interleave before either commits, and a boolean
+  would free the name when the first settled.
+  (c) **the rule was mislabelled and the model was taught wrong.** The check is
+  "is this agent name already engaged on this chain" — a flat per-chain set, not
+  an ancestor walk — so the common refusal is a **busy specialist**, not a cycle,
+  and at the shipped `max_depth=2` the depth cap makes a 3-cycle unreachable
+  before this rule can see it (verified: `A→B→A` returns `depth_exceeded` at 2,
+  `loop_detected` only from 3). **Ruled by the user: option (a) — keep the limit,
+  fix the name.** `LoopDetectedError`/`loop_detected` → **`AgentBusyError`/
+  `specialist_busy`**, the refusal reads `specialist busy: '<name>' already has
+  an unsettled delegation on this chain …`, and the orchestrator charter now says
+  explicitly that it is *not* a loop, that ending the turn and following up later
+  works, and that a settled specialist may be deferred to again. Ancestor cycles
+  remain caught as a corollary. The real cycle check (`target in
+  ancestor_path(parent)`) — which would permit parallel fan-out to one
+  specialist — is deliberately **not** implemented: a specialist's durable
+  conversation is one per (Session, specialist), so two concurrent same-agent
+  delegations would resolve to the SAME engine session and the second would die
+  with `engine_failed_before_work: turn_active` (observed live). It needs the
+  ephemeral-run ruling in `docs/SUBAGENT_TEMPLATES_PLAN.md` first — whose own
+  ruling 2 rejected a spawn path that forks "past the DelegationManager gates",
+  so weakening the gate ahead of that plan would reopen a hole on purpose.
+  Three ChatLoop settle paths that write the store directly (crash cleanup, Stop
+  backstop — both run when the turn body is gone — and `_finalise_turn`, the
+  normal path, added 2026-10-06 after the audit found it was the one path that
+  never released) now release the chain via
+  `_release_chat_chain`, which also bounds the per-turn growth (a chat turn is its
+  own chain root, so nothing else ever freed it). Left standing, honestly: the
+  guard is still **per-process**, so a restart empties it and the check runs
+  against an empty chain until `rebuild_chain_state` is called by hand (zero
+  production callers — it is a repair tool and its docstring now says so, having
+  previously claimed an automatic recovery that never existed). Deriving the
+  active set from the store instead of keeping an in-memory copy is the obvious
+  next simplification, unruled and unbuilt. Gates: **1,609 pytest**, 504/504
+  Vitest, 14/14 `run.py --check`, ruff 0. Pinned by
+  `tests/test_delegation_chain_release.py` (6, incl. a falsification check that
+  the `review` case fails against the old gate) + 3 new in
+  `tests/test_m1_6_step2_delegation_manager.py`; the old expectations that pinned
+  the defect were inverted, not deleted. The rename additionally pins the charter
+  wording (`tests/test_m1_6_step3_orchestrator_wiring.py`) and asserts the refusal
+  text contains no "loop" at the HTTP, MCP and 409-log surfaces.
 - ✅ **Gate hygiene + provider-error truth (2026-09-27)**: the repo is **green
   end to end** — 1,526 pytest, 504/504 Vitest (exit 0, 58/58 files), 14/14
   `run.py --check`, `npm run build`, and **ruff 0 errors** (was 852; config
@@ -2267,6 +2384,75 @@ have been fixed and verified.
 - **`sweave-web/src/pages/chat/reducer.ts` is a fossil pair**: its only importer
   is its own test (`src/pages/__tests__/chat.reducer.test.ts`); the live chat
   runtime is `src/lib/chat/runtime.ts`. Flagged, not touched.
+
+### De-slopification pass (2026-10-09) — audit + classification; fixes deferred where blocked
+
+Plan: `docs/DESLOP_PLAN.md` (self-deleting when done — ruling 2026-10-09: a plan
+documenting a cleanup is itself slop once the cleanup lands). Scope B: dead code +
+swallow triage. Sequencing ruling: **only committed files** — the uncommitted
+security pass (2026-10-02) was never touched by this pass, and its commit is
+still pending (user's/executor's call).
+
+**Landed** (gates: 1,722 pytest, 504/504 Vitest, production build, ruff 0):
+- 7 dead Python defs deleted (zero-ref verified incl. tests; no `__all__`
+  fallback): `_first_str` + `_capped_ks` (`chat/tools.py`), `_explicit_env_key`
+  (`credentials.py`), `_int` (`stats/ledger.py`), `ChildSessionCreate`
+  (`api/projects.py`), `archive_group_entry` (`delegation_archive.py` —
+  superseded by `archive_group_entry_from_records`), `_list_opencode_user_ids_raw`
+  (`specialist_runtime.py` — a leftover "audit helper"). Two docstrings actively
+  claimed consumers that don't exist ("used by tests + the activate-project
+  endpoint", "used at activation time") — the aspirational-comment slop family.
+- Dead UI deleted: `MessageList.tsx` (whole component, zero refs anywhere),
+  `fmtCostShort`, `applyCustomColorChange` (+ its two imports the build gate
+  caught orphaned), `TooltipPrimitive`, `WSEventName`, `ModelConfig`,
+  `generateId` + `debounce` (misplaced in `utils/cn.ts`).
+
+**Skipped — dead but blocked by sequencing:**
+- `sweave-engine/src/retry.js` `isRetryableStatus` — `retry.js` carries
+  uncommitted engine changes. Delete after the security pass commits.
+
+**Fossil pairs found (same family as `reducer.ts` above; flagged, not touched):**
+- `sweave-web/src/components/ProjectSwitcher.tsx` — superseded by the R4.4
+  `ProjectSessionTree` consolidation (`Sidebar.tsx:156` mounts the tree; the
+  switcher's `project-switcher-toggle` testid renders nowhere live). Kept alive
+  only by `foundation-nav.spec.ts` e2e pins + its own tests. Deleting it needs
+  e2e testid surgery and there is no chromium binary locally to verify.
+- `sweave-web/src/components/SessionTree.tsx` — same consolidation: only
+  `ProjectSessionTree` is mounted; `SessionTree` is referenced only by
+  `SessionDeleteConfirm.test.tsx` + the e2e `session-tree*` pins.
+- These two are a **UI-consistency question, not slop to delete silently**: the
+  e2e spec (R4.1-era) asserts dropdown testids the consolidation replaced with
+  project rows (`project-row-*`). Either the e2e spec is stale (update it to the
+  tree's testids) or the switcher UI is genuinely gone from the shell. Needs a
+  machine that can run e2e. **Amendment to the de-slop plan (step 2 narrowed,
+  justified above).**
+
+**Swallow triage — classification only** (77 sites: specialist_runtime 29,
+job_runner 25, chat/loop 23). Fixes are a non-goal of this pass — they land in
+files the uncommitted security pass touched:
+- **Intentional (66):** (a) 54 trace/observability-append swallows — documented
+  policy, observability never fails a turn. Structural note: the same
+  best-effort `_trace` closure is defined 4× locally in `specialist_runtime.py`
+  (~310/323/353/893) instead of one owner — consolidation opportunity, not a
+  defect. (b) 4 cleanup/kill backstops (`raw_cm.__aexit__` ×2, coalescer flush,
+  `kill_parent_turn`) — correctly best-effort. (c) 1 properly-narrowed swallow
+  (`RuntimeError` for the turn-age suffix) — the only one that narrows its
+  except type. (d) 7 binding/persistence swallows — documented best-effort
+  family ("binding persistence never fails a turn"); two have real
+  observability gaps: `specialist_runtime.py:1502` (a failed
+  engine_session_id bind at the send path is invisible — no trace) and
+  `job_runner.py:1911` (a failed `store.update` leaves the persisted record
+  without `worktree_owned` silently).
+- **Defect-adjacent (7):** config-read swallows (`job_runner.py:465/499/504/515`,
+  `chat/loop.py:1563/1569/1574`) — a malformed config silently falls back to
+  DEFAULTS for turn timeout/retries/harness; a typo in `config.yaml` invisibly
+  changes turn behavior. Fix after the security pass commits: keep the
+  fallback, log a warning.
+- **Becomes a defect at Phase B (4):** change-log/snapshot capture swallows
+  (`chat/loop.py:3252/2088/2179/2238`) — harmless now (Phase A records-only,
+  nothing reads the log), but once the readiness query reads the change log a
+  silently-failed capture corrupts readiness. **Phase-B precondition: make
+  capture failures visible before anything reads the change log.**
 
 ### Where M1 stands next (post-M1.3, rulings locked 2026-08-30) — SUPERSEDED
 - ~~**Next plan of record**: `docs/M1_4_5_PLAN.md`~~ — **stale as of 2026-09-27.**
