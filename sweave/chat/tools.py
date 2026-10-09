@@ -180,14 +180,6 @@ def _clip(text: Any, limit: int, marker: str = "…[truncated]") -> str:
 # ---------------------------------------------------------------------------
 
 
-def _first_str(d: dict, *keys: str) -> Any:
-    for k in keys:
-        v = d.get(k)
-        if isinstance(v, str) and v:
-            return v
-    return None
-
-
 def _read_window_from_output(output: Any) -> dict[str, Any] | None:
     """Derive the read window from the pre-structured engine footer.
 
@@ -367,13 +359,6 @@ def build_tool_detail(tool: Any, tool_input: Any, state: dict, output: Any, erro
     except Exception:  # noqa: BLE001 — hot path, garbage never raises
         return out
     return out
-
-
-def _capped_ks(d: dict, keys: tuple[str, ...]) -> bool:
-    for k in keys:
-        if k in d:
-            return True
-    return False
 
 
 def output_excerpt_for(text: Any, limit: int = OUTPUT_EXCERPT_CHARS) -> str | None:

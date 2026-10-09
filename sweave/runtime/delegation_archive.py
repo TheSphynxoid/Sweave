@@ -45,49 +45,6 @@ def slugify_project_name(name: str) -> str:
     return slug or "unnamed"
 
 
-def archive_group_entry(
-    project_name: str,
-    records: list[Delegation],
-    *,
-    workdir: str | None = None,
-) -> dict[str, Any]:
-    """Aggregate one project's archived records into an index row.
-
-    Shape (identical for live-store aggregates and index rows, so the
-    frontend renders them uniformly):
-
-    ``{"project_name", "workdir", "total", "by_status", "by_kind",
-      "archived_at", "last_created_at", "source"}``
-    """
-    by_status: dict[str, int] = {}
-    by_kind: dict[str, int] = {}
-    archived_at: datetime | None = None
-    last_created_at: datetime | None = None
-    for r in records:
-        by_status[r.status] = by_status.get(r.status, 0) + 1
-        by_kind[r.kind] = by_kind.get(r.kind, 0) + 1
-        if r.archived_at is not None and (
-            archived_at is None or r.archived_at < archived_at
-        ):
-            archived_at = r.archived_at
-        if r.created_at is not None and (
-            last_created_at is None or r.created_at > last_created_at
-        ):
-            last_created_at = r.created_at
-    return {
-        "project_name": project_name,
-        "workdir": workdir,
-        "total": len(records),
-        "by_status": by_status,
-        "by_kind": by_kind,
-        "archived_at": archived_at.isoformat() if archived_at else None,
-        "last_created_at": (
-            last_created_at.isoformat() if last_created_at else None
-        ),
-        "source": "store",
-    }
-
-
 class ArchiveIndexStore:
     """Persisted per-project archive aggregates at ``~/.sweave/archived``.
 

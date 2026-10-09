@@ -36,12 +36,6 @@ class MessageCreate:
     expected_revision: int | None = None
 
 
-@dataclass
-class ChildSessionCreate:
-    agent_name: str
-    task: str
-
-
 async def create_project(request: ProjectCreate) -> dict:
     """Create a new project from a folder path."""
     try:

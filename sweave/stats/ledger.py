@@ -58,10 +58,6 @@ def _num(value: Any) -> float:
     return 0.0
 
 
-def _int(value: Any) -> int:
-    return int(_num(value))
-
-
 def _day_of(record: Any) -> str | None:
     created = getattr(record, "created_at", None)
     if isinstance(created, datetime):

@@ -100,15 +100,6 @@ PROVIDER_ENV_KEYS: dict[str, list[str]] = {
 }
 
 
-def _explicit_env_key(provider: str) -> str | None:
-    """The `SWEAVE_ENGINE_KEY_*` override (highest precedence tier)."""
-    mangled = "".join(
-        ch.upper() if ch.isalnum() else "_" for ch in provider
-    )
-    value = os.environ.get(f"SWEAVE_ENGINE_KEY_{mangled}")
-    return value if value else None
-
-
 def credential_source(provider: str, store: CredentialStore) -> str | None:
     """Where a provider's credential would come from today.
 

@@ -2680,28 +2680,6 @@ async def _list_opencode_user_ids(client: Any, session_id: str) -> list[str]:
     return _user_ids_from_listing(data)
 
 
-async def _list_opencode_user_ids_raw(
-    client: Any, base_url: str, session_id: str
-) -> list[str]:
-    """Ordered user ids via an absolute base URL (audit helper)."""
-    try:
-        resp = await client.get(f"{base_url}/session/{session_id}/message")
-        if getattr(resp, "status_code", None) != 200:
-            return []
-        data = resp.json()
-        if isinstance(data, dict):
-            items = data.get("messages", data.get("info", []))
-        else:
-            items = data
-        return [
-            str(m["id"])
-            for m in (_unwrap_msg_row(r) for r in (items or []))
-            if isinstance(m, dict) and m.get("role") == "user" and m.get("id")
-        ]
-    except Exception:  # noqa: BLE001
-        return []
-
-
 async def _list_opencode_msg_ids_raw(
     client: Any, base_url: str, session_id: str
 ) -> list[str]:
