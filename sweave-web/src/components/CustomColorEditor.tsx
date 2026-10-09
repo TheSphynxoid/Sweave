@@ -21,8 +21,6 @@ import {
   hexToRgbTuple,
   resolveThemeTokens,
   rgbTupleToHex,
-  saveActiveTheme,
-  applyThemeToDocument,
 } from "@/lib/theme";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/utils/cn";
@@ -182,15 +180,4 @@ export function CustomColorEditor({
       })}
     </div>
   );
-}
-
-/**
- * Persist + apply a custom-color change. Convenience for the
- * parent switcher: one call handles the side effects of
- * editing a token. Pure helper; the parent still owns the
- * ``ActiveTheme`` state.
- */
-export function applyCustomColorChange(next: ActiveTheme): void {
-  saveActiveTheme(next);
-  applyThemeToDocument(next);
 }

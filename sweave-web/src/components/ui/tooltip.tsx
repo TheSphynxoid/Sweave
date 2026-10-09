@@ -267,9 +267,3 @@ export function TooltipContent({
     document.body
   );
 }
-
-export const TooltipPrimitive = {
-  Provider: TooltipProvider,
-  Trigger: TooltipTrigger,
-  Content: TooltipContent,
-};

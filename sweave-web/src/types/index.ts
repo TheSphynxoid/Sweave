@@ -489,12 +489,6 @@ export interface EscalationRecord {
 
 // ---------- Models + rules + config ----------
 
-export interface ModelConfig {
-  default: string;
-  aliases: string[];
-  provider: string;
-}
-
 export interface ModelsConfig {
   providers: Record<string, string[]>;
   all_models?: string[];

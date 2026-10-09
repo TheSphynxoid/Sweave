@@ -28,16 +28,6 @@
  * envelope and assert on the returned key list.
  */
 
-export type WSEventName =
-  | "project.created"
-  | "project.deleted"
-  | "session.created"
-  | "session.deleted"
-  | "session.renamed"
-  | "session.mode_changed"
-  | "session.undo_changed"
-  | "active_session.changed";
-
 export interface WSEventLike {
   event: string;
   data: Record<string, unknown>;

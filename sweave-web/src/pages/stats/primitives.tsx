@@ -64,11 +64,6 @@ export function costOf(cell: StatsCell): number {
   return est > 0 && !cell.unpriced ? est : 0;
 }
 
-/** Format a USD estimate as a short axis/label string (or "unpriced"). */
-export function fmtCostShort(cell: StatsCell): string {
-  return fmtCost(cell).value;
-}
-
 /** Relative "computed Xs ago" label from the summary's generated_at. */
 export function relativeComputedAt(generatedAt: string, now: Date = new Date()): string {
   const then = new Date(generatedAt).getTime();
