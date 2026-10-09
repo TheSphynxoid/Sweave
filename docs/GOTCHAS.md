@@ -559,6 +559,67 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
 
 ## Delegation & Session schema
 
+0. **"Settled" has exactly one owner, and it includes `review`** (2026-09-30).
+   `is_join_settled` / `JOIN_SETTLED_STATUSES` in `runtime/delegation_store.py` is
+   the single predicate for "this delegation owes the chain nothing": `done`,
+   `failed`, **and `review`**. Use it; never write a status set inline. The chain
+   guard did (`{done, failed}`) and the cost was a lie told to the model: a
+   *successful* delegation lands in `review`, so success never released its
+   reservation, the orchestrator could only defer to a specialist **once per
+   turn**, and the second attempt returned `409 rejected` while the specialist sat
+   in review. Failure released fine — so the leak looked like it was on the error
+   path when it was on the *success* path, and only reproduced when one turn
+   needed the same specialist twice (which is why the review backstop is where it
+   surfaced). Same class: `rebuild_chain_state` treated `{queued, running, review}`
+   as *active*, i.e. the third definition of the same word in the same process.
+   When a rule needs "is this finished?", grep for `is_join_settled` first.
+
+   Companion, and the reason a reservation must never be taken before the record
+   exists: **check, then commit.** `validate()` is a pure check;
+   `DelegationManager.commit(record)` is the only writer of the per-chain
+   reservations, and callers invoke it *after* the delegation record is created.
+   Reserving inside `validate` meant anything raising in the gap (an unknown
+   harness override → 400, a store failure) stranded a target that no delegation
+   ever backed. Reservations are counted per agent, not boolean, because two
+   concurrent defers to one agent can both pass the check before either commits.
+    A chat turn is its own chain root (`chain_root_id` is None on the turn, so
+    children carry the turn's delegation id), and three ChatLoop paths settle the
+    turn by writing the store directly — the crash cleanup, the Stop backstop
+    (both of which run after the turn body is gone), and `_finalise_turn` (the
+    normal path — 2026-10-06 audit: it was the one path that never released, so
+    every ordinarily-completed turn leaked a chain entry for the life of the
+    process) — so they call `ChatLoop._release_chat_chain` instead of
+    `JobRunner._transition`. Miss those
+    and every crashed/cancelled turn leaks a chain entry for the life of the
+    process. Still true after the fix: the guard is per-process, so a restart
+    empties it and `rebuild_chain_state` is a hand-run repair tool with no
+    production caller.
+
+0b. **The chain rule is "one unsettled delegation per specialist per chain", not
+   a cycle check** (2026-09-30 rename, user-ruled). It was `LoopDetectedError` /
+   `loop_detected` / "your target is already in the active chain"; it is now
+   `AgentBusyError` / `specialist_busy` / "already has an unsettled delegation on
+   this chain". The check is a flat per-chain set of engaged agent names, not
+   `target in ancestor_path(parent)`, so the usual refusal is a **busy
+   specialist** — and the old wording taught the orchestrator to "pick another
+   target" for a specialist that was merely working. Ancestor cycles (A→B→A) are
+   still caught, but only as a corollary (an ancestor is unsettled by definition
+   while you run under it). Two facts worth keeping in your head: at the shipped
+   `max_depth=2` the depth cap makes a 3-cycle unreachable *before* this rule can
+   see it (verified: `depth_exceeded` at 2, `specialist_busy` only from 3), so
+   this rule was in practice a concurrency limit; and it forbids **parallel
+   fan-out to one specialist**, which is *not* a cycle. Do not "fix" that by
+   walking ancestors without reading this: a specialist's durable conversation is
+   one per `(Session, specialist)` (`Session.specialist_sessions`, keyed by name
+   alone), so two concurrent same-agent delegations resolve to the SAME engine
+   session and the second dies with `engine_failed_before_work: turn_active`
+   (seen live). Parallel fan-out needs per-run conversations first — the
+   ephemeral-run ruling in `docs/SUBAGENT_TEMPLATES_PLAN.md`, still unlocked —
+   and that plan's ruling 2 explicitly refused a spawn path forking "past the
+   DelegationManager gates", so loosening the gate ahead of it reopens a hole on
+   purpose. Also beware the word collision: the *engine's* doom-loop guard and
+   R6's "learned loop guard" are unrelated features — do not rename those.
+
 1. **Schema-version field gate** (M1.7 + M1.9). `test_v3_field_set_includes_all_m1_1_plus_m1_6_fields`
    in `tests/test_delegation_store.py` pins the public Delegation field set — any new
    field requires bumping `SCHEMA_VERSION` in `runtime/delegation_store.py` AND adding
@@ -614,6 +675,28 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
    Passing the worktree as `project_dir` drops that root and asks permission for
    the agent's own workspace. Direct `edit`/`write` also carries an explicit
    `write_scope`; widening the read scope must not widen writes to the main checkout.
+6. **A deferred child's project comes from its PARENT, never from the active
+   project** (incident 2026-10-03, session `Sweave-20260927-160116-a03dec`).
+   The MCP `defer` tool posts `{task, agent, parent_task_id}` and **no**
+   `project_name`, and `POST /api/v2/tasks` used to fall back to
+   `state.active_project_name()` — a property of whichever project the
+   BROWSER had focused. A chat turn in Sweave deferred to
+   `backend-specialist` and the child was filed under EspritMarket
+   (`project_name="EspritMarket"`, `parent_task_id=chat-3c798a4aa246`), so with
+   `worktree_policy: none` — where the project root *is* the working directory —
+   the specialist spent an entire turn `cd`-ing around an unrelated repo looking
+   for `sweave-engine/`. Precedence is now: explicit request → parent's project
+   → active project (the last only for a genuinely top-level submit). This
+   violated a ruling already written down in `job_runner.py`: *"the factory MUST
+   resolve against the delegation's own project, never the UI-focused active
+   project (task scope, not focus scope)"* — check that comment before adding
+   another `active_project_name()` fallback. The in-process child submit
+   (`ChatLoop._backstop_uncovered_reviews`) already inherited from its target, so
+   the HTTP route was the lone outlier. Same family as the 2026-09-27
+   specialist-session leak: a runtime fact landing on the wrong owner.
+   Pinned by `tests/test_defer_project_inheritance.py` (4 tests, incl. the two
+   controls that keep the active-project fallback for top-level submits and an
+   explicit pin winning).
 
 ## Lifecycle & engine contracts
 
@@ -1595,4 +1678,96 @@ group below for the traps that REPLACE this one.
    `test_retry_preamble_fallback_reaches_the_prompt`); the two
    pre-existing `history_rewrite == "not_edited"` assertions pinned the
    defect and were inverted, not deleted.
+
+
+## Security pass (2026-10-02)
+
+Triggers: touching identifier-to-path flows, the API auth model, trace
+writes, or subprocess env in the engine.
+
+1. **Identifiers are validated before they become paths** - owner:
+   `sweave/security.py` (`require_safe_identifier` = lenient, blocks
+   traversal/`..`/separators/`:`/leading `-`/reserved names;
+   `require_strict_identifier` = slug charset for machine ids).
+   Starlette path params pass `%5C` (backslash) and absolute paths
+   through untouched - forward-slash traversal 404s, backslash
+   traversal used to READ arbitrary `*.jsonl` via
+   `/api/delegations/{id}/detail` (live-confirmed, now 400). The trace
+   path shape has ONE writer: `TraceLog.path_for`; `detail_view` and
+   `read_trace` are projections of it. New identifier-to-path sites
+   call the validators - never interpolate a caller string into a
+   path first.
+ 2. **`/api/*` and `/ws` require the MCP token** (owner:
+    `sweave/web/auth.py`, pure-ASGI - covers websocket scopes too).
+    Header `X-Sweave-MCP-Token` (CLI, engine sidecar, run.py) or the
+    `sweave_auth` cookie (SPA; minted only for loopback-shaped Hosts -
+    a DNS-rebound Host must never receive Set-Cookie). `/api/version`
+    is the single public smoke probe. The pytest suite disables the
+    gate via ONE autouse fixture (`tests/conftest.py
+    _api_auth_disabled`); `tests/test_api_auth.py` pins the enabled
+    behaviour. Scripts that hit the API directly must send the header
+    (see run.py / `sweave log` for the pattern). There is no config
+    switch for auth - by design (a config-controlled auth is a rule
+    violated on purpose).
+    **Dev mode** (2026-10-02 incident, "stays reconnecting"): Vite
+    serves the page, so the backend never serves `/` and never mints
+    the cookie - every proxied call 401'd and the WS badge looped.
+    Fix: the Vite dev proxy authenticates like every other internal
+    client - `vite.config.ts` reads `~/.sweave/mcp_token` at boot and
+    injects the header on `proxyReq` + `proxyReqWs` (restart Vite
+    after rotating the token). SECOND TRAP found while fixing it:
+    Vite resolves `vite.config.js` BEFORE `vite.config.ts` - a stale
+    compiled `vite.config.js` (debris from a one-off 2026-09-10
+    compile, since deleted) was silently shadowing every edit to the
+    `.ts`; config changes "not applying" under Vite/vitest = check for
+    a shadowing sibling first.
+3. **Trace writes are secret-redacted** (`redact_secrets`, moved to
+   `sweave/security.py` from review_bundle - ONE primitive, two
+   consumers). The `json_kv` pattern catches `"api_key": "value"`
+   inside serialized lines; `tokens_used`/`tokens` keys must NOT match
+   (regression-pinned in `tests/test_security_secrets.py`). If a trace
+   assertion needs a literal secret-shaped string, expect
+   `[REDACTED:...]`. This is the *destructive* Phase-1 boundary
+   (right for traces: forensic persistence, no round-trip value).
+   R4.4 step 5 (secret tag-and-vault for MEMORY) is the
+   *non-destructive* sibling - vault + `[SECRET:...]` tag, value
+   resolvable locally - and MUST extend this same pattern table in
+   `sweave/security.py` (regex layer) rather than hand-rolling a
+   second detector. Entropy + the LLM classifier layer + the vault +
+   pin-local enforcement are R4.4's to build; nothing of the vault
+   shipped in the 2026-10-02 pass.
+4. **`GET /api/config` redacts values** (`redact_secret_values`) -
+   keys survive, values become `[REDACTED]`. The UI never read them
+   (Settings reads /api/models, /api/rules, /api/harnesses).
+5. **Engine bash/git children get a scrubbed env** (`scrubEnv` in
+   `sweave-engine/src/tools.js`): keys matching
+   `^SWEAVE_|_API_KEY$|_TOKEN$|_SECRET$|_PASSWORD$` are stripped so
+   `env` output cannot carry the MCP token/provider keys into the
+   transcript. The engine process itself keeps them (its own fetches
+   read `process.env` in-process). If a test/engine flow needs a key
+   inside a bash child, that is a design smell - route it through a
+   tool instead.
+6. **Docs are off by default** (`SWEAVE_EXPOSE_DOCS=1` opts in);
+   unmatched non-API paths fall into the SPA catch-all, so `/docs`
+   serves the shell, and `/openapi.json` is a real 404.
+7. `permission_watch.py`'s `httpx timeout=None` is INTENTIONAL
+   (user ruling 2026-10-02): the permission wait has no deadline by
+   design. Same for the `ask_human` no-timeout poll. Do not "fix"
+   these into timeouts.
+
+## Running the gates in this environment (2026-10-09)
+
+1. **The full pytest suite takes ~14-15 minutes and a direct long
+   run gets killed** by the shell harness mid-run
+   (`Unknown: ChildProcess.kill`, twice reproduced). Run it through
+   an isolated subprocess wrapper instead:
+   `python -c "import subprocess,sys; r=subprocess.run([sys.executable,'-m','pytest','tests/','-q','--tb=no'],capture_output=True,text=True)"`.
+   Single-file runs are unaffected (fast, fine directly).
+2. **The `.sweave` snapshot store contains full repo copies**
+   (`snap_*/files/...`) and prunes nothing by name: a repo-wide
+   scan/grep that only prunes `.git`/`.worktrees`/`node_modules`
+   will walk it, double every count, and read stale copies as if
+   they were source. Prune `.sweave` in any repo-wide scan. A
+   scan timeout on this repo is the snapshot store until proven
+   otherwise (C1: it was, twice, in the de-slop session).
 
