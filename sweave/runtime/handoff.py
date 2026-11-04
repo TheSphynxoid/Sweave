@@ -1,19 +1,39 @@
 """Session handoff behaviour.
 
-This module owns handoff behaviour: the policy resolver here, and
-HandoffService (Task 4) which will drive hand-offs and reports.
+This module owns handoff behaviour: the policy resolver, and
+HandoffService, the single writer of the handoff link (``target_session_id``
+/ ``Session.handoff_of``), the report and its seen state. Entry points
+(HTTP, MCP, engine tools, composer) only call the service.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 
-from sweave.runtime.handoff_types import DEFAULT_HANDOFF_POLICY, HANDOFF_POLICIES
+from sweave.runtime.delegation_store import Delegation
+from sweave.runtime.handoff_types import (
+    DEFAULT_HANDOFF_POLICY,
+    HANDOFF_DEPTH_CAP,
+    HANDOFF_KIND,
+    HANDOFF_POLICIES,
+    REPORTED_BY,
+    HandoffArtifact,
+    HandoffReport,
+)
 
 if TYPE_CHECKING:
     from sweave.config.manager import ConfigManager
-    from sweave.projects import Session
+    from sweave.projects import ProjectManager, Session
+    from sweave.runtime.delegation_store import PerProjectDelegationStores
+    from sweave.runtime.escalation import EscalationStore
+
+logger = logging.getLogger(__name__)
 
 
 def resolve_handoff_policy(
@@ -32,3 +52,311 @@ def resolve_handoff_policy(
         return config_manager.get_for_project(project_dir).routing.handoff_policy
     policy = config_manager.get().routing.handoff_policy
     return policy or DEFAULT_HANDOFF_POLICY
+
+
+@dataclass
+class HandoffOutcome:
+    status: Literal["queued", "escalated", "rejected"]
+    delegation_id: str | None = None
+    target_session_id: str | None = None
+    reason: str | None = None
+
+
+def _rejected(reason: str, delegation_id: str | None = None) -> HandoffOutcome:
+    return HandoffOutcome("rejected", delegation_id, None, f"rejected: {reason}")
+
+
+class HandoffService:
+    """Create, approve, report, abandon and deliver session handoffs.
+
+    Records live in the origin session's project delegation store; the
+    target session T is created in the same project. The first turn of T
+    runs as a background task (never awaited here: the caller may hold the
+    origin's turn lock) and its outcome never touches the handoff record.
+    """
+
+    def __init__(
+        self,
+        *,
+        project_manager: ProjectManager,
+        delegation_stores: PerProjectDelegationStores,
+        escalation_store: EscalationStore,
+        config_manager: ConfigManager,
+        start_turn: Callable[[str, str], Awaitable[Any]],
+        publish: Callable[[str, dict], Awaitable[None]],
+        traces_dir: Path | None = None,
+    ) -> None:
+        self._pm = project_manager
+        self._stores = delegation_stores
+        self._escalations = escalation_store
+        self._config = config_manager
+        self._start_turn = start_turn
+        self._publish = publish
+        self._traces_dir = traces_dir
+        # Strong refs so a fire-and-forget first turn is not garbage-collected.
+        self._tasks: set[asyncio.Task] = set()
+
+    # ---- lookup ---------------------------------------------------------
+
+    async def _find(self, delegation_id: str) -> tuple[Any, Delegation] | None:
+        for project in self._pm.list_projects():
+            store = await self._stores.for_project(Path(project.path))
+            rec = store.get(delegation_id)
+            if rec is not None and rec.kind == HANDOFF_KIND:
+                return store, rec
+        return None
+
+    async def _depth(self, session: Session) -> int:
+        depth = 0
+        seen: set[str] = set()
+        while session.handoff_of and session.id not in seen:
+            seen.add(session.id)
+            depth += 1
+            found = await self._find(session.handoff_of)
+            parent = (
+                self._pm.get_session_meta(found[1].parent_session_id or "") if found else None
+            )
+            if parent is None:
+                break
+            session = parent
+        return depth
+
+    # ---- create / approve -----------------------------------------------
+
+    async def create(
+        self,
+        *,
+        origin_session_id: str,
+        brief: str,
+        title: str | None,
+        mode: str | None,
+        initiator: Literal["human", "orchestrator"],
+        reason: str | None = None,
+        caller_delegation_id: str | None = None,
+    ) -> HandoffOutcome:
+        from sweave.projects import SESSION_MODES
+
+        origin = self._pm.get_session_meta(origin_session_id)
+        if origin is None:
+            return _rejected("origin session no longer exists")
+        if not brief or not brief.strip():
+            return _rejected("empty brief")
+        if mode is not None and mode not in SESSION_MODES:
+            return _rejected(f"unknown mode {mode!r}")
+        if await self._depth(origin) >= HANDOFF_DEPTH_CAP:
+            return _rejected("handoff depth limit")
+        project = self._pm.get_project(origin.project_name)
+        project_dir = Path(project.path) if project is not None else None
+        policy = "auto"
+        if initiator == "orchestrator":
+            policy = resolve_handoff_policy(origin, self._config, project_dir)
+            if policy == "disabled":
+                return _rejected("handoff disabled by policy")
+        if project_dir is None:
+            return _rejected("origin project no longer exists")
+        store = await self._stores.for_project(project_dir)
+        rec = Delegation(
+            agent="orchestrator",
+            task=brief,
+            status="queued",
+            kind=HANDOFF_KIND,
+            parent_session_id=origin.id,
+            parent_task_id=caller_delegation_id,
+            project_name=origin.project_name,
+        )
+        if policy == "confirm":
+            await store.add(rec)
+            await self._escalations.create(
+                delegation_id=rec.delegation_id,
+                question=(
+                    f"Orchestrator wants to hand off: {brief[:200]}"
+                    f" — reason: {reason or 'none given'}"
+                ),
+                options=["approve", "decline"],
+                kind="question",
+                audience="human",
+                metadata={"handoff": True},
+            )
+            return HandoffOutcome("escalated", rec.delegation_id, None, None)
+        return await self._launch(store, rec, origin, title=title, mode=mode, add=True)
+
+    async def approve(self, delegation_id: str) -> HandoffOutcome:
+        found = await self._find(delegation_id)
+        if found is None:
+            return _rejected("unknown handoff")
+        store, rec = found
+        if rec.status != "queued" or rec.target_session_id:
+            return _rejected("not awaiting approval", delegation_id)
+        origin = self._pm.get_session_meta(rec.parent_session_id or "")
+        if origin is None:
+            return _rejected("origin session no longer exists", delegation_id)
+        return await self._launch(store, rec, origin, title=None, mode=None, add=False)
+
+    async def _launch(
+        self, store: Any, rec: Delegation, origin: Session, *,
+        title: str | None, mode: str | None, add: bool,
+    ) -> HandoffOutcome:
+        name = (title or "").strip() or f"Handoff: {rec.task.strip()[:40]}"
+        target = self._pm.create_session(origin.project_name, name)
+        target.handoff_of = rec.delegation_id
+        if mode is not None:
+            target.mode = mode
+        self._pm.save_session(target)
+        rec.target_session_id = target.id
+        rec.status = "running"
+        rec.started_at = datetime.now()
+        if add:
+            await store.add(rec)
+        else:
+            await store.update(
+                rec.delegation_id, target_session_id=target.id, status="running",
+                started_at=rec.started_at,
+            )
+        task = asyncio.create_task(self._run_first_turn(target.id, rec.task))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return HandoffOutcome("queued", rec.delegation_id, target.id, None)
+
+    async def _run_first_turn(self, session_id: str, brief: str) -> None:
+        # The handoff record stays "running" whatever happens here: T is a
+        # normal session the human can retry in.
+        try:
+            await self._start_turn(session_id, brief)
+        except Exception:  # noqa: BLE001
+            logger.exception("handoff: first turn of target session %s failed", session_id)
+
+    # ---- report / abandon -----------------------------------------------
+
+    async def report(
+        self, *, delegation_id: str, fields: dict, reported_by: Literal["orchestrator", "human"]
+    ) -> HandoffOutcome:
+        found = await self._find(delegation_id)
+        if found is None:
+            return _rejected("unknown handoff")
+        store, rec = found
+        tid = rec.target_session_id
+        if rec.report is not None:
+            return _rejected("already reported", delegation_id)
+        if rec.status != "running":
+            return _rejected("not running", delegation_id)
+        if reported_by not in REPORTED_BY:
+            return _rejected(f"reported_by {reported_by!r} is not one of {', '.join(REPORTED_BY)}")
+        problem = HandoffReport.validate(fields)
+        if problem:
+            return _rejected(problem, delegation_id)
+        origin = self._pm.get_session_meta(rec.parent_session_id or "")
+        if origin is None:
+            return _rejected("origin session no longer exists", delegation_id)
+        report = HandoffReport(
+            status=fields["status"],
+            summary=fields["summary"],
+            outcomes=list(fields.get("outcomes") or []),
+            artifacts=[
+                a if isinstance(a, HandoffArtifact) else HandoffArtifact.from_dict(a)
+                for a in fields.get("artifacts") or []
+            ],
+            open_questions=list(fields.get("open_questions") or []),
+            cost=self._rollup_cost(store, tid),
+            reported_by=reported_by,
+        )
+        await self._deliver(store, rec, origin.id, report, status="review")
+        return HandoffOutcome("queued", delegation_id, tid, None)
+
+    async def report_for_session(
+        self, *, target_session_id: str, fields: dict, reported_by: str
+    ) -> HandoffOutcome:
+        target = self._pm.get_session_meta(target_session_id)
+        if target is None or not target.handoff_of:
+            return _rejected("session was not started by a handoff")
+        return await self.report(
+            delegation_id=target.handoff_of,
+            fields=fields,
+            reported_by=reported_by,  # type: ignore[arg-type]
+        )
+
+    async def abandon(self, delegation_id: str, reason: str) -> None:
+        found = await self._find(delegation_id)
+        if found is None:
+            return
+        store, rec = found
+        if rec.report is not None:
+            return
+        report = HandoffReport(
+            status="abandoned", summary=reason, reported_by="human",
+            cost=self._rollup_cost(store, rec.target_session_id),
+        )
+        await self._deliver(store, rec, rec.parent_session_id, report, status="failed")
+
+    async def _deliver(
+        self, store: Any, rec: Delegation, origin_id: str | None,
+        report: HandoffReport, *, status: str,
+    ) -> None:
+        try:
+            fields: dict[str, Any] = {"report": report, "status": status}
+            if status == "failed":
+                fields["completed_at"] = datetime.now()
+            await store.update(rec.delegation_id, **fields)
+            origin = self._pm.get_session_meta(origin_id) if origin_id else None
+            if origin is not None:
+                self._pm.append_message(
+                    origin.id, "system", report.summary,
+                    metadata={"handoff_report": rec.delegation_id},
+                )
+                await self._publish(
+                    "handoff.reported",
+                    {"session_id": origin.id, "delegation_id": rec.delegation_id},
+                )
+        except Exception:
+            logger.exception("handoff: delivering report for %s failed", rec.delegation_id)
+            raise
+
+    def _rollup_cost(self, store: Any, target_session_id: str | None) -> dict[str, Any]:
+        """Tokens and price of T's chat turns via the session-usage fold."""
+        from sweave.stats.ledger import default_tokens_reader
+        from sweave.stats.session_usage import build_session_usage
+
+        if not target_session_id:
+            return {"tokens": 0, "price": None}
+        chats = [
+            d for d in store.list()
+            if d.kind == "chat" and d.parent_session_id == target_session_id
+        ]
+        try:
+            usage = build_session_usage(
+                target_session_id, chats,
+                tokens_reader=lambda did: default_tokens_reader(did, trace_dir=self._traces_dir),
+                meta_reader=lambda _m: self._config.get_model_meta() or {},
+                trace_dir=self._traces_dir,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("handoff: cost rollup for %s failed", target_session_id, exc_info=True)
+            return {"tokens": 0, "price": None}
+        tokens = usage["tokens"]
+        price = usage["price"]
+        return {
+            "tokens": int(tokens["input"] + tokens["output"]),
+            "price": None if price["unpriced"] else float(price["estimated_cost"]),
+        }
+
+    # ---- delivery to the origin's next turn -----------------------------
+
+    def unseen_reports(self, session_id: str) -> list[Delegation]:
+        out: list[Delegation] = []
+        for project in self._pm.list_projects():
+            store = self._stores.for_project_now(Path(project.path))
+            out.extend(
+                d for d in store.list()
+                if d.kind == HANDOFF_KIND
+                and d.parent_session_id == session_id
+                and d.report is not None
+                and d.report_seen_at is None
+            )
+        return out
+
+    async def mark_seen(self, delegation_ids: list[str]) -> None:
+        now = datetime.now()
+        for did in delegation_ids:
+            found = await self._find(did)
+            if found is None or found[1].report_seen_at is not None:
+                continue
+            await found[0].update(did, report_seen_at=now)

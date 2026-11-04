@@ -606,6 +606,22 @@ async def lifespan(app: FastAPI):
     if state.chat_loop is not None:
         state.chat_loop.escalation_store = state.escalation_store
 
+    # Session handoff: built once the loop and escalation store exist.
+    # The first turn of a handoff target runs through the normal chat path.
+    from sweave.runtime.handoff import HandoffService
+
+    state.handoff_service = HandoffService(
+        project_manager=project_manager,
+        delegation_stores=state.delegation_stores,
+        escalation_store=state.escalation_store,
+        config_manager=config_manager,
+        start_turn=lambda sid, text: state.chat_loop.run_turn(
+            session_id=sid, user_content=text
+        ),
+        publish=state.publish,
+        traces_dir=state.traces_dir,
+    )
+
     app.state.app_state = state
     logger.info(
         "AppState built; %d dynamic agents loaded; JobRunner ready "

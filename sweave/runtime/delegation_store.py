@@ -927,6 +927,15 @@ class PerProjectDelegationStores:
                 self._stores[key] = existing
             return existing
 
+    def for_project_now(self, project_dir: Path) -> DelegationStore:
+        """Synchronous :meth:`for_project` (no await points, so no race)."""
+        key = str(Path(project_dir).resolve())
+        store = self._stores.get(key)
+        if store is None:
+            store = DelegationStore(project_dir)
+            self._stores[key] = store
+        return store
+
     def known_projects(self) -> list[str]:
         return list(self._stores.keys())
 
