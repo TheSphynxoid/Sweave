@@ -1459,3 +1459,51 @@ async def test_direct_mode_passes_project_root_to_runtime_permission_scope(tmp_p
     loaded = pm.get_session(session.id)
     assert seen[0]["worktree_path"] == Path(loaded.direct_worktree_path)
     assert seen[0]["project_dir"] == tmp_path
+
+
+@pytest.mark.asyncio
+async def test_direct_mode_task_id_survives_the_worktree_gate(tmp_path: Path):
+    """2026-10-06 regression: the strict worktree gate
+    (``_validate_worktree_ids``) rejected the direct task_id for any
+    project whose name carries non-ASCII characters (legal per
+    ``require_safe_identifier`` — session ids embed project names) or
+    pushes the id past its 128-char cap: every direct turn on such a
+    project failed with ``UnsafeIdentifier`` before any work ran."""
+    from sweave.workspace.manager import _validate_worktree_ids
+
+    pm = ProjectManager(base_path=tmp_path / "projects")
+    pm.create_project("Café 试算", path=tmp_path)
+    session = pm.create_session("Café 试算", session_name="s1")
+    chat = _build_chat_loop(pm=pm, send_responses=["done", "done"])
+    factory, calls = fake_worktree_manager_factory()
+    chat.direct_worktree_manager_factory = lambda project_dir, project_name: factory(
+        str(project_dir / ".worktrees"), project_dir
+    )
+
+    async def capture_send(self, body=None, trace=None, on_chunk=None,
+                           on_reasoning=None, **kwargs):
+        if on_chunk is not None:
+            on_chunk("done")
+        return "done"
+
+    chat.runtime._send_message = capture_send  # type: ignore[assignment]
+
+    pm.set_session_mode(session.id, "direct")
+    result = await chat.run_turn(session_id=session.id, user_content="make the change")
+    assert result["content"] == "done"
+    assert len(calls["created"]) == 1
+    # The production gate every worktree id must pass.
+    _validate_worktree_ids(calls["created"][0][0], "orchestrator")
+
+    # A long project name must survive too: the slug is capped and
+    # uniqueness is kept by the digest of the full session id.
+    long_dir = tmp_path / "long"
+    long_dir.mkdir()
+    pm.create_project("p" * 200, path=long_dir)
+    session2 = pm.create_session("p" * 200, session_name="s2")
+    pm.set_session_mode(session2.id, "direct")
+    result2 = await chat.run_turn(session_id=session2.id, user_content="more")
+    assert result2["content"] == "done"
+    assert len(calls["created"]) == 2
+    _validate_worktree_ids(calls["created"][1][0], "orchestrator")
+    assert calls["created"][1][0] != calls["created"][0][0]

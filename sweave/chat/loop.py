@@ -47,6 +47,7 @@ submissions only).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import uuid
 from collections.abc import Callable
@@ -69,6 +70,7 @@ from sweave.runtime.delegation_store import (
 )
 from sweave.runtime.specialist_runtime import SpecialistRuntime, write_policy_for_mode
 from sweave.runtime.specialist_store import Specialist
+from sweave.security import slugify
 from sweave.workspace.snapshots import (
     DEFAULT_LEDGER_BYTE_BUDGET,
     SnapshotBudgetExceeded,
@@ -273,6 +275,30 @@ def _build_review_task(target: Any, request: dict[str, Any]) -> str:
         f"references in your final summary. Commit nothing, merge "
         f"nothing — review only."
     )
+
+
+def direct_worktree_task_id(session_id: str) -> str:
+    """The strict-slug worktree task id for a chat session's direct
+    workspace.
+
+    Session ids embed the project name (``{project}-{ts}-{hex}``,
+    :meth:`sweave.projects.ProjectManager.create_session`), and project
+    names may be any path-safe human name — non-ASCII and long both
+    legal per ``require_safe_identifier``. Worktree ids, though, must
+    pass ``require_strict_identifier`` (``[A-Za-z0-9._-]``, ≤128) —
+    the one gate every worktree path, branch name and git argv element
+    goes through. So: slug via the shared primitive (non-ASCII
+    collapses, length capped), then a short digest of the FULL session
+    id, so a truncated slug can never collide with another session
+    from the same long-named project. (2026-10-06 audit: the old
+    inline slug kept Unicode alnum characters uncapped and was
+    rejected by the gate — every direct turn on such a project failed
+    with ``UnsafeIdentifier`` before any work ran.)
+    """
+    raw = str(session_id)
+    slug = slugify(raw, field="session_id", max_len=100)
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+    return f"direct-{slug}-{digest}"
 
 
 class ChatLoop:
@@ -951,10 +977,7 @@ class ChatLoop:
         if factory is None:
             raise RuntimeError("direct mode has no worktree manager")
         manager = factory(project_dir, session.project_name)
-        task_id = "direct-" + "".join(
-            ch if ch.isalnum() or ch in "-_" else "-"
-            for ch in str(session.id)
-        )
+        task_id = direct_worktree_task_id(str(session.id))
         creator = getattr(manager, "async_create_worktree", None)
         if callable(creator):
             info = await creator(task_id, "orchestrator")
