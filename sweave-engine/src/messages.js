@@ -251,6 +251,7 @@ export async function providerMessagesStream({
   signal,
   onToken,
   onReasoning,
+  onChunk,
   // First-party Anthropic-native endpoints (thinkingmachines tinker)
   // authenticate like Anthropic itself. Gateway-family endpoints
   // keep Bearer. The flag rides resolveProvider — transports never
@@ -372,6 +373,7 @@ export async function providerMessagesStream({
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    if (onChunk) onChunk();
     buf += decoder.decode(value, { stream: true });
     let idx;
     while ((idx = buf.indexOf("\n")) !== -1) {

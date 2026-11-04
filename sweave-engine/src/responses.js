@@ -93,6 +93,7 @@ export async function providerResponsesStream({
   signal,
   onToken,
   onReasoning,
+  onChunk,
 }) {
   // Reasoning-effort request from the model's +variant suffix (agent
   // parity with the opencode harness, which sends variant natively).
@@ -116,6 +117,7 @@ export async function providerResponsesStream({
       signal,
       onToken,
       onReasoning,
+      onChunk,
       reasoning: reasoningParam(stripReasoning),
     });
   try {
@@ -166,6 +168,7 @@ async function providerResponsesAttempt({
   signal,
   onToken,
   onReasoning,
+  onChunk,
   reasoning,
 }) {
   const resp = await fetch(`${baseURL}/responses`, {
@@ -213,6 +216,7 @@ async function providerResponsesAttempt({
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (onChunk) onChunk();
       buf += decoder.decode(value, { stream: true });
       let idx;
       while ((idx = buf.indexOf("\n")) !== -1) {

@@ -84,6 +84,28 @@ const NO_PROGRESS_LIMIT = 5;
 // failure-volume trip + the supervisor bound them. Starting
 // point, tunable.
 const NO_PROGRESS_BURST_SECONDS = 120;
+// Empty-step guard (2026-10-05, EspritMarket-20261002-114256-77b487).
+// A provider step that returns no tool calls AND no text AND no
+// reasoning is not a completion — it is a severed stream. `stepCalls
+// .length === 0` alone cannot tell those apart, so the turn used to
+// resolve as a SUCCESS with `error: null` and only the previous
+// steps' narration as its output (4 live occurrences, the newest three
+// all in that one session). Retrying is free here: an empty step
+// appends nothing to history and runs no tool, so the replay is
+// clean. Bounded because a deterministic blank (a gateway body the SSE
+// parser drops) would otherwise loop forever; on exhaustion the turn
+// fails LOUD with a handoffPayload, like every other trip path.
+const EMPTY_STEP_RETRIES = 3;
+// Per-attempt silence bound, in ms. This is NOT a turn-length cap and
+// not a cost cap: it bounds how long the socket may deliver NOTHING
+// mid-stream. The engine had no such bound, so a gateway that accepted
+// the connection and went quiet held `reader.read()` for as long as
+// the upstream cared to keep the socket — 420s, 400s and 153s observed
+// — with no error for the retry layer to act on (it is a 200).
+// 120s sits far above any productive gap between real steps (~10s) and
+// far below the stalls it exists to break. Override per run with
+// `provider_idle_timeout_ms` (0 disables).
+const PROVIDER_IDLE_TIMEOUT_MS = 120000;
 
 function approxTokens(text) {
   if (!text) return 0;
@@ -172,7 +194,7 @@ export function needsLoop(body) {
   return false;
 }
 
-async function providerStream({ baseURL, key, provider, modelId, modelVariant, flavor, anthropicAuth, sessionId, messages, defs, signal, onToken, onReasoning, onToolDelta, maxRetries, logPrefix }) {
+async function providerStream({ baseURL, key, provider, modelId, modelVariant, flavor, anthropicAuth, sessionId, messages, defs, signal, onToken, onReasoning, onToolDelta, maxRetries, logPrefix, idleTimeoutMs }) {
   // `messages` is flavor-appropriate input (chat messages or Responses
   // input items — the caller maps history for the resolved flavor).
   // Both transports return { text, calls: [{id, name, args}], usage }.
@@ -183,49 +205,60 @@ async function providerStream({ baseURL, key, provider, modelId, modelVariant, f
   // before a mid-stream cut were already forwarded — a retry replays
   // the prefix live, but the returned (persisted) text is exactly the
   // final attempt's. Auth/bad-request/context errors never retry.
+  //
+  // Idle guard: each attempt also carries its OWN silence bound. A
+  // stall is invisible from here by construction — the fetch returned
+  // 200, so the transport is parked in `reader.read()` with nothing to
+  // fail on, and it used to sit there until the gateway reaped the
+  // socket (420s / 400s / 153s observed). The child controller exists
+  // only to unblock that read; the outer `signal` (user stop, shutdown)
+  // still aborts it, and an outer abort is reported as an abort, never
+  // as a stall.
+  const idleMs = Number.isFinite(idleTimeoutMs) ? idleTimeoutMs : PROVIDER_IDLE_TIMEOUT_MS;
   const runOnce = async () => {
-    if (flavor === "responses") {
-      return providerResponsesStream({
-        baseURL,
-        key,
-        modelId,
-        modelVariant,
-        sessionId,
-        input: messages,
-        defs,
-        signal,
-        onToken,
-        onReasoning,
-      });
+    const ac = new AbortController();
+    const onOuterAbort = () => ac.abort();
+    if (signal) {
+      if (signal.aborted) throw Object.assign(new Error("aborted"), { code: "aborted" });
+      signal.addEventListener("abort", onOuterAbort, { once: true });
     }
-    if (flavor === "messages") {
-      return providerMessagesStream({
-        baseURL,
-        key,
-        modelId,
-        modelVariant,
-        anthropicAuth,
-        sessionId,
-        input: messages,
-        defs,
-        signal,
-        onToken,
-        onReasoning,
-      });
+    let idleTimer = null;
+    let stalled = false;
+    // Armed on every socket read, not on every recognised delta: a
+    // body the SSE parser drops frame-by-frame must still count as
+    // traffic, or a 200-streaming-garbage provider looks identical to
+    // a dead one (the b4bd827b7207 shape).
+    const armIdle = () => {
+      if (!(idleMs > 0)) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        stalled = true;
+        ac.abort();
+      }, idleMs);
+      if (typeof idleTimer.unref === "function") idleTimer.unref();
+    };
+    const shared = { baseURL, key, modelId, modelVariant, sessionId, defs, onToken, onReasoning, onChunk: armIdle, signal: ac.signal };
+    try {
+      armIdle();
+      if (flavor === "responses") {
+        return await providerResponsesStream({ ...shared, input: messages });
+      }
+      if (flavor === "messages") {
+        return await providerMessagesStream({ ...shared, anthropicAuth, input: messages });
+      }
+      return await providerChatStream({ ...shared, provider, messages });
+    } catch (err) {
+      if (stalled) {
+        // Retryable-shaped on purpose: the abort above is OUR doing, so
+        // reporting it raw would read as a terminal AbortError and skip
+        // the backoff the stall actually deserves.
+        throw new Error(`provider stream stalled: no bytes for ${Math.round(idleMs / 1000)}s`);
+      }
+      throw err;
+    } finally {
+      if (idleTimer) clearTimeout(idleTimer);
+      if (signal) signal.removeEventListener("abort", onOuterAbort);
     }
-    return providerChatStream({
-      baseURL,
-      key,
-      provider,
-      modelId,
-      modelVariant,
-      sessionId,
-      messages,
-      defs,
-      signal,
-      onToken,
-      onReasoning,
-    });
   };
   return withProviderRetry(runOnce, {
     maxRetries: maxRetries ?? DEFAULT_MAX_RETRIES,
@@ -240,7 +273,7 @@ async function providerStream({ baseURL, key, provider, modelId, modelVariant, f
   });
 }
 
-async function providerChatStream({ baseURL, key, provider, modelId, modelVariant, sessionId, messages, defs, signal, onToken, onReasoning, onToolDelta }) {
+async function providerChatStream({ baseURL, key, provider, modelId, modelVariant, sessionId, messages, defs, signal, onToken, onReasoning, onToolDelta, onChunk }) {
   // Reasoning-effort request from the model's +variant suffix (agent
   // parity with the opencode harness). `none` sends nothing (thinking
   // not requested); otherwise the value rides verbatim as
@@ -309,6 +342,7 @@ async function providerChatStream({ baseURL, key, provider, modelId, modelVarian
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    if (onChunk) onChunk();
     buf += decoder.decode(value, { stream: true });
     let idx;
     while ((idx = buf.indexOf("\n")) !== -1) {
@@ -619,6 +653,9 @@ export async function runLoop(loopCtx) {
   let noProgressStreak = 0;
   let streakStart = 0;
   let failedIters = 0;
+  // Consecutive blank provider steps (2026-10-05 empty-step guard).
+  // Reset by the first step that produces anything.
+  let emptySteps = 0;
   let toolCallCount = 0;
   // Last failing tool's error text (capped) for the resumption
   // handoff: a keep/stop follow-up (or human) resumes from the
@@ -717,6 +754,7 @@ export async function runLoop(loopCtx) {
       },
       maxRetries: body.max_retries,
       logPrefix: `sweave-engine:${session.id}`,
+      idleTimeoutMs: body.provider_idle_timeout_ms,
     });
     stepText = stepResult.text;
     stepCalls = stepResult.calls;
@@ -747,7 +785,39 @@ export async function runLoop(loopCtx) {
     totalOut += outTok;
     totalReason += reasonTok;
     totalCacheRead += cacheReadTok;
-    finalText = stepText;
+    // Never let a blank step erase the last real answer: the retry
+    // below can end the turn, and the handoff should carry the text
+    // the turn actually produced, not "".
+    if (stepText) finalText = stepText;
+
+    // Empty step (2026-10-05): no tool call, no text, no reasoning —
+    // the provider returned nothing at all. Not a completion. Retried
+    // here (free: nothing appended, no tool run) and tripped LOUD
+    // below once the budget is spent, because a deterministic blank
+    // would otherwise spin to the iteration ceiling.
+    const stepIsEmpty = stepCalls.length === 0 && !stepText && !stepReasoning;
+    if (stepIsEmpty) {
+      emptySteps += 1;
+      noteToolError(
+        `empty provider step: no text, no reasoning, no tool call` +
+          (stepUsage ? " (usage reported)" : " (no usage)"),
+      );
+      emit({
+        event: "step.boundary",
+        reason: "empty",
+        cost: 0,
+        tokens: { input: inTok, output: outTok, reasoning: reasonTok, cache: { read: stepUsage?.prompt_tokens_details?.cached_tokens || 0, write: 0 } },
+      });
+      if (emptySteps > EMPTY_STEP_RETRIES) {
+        emit(handoffPayload("empty_step"));
+        throw Object.assign(
+          new Error(`provider returned ${emptySteps} consecutive empty steps (no text, no reasoning, no tool call) — partial work is kept; a keep/stop question may follow (keep continues the same session), else re-dispatch with narrower scope`),
+          { code: "empty_step" },
+        );
+      }
+      continue;
+    }
+    emptySteps = 0;
 
     if (stepCalls.length === 0) {
       emit({
