@@ -49,7 +49,7 @@ from sweave.runtime.delegation_store import (
     in_join_set,
     is_ceiling_trip_error,
     is_join_settled,
-    read_handoff,
+    read_resume_note,
 )
 from sweave.runtime.review_bundle import (
     build_review_bundle,
@@ -1638,12 +1638,12 @@ class JobRunner:
                 # overwrite a live ask.
                 return "bypass"
         else:
-            handoff = read_handoff(trace)
+            resume_note = read_resume_note(trace)
             try:
                 await store.create(
                     delegation_id=delegation.delegation_id,
                     question=ceiling_question_text(
-                        delegation.agent, handoff
+                        delegation.agent, resume_note
                     ),
                     options=list(SOFT_LIMIT_OPTIONS),
                     kind="question",
@@ -1666,8 +1666,8 @@ class JobRunner:
                 "turn_ceiling_asked",
                 {
                     "reason": "max_steps",
-                    "iterations": handoff.get("iterations"),
-                    "tool_calls": handoff.get("toolCalls"),
+                    "iterations": resume_note.get("iterations"),
+                    "tool_calls": resume_note.get("toolCalls"),
                 },
             )
         verdict = await self._await_soft_verdict(delegation)

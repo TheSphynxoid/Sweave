@@ -161,12 +161,12 @@ def is_ceiling_trip_error(error_text: Any | None) -> bool:
     return "max_steps" in error_text and "max loop iterations" in error_text
 
 
-def read_handoff(trace: Any, reason: str = "max_steps") -> dict[str, Any]:
+def read_resume_note(trace: Any, reason: str = "max_steps") -> dict[str, Any]:
     """Best-effort: the latest ``step.boundary`` handoff payload for
     *reason* from the trace file behind *trace* (a ``TraceLog`` or
     duck-typed double with ``delegation_id`` / ``base_dir``), or {}.
 
-    The handoff (iterations + tool calls + files touched) is what a
+    The resume note (iterations + tool calls + files touched) is what a
     keep/stop question quotes so the human decides on evidence, and
     what a continuation turn resumes from. Never raises: callers
     fall back to generic question text.
@@ -187,20 +187,20 @@ def read_handoff(trace: Any, reason: str = "max_steps") -> dict[str, Any]:
             and event.get("event") == "step.boundary"
             and event.get("reason") == reason
         ):
-            handoff = event.get("handoff")
-            return dict(handoff) if isinstance(handoff, dict) else {}
+            payload = event.get("handoff")
+            return dict(payload) if isinstance(payload, dict) else {}
     return {}
 
 
-def ceiling_question_text(agent_name: str, handoff: dict[str, Any]) -> str:
+def ceiling_question_text(agent_name: str, resume_note: dict[str, Any]) -> str:
     """Keep/stop question text for an iteration-ceiling hold.
 
-    Quotes the handoff (iterations + tool calls + files) so the
+    Quotes the resume note (iterations + tool calls + files) so the
     human decides on evidence. Shared by the runner and chat
     conversions — one wording, one card.
     """
-    iterations = handoff.get("iterations")
-    tool_calls = handoff.get("toolCalls")
+    iterations = resume_note.get("iterations")
+    tool_calls = resume_note.get("toolCalls")
     if isinstance(iterations, int) and iterations > 0:
         detail = (
             f"reached the iteration ceiling "
@@ -209,7 +209,7 @@ def ceiling_question_text(agent_name: str, handoff: dict[str, Any]) -> str:
         )
     else:
         detail = "reached the iteration ceiling"
-    files = handoff.get("filesTouched") or []
+    files = resume_note.get("filesTouched") or []
     files_bit = (
         f" Files touched so far: {', '.join(str(f) for f in files[:8])}."
         if isinstance(files, list) and files

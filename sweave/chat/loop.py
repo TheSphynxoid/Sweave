@@ -66,7 +66,7 @@ from sweave.runtime.delegation_store import (
     PerProjectDelegationStores,
     in_join_set,
     is_join_settled,
-    read_handoff,
+    read_resume_note,
 )
 from sweave.runtime.specialist_runtime import SpecialistRuntime, write_policy_for_mode
 from sweave.runtime.specialist_store import Specialist
@@ -1408,7 +1408,7 @@ class ChatLoop:
         from sweave.runtime.delegation_store import (
             ceiling_question_text,
             is_ceiling_trip_error,
-            read_handoff,
+            read_resume_note,
         )
 
         if not is_ceiling_trip_error(error_text):
@@ -1426,12 +1426,12 @@ class ChatLoop:
         else:
             from sweave.runtime.job_runner import SOFT_LIMIT_OPTIONS
 
-            handoff = read_handoff(trace)
+            resume_note = read_resume_note(trace)
             try:
                 await store.create(
                     delegation_id=delegation_id,
                     question=ceiling_question_text(
-                        "orchestrator", handoff
+                        "orchestrator", resume_note
                     ),
                     options=list(SOFT_LIMIT_OPTIONS),
                     kind="question",
@@ -1450,8 +1450,8 @@ class ChatLoop:
                     "turn_ceiling_asked",
                     {
                         "reason": "max_steps",
-                        "iterations": handoff.get("iterations"),
-                        "tool_calls": handoff.get("toolCalls"),
+                        "iterations": resume_note.get("iterations"),
+                        "tool_calls": resume_note.get("toolCalls"),
                     },
                 )
             except Exception:  # noqa: BLE001
@@ -3687,7 +3687,7 @@ class ChatLoop:
             if first_turn_text.startswith("[chat error:"):
                 # Soft cap (2026-09-16): an iteration-ceiling trip
                 # asks instead of failing. Keep runs a continuation
-                # turn in the SAME session (handoff resume note —
+                # turn in the SAME session (resume note —
                 # history intact, no restart) and the turn proceeds
                 # below as if the first turn had succeeded; stop
                 # keeps today's failure path.
@@ -3697,11 +3697,11 @@ class ChatLoop:
                     error_text=first_turn_text,
                 )
                 if ceiling_verdict == "keep":
-                    handoff = read_handoff(trace)
-                    iterations = handoff.get("iterations")
+                    resume_note = read_resume_note(trace)
+                    iterations = resume_note.get("iterations")
                     summary = (
                         f"after {iterations} iterations "
-                        f"({handoff.get('toolCalls')} tool calls)"
+                        f"({resume_note.get('toolCalls')} tool calls)"
                         if isinstance(iterations, int)
                         else "at the iteration ceiling"
                     )
@@ -3733,7 +3733,7 @@ class ChatLoop:
                     )
                     trace.append(
                         "turn_ceiling_keep_rerun",
-                        {"iterations": handoff.get("iterations")},
+                        {"iterations": resume_note.get("iterations")},
                     )
             if first_turn_text.startswith("[chat error:"):
                 if delegation.delegation_id in self._cancel_requested:
@@ -3941,21 +3941,21 @@ class ChatLoop:
             # M2.1 follow-up §A step 3 (backend half): empty join set
             # with still-running fire-and-forget children. The
             # synthesis turn would otherwise see an empty result set
-            # that reads as a stall, so a server-built handoff note
+            # that reads as a stall, so a server-built skip note
             # names the running children + the settle-time delivery
             # contract (the wait_set_scoped event above is the audit
             # record; this is the orchestrator-facing half).
-            handoff_note: str | None = None
+            skip_note: str | None = None
             if not children:
-                from sweave.chat.synthesis import fire_and_forget_handoff
+                from sweave.chat.synthesis import fire_and_forget_skip_note
 
                 skipped = [
                     r for r in store.list()
                     if r.parent_task_id == delegation.delegation_id
                     and not in_join_set(r)
                 ]
-                handoff_note = fire_and_forget_handoff(skipped)
-                if handoff_note is not None:
+                skip_note = fire_and_forget_skip_note(skipped)
+                if skip_note is not None:
                     try:
                         trace.append(
                             "handoff_note",
@@ -3987,8 +3987,8 @@ class ChatLoop:
             extra_sections: list[str] = []
             if escalation_note is not None:
                 extra_sections.append(escalation_note)
-            if handoff_note is not None:
-                extra_sections.append(handoff_note)
+            if skip_note is not None:
+                extra_sections.append(skip_note)
             if self.escalation_store is not None and children:
                 for child in children:
                     try:

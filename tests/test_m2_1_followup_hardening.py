@@ -724,10 +724,10 @@ async def test_promote_keeps_flag_with_pending_question(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# M2.1 follow-up §A step 3 (backend half): synthesis handoff note.
+# M2.1 follow-up §A step 3 (backend half): synthesis skip note.
 #
 # When the wait-set join is empty but fire-and-forget children are
-# still running, the synthesis turn must carry a server-built handoff
+# still running, the synthesis turn must carry a server-built skip
 # note naming them — otherwise the orchestrator sees an empty result
 # set that reads as a stall (and, pre-prompt-rule, promised
 # follow-ups the machinery cannot keep). Step-2 audit note: the
@@ -737,17 +737,17 @@ async def test_promote_keeps_flag_with_pending_question(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def test_handoff_note_none_without_skipped():
+def test_skip_note_none_without_skipped():
     """No fire-and-forget children → no note (leaf fast path unchanged)."""
-    from sweave.chat.synthesis import fire_and_forget_handoff
+    from sweave.chat.synthesis import fire_and_forget_skip_note
 
-    assert fire_and_forget_handoff([]) is None
+    assert fire_and_forget_skip_note([]) is None
 
 
-def test_handoff_note_none_when_skipped_all_settled():
-    """Skipped children that already settled need no handoff — they
+def test_skip_note_none_when_skipped_all_settled():
+    """Skipped children that already settled need no skip note — they
     sit in the Children lane with their results; nothing is running."""
-    from sweave.chat.synthesis import fire_and_forget_handoff
+    from sweave.chat.synthesis import fire_and_forget_skip_note
     from sweave.runtime.delegation_store import Delegation
 
     skipped = [
@@ -755,13 +755,13 @@ def test_handoff_note_none_when_skipped_all_settled():
         Delegation(agent="w2", task="b", status="review"),
         Delegation(agent="w3", task="c", status="failed"),
     ]
-    assert fire_and_forget_handoff(skipped) is None
+    assert fire_and_forget_skip_note(skipped) is None
 
 
-def test_handoff_note_names_running_children():
+def test_skip_note_names_running_children():
     """Running fire-and-forget children are named (agent + task) with
     the settle-time delivery contract and the no-promises rule."""
-    from sweave.chat.synthesis import fire_and_forget_handoff
+    from sweave.chat.synthesis import fire_and_forget_skip_note
     from sweave.runtime.delegation_store import Delegation
 
     skipped = [
@@ -771,7 +771,7 @@ def test_handoff_note_names_running_children():
                    status="queued"),
         Delegation(agent="old", task="finished work", status="done"),
     ]
-    note = fire_and_forget_handoff(skipped)
+    note = fire_and_forget_skip_note(skipped)
     assert note is not None
     assert "worker" in note and "build the widget" in note
     assert "scout" in note and "probe the api" in note
@@ -780,14 +780,14 @@ def test_handoff_note_names_running_children():
     assert "do not promise" in note
 
 
-def test_handoff_note_truncates_long_tasks():
+def test_skip_note_truncates_long_tasks():
     """Task snippet rule: 140 chars (the TurnDelegations snippet
     precedent), pinned with an ellipsis marker."""
-    from sweave.chat.synthesis import fire_and_forget_handoff
+    from sweave.chat.synthesis import fire_and_forget_skip_note
     from sweave.runtime.delegation_store import Delegation
 
     long_task = "x" * 300
-    note = fire_and_forget_handoff(
+    note = fire_and_forget_skip_note(
         [Delegation(agent="w", task=long_task, status="running")]
     )
     assert note is not None
@@ -795,13 +795,13 @@ def test_handoff_note_truncates_long_tasks():
     assert "…" in note
 
 
-def _handoff_chat_loop(pm, stores, runtime, capture: list):
-    """ChatLoop wiring for the handoff tests (self-contained mirror
+def _skip_note_chat_loop(pm, stores, runtime, capture: list):
+    """ChatLoop wiring for the skip-note tests (self-contained mirror
     of the M1.7 pipeline seam — deliberately not imported)."""
     from sweave.chat.loop import ChatLoop
 
     factories = {
-        "orchestrator": _handoff_orchestrator(),
+        "orchestrator": _skip_note_orchestrator(),
     }
 
     def resolver(name):
@@ -822,7 +822,7 @@ def _handoff_chat_loop(pm, stores, runtime, capture: list):
     )
 
 
-def _handoff_orchestrator():
+def _skip_note_orchestrator():
     from sweave.runtime.specialist_store import Specialist
 
     return Specialist(
@@ -836,11 +836,11 @@ def _handoff_orchestrator():
 
 
 @pytest.mark.asyncio
-async def test_synthesis_carries_handoff_for_running_fire_and_forget(
+async def test_synthesis_carries_skip_note_for_running_fire_and_forget(
     tmp_path: Path,
 ):
     """Wiring: a running fire-and-forget child present at scan time
-    (empty join set) lands a handoff note in the synthesis-turn
+    (empty join set) lands a skip note in the synthesis-turn
     message the orchestrator sees."""
     import re
 
@@ -878,7 +878,7 @@ async def test_synthesis_carries_handoff_for_running_fire_and_forget(
         return "turn closed on what is known"
 
     runtime._send_message = fake_send  # type: ignore[assignment]
-    chat = _handoff_chat_loop(pm, stores, runtime, messages)
+    chat = _skip_note_chat_loop(pm, stores, runtime, messages)
 
     result = await chat.run_turn(session_id=session.id, user_content="go")
     assert result["role"] == "assistant"
@@ -889,11 +889,11 @@ async def test_synthesis_carries_handoff_for_running_fire_and_forget(
 
 
 @pytest.mark.asyncio
-async def test_synthesis_omits_handoff_when_fire_and_forget_settled(
+async def test_synthesis_omits_skip_note_when_fire_and_forget_settled(
     tmp_path: Path,
 ):
     """Control: a settled fire-and-forget child (empty join set)
-    produces no handoff note — nothing is running."""
+    produces no skip note — nothing is running."""
     import re
 
     from sweave.projects import ProjectManager
@@ -928,7 +928,7 @@ async def test_synthesis_omits_handoff_when_fire_and_forget_settled(
         return "turn closed"
 
     runtime._send_message = fake_send  # type: ignore[assignment]
-    chat = _handoff_chat_loop(pm, stores, runtime, messages)
+    chat = _skip_note_chat_loop(pm, stores, runtime, messages)
 
     await chat.run_turn(session_id=session.id, user_content="go")
     assert len(messages) == 2, messages
