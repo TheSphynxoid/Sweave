@@ -386,12 +386,6 @@ async def submit_task_v2(
         routed_agent = agent
         routed_model = model
 
-    # Project pin: explicit request wins, else fall back to the active
-    # project so the runner can file the record correctly.
-    project_name = request.project_name
-    if project_name is None:
-        project_name = state.active_project_name()
-
     # M1.6 step 2: deferral chain validation. When ``parent_task_id`` is
     # set, the new delegation is a child; the DelegationManager enforces
     # depth / loop / budget before we hand off to the JobRunner. The
@@ -456,6 +450,29 @@ async def submit_task_v2(
             raise HTTPException(409, f"rejected: {e}") from e
     else:
         new_delegation = None
+
+    # Project pin, in precedence order: an explicit request, else the
+    # PARENT's project, else the active project.
+    #
+    # The middle term is the fix (incident 2026-10-03, session
+    # Sweave-20260927-160116-a03dec): the MCP ``defer`` tool posts
+    # {task, agent, parent_task_id} and no project_name, so the child
+    # used to inherit ``state.active_project_name()`` — a property of
+    # whichever project the BROWSER had focused. A chat turn in Sweave
+    # deferred to backend-specialist and the child was filed under
+    # EspritMarket, so with worktree_policy "none" (where the project
+    # root IS the working directory) the specialist spent its whole turn
+    # in an unrelated repo. The active project is still the right
+    # default for a genuinely top-level submit; it must never decide
+    # where a CHILD is filed, because a chain lives in exactly one
+    # project. Placed after the parent lookup so ``parent`` is in hand —
+    # ordering, not new logic.
+    project_name = request.project_name
+    if project_name is None:
+        if parent is not None and parent.project_name:
+            project_name = parent.project_name
+        else:
+            project_name = state.active_project_name()
 
     delegation = await state.job_runner.submit(
         agent=agent,
