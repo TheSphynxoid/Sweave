@@ -59,6 +59,7 @@ import asyncio
 import json
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -726,7 +727,9 @@ class DelegationStore:
     *separate* in-process asyncio lock for status-transition atomicity.
     Two locks is fine: the registry lock serialises *disk writes* (so
     we don't fsync-stomp), the store lock serialises *in-memory state*
-    (so :meth:`update` is a compare-and-set under contention).
+    (so :meth:`update` applies fields atomically, and :meth:`update_if`
+    is a true compare-and-set: its precondition is checked under the
+    same lock that applies the change).
 
     Crash recovery: a partial/truncated JSON file is loaded as
     ``{"delegations": []}`` with a warning logged; the API never 500s
@@ -813,6 +816,31 @@ class DelegationStore:
         async with self._lock:
             rec = self._records.get(delegation_id)
             if rec is None:
+                return None
+            if "status" in fields and fields["status"] not in VALID_STATUSES:
+                raise ValueError(f"invalid status: {fields['status']!r}")
+            for k, v in fields.items():
+                if hasattr(rec, k):
+                    setattr(rec, k, v)
+            rec.updated_at = _now()
+            await self._persist()
+            return rec
+
+    async def update_if(
+        self,
+        delegation_id: str,
+        expect: Callable[[Delegation], bool],
+        **fields: Any,
+    ) -> Delegation | None:
+        """Compare-and-set: apply *fields* only if ``expect(record)`` holds.
+
+        ``expect`` runs under the store lock, so two racing callers cannot
+        both see the old state. Returns the updated record, or None when
+        the id is unknown or the precondition failed (nothing written).
+        """
+        async with self._lock:
+            rec = self._records.get(delegation_id)
+            if rec is None or not expect(rec):
                 return None
             if "status" in fields and fields["status"] not in VALID_STATUSES:
                 raise ValueError(f"invalid status: {fields['status']!r}")

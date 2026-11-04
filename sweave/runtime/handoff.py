@@ -175,7 +175,11 @@ class HandoffService:
                 options=["approve", "decline"],
                 kind="question",
                 audience="human",
-                metadata={"handoff": True},
+                metadata={
+                    "handoff": True,
+                    **({"title": title} if title else {}),
+                    **({"mode": mode} if mode else {}),
+                },
             )
             return HandoffOutcome("escalated", rec.delegation_id, None, None)
         return await self._launch(store, rec, origin, title=title, mode=mode, add=True)
@@ -190,7 +194,12 @@ class HandoffService:
         origin = self._pm.get_session_meta(rec.parent_session_id or "")
         if origin is None:
             return _rejected("origin session no longer exists", delegation_id)
-        return await self._launch(store, rec, origin, title=None, mode=None, add=False)
+        # The title/mode the orchestrator asked for ride on the escalation.
+        esc = await self._escalations.get(delegation_id=delegation_id)
+        meta = (esc or {}).get("metadata") or {}
+        return await self._launch(
+            store, rec, origin, title=meta.get("title"), mode=meta.get("mode"), add=False
+        )
 
     async def _launch(
         self, store: Any, rec: Delegation, origin: Session, *,
@@ -202,16 +211,21 @@ class HandoffService:
         if mode is not None:
             target.mode = mode
         self._pm.save_session(target)
-        rec.target_session_id = target.id
-        rec.status = "running"
-        rec.started_at = datetime.now()
+        started = datetime.now()
         if add:
+            rec.target_session_id = target.id
+            rec.status = "running"
+            rec.started_at = started
             await store.add(rec)
         else:
-            await store.update(
-                rec.delegation_id, target_session_id=target.id, status="running",
-                started_at=rec.started_at,
+            won = await store.update_if(
+                rec.delegation_id,
+                lambda r: r.status == "queued" and not r.target_session_id,
+                target_session_id=target.id, status="running", started_at=started,
             )
+            if won is None:  # a racing approve already launched it
+                self._pm.delete_session(target.id)
+                return _rejected("not awaiting approval", rec.delegation_id)
         task = asyncio.create_task(self._run_first_turn(target.id, rec.task))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -259,7 +273,8 @@ class HandoffService:
             cost=self._rollup_cost(store, tid),
             reported_by=reported_by,
         )
-        await self._deliver(store, rec, origin.id, report, status="review")
+        if not await self._deliver(store, rec, origin.id, report, status="review"):
+            return _rejected("already reported", delegation_id)
         return HandoffOutcome("queued", delegation_id, tid, None)
 
     async def report_for_session(
@@ -279,8 +294,6 @@ class HandoffService:
         if found is None:
             return
         store, rec = found
-        if rec.report is not None:
-            return
         report = HandoffReport(
             status="abandoned", summary=reason, reported_by="human",
             cost=self._rollup_cost(store, rec.target_session_id),
@@ -290,12 +303,22 @@ class HandoffService:
     async def _deliver(
         self, store: Any, rec: Delegation, origin_id: str | None,
         report: HandoffReport, *, status: str,
-    ) -> None:
+    ) -> bool:
+        """Write the report atomically; False when another writer got there first."""
         try:
             fields: dict[str, Any] = {"report": report, "status": status}
             if status == "failed":
                 fields["completed_at"] = datetime.now()
-            await store.update(rec.delegation_id, **fields)
+            # One report per handoff: claim it under the store lock.
+            won = await store.update_if(
+                rec.delegation_id,
+                lambda r: r.report is None
+                and r.status == ("running" if status == "review" else r.status)
+                and r.status in ("queued", "running"),
+                **fields,
+            )
+            if won is None:
+                return False
             origin = self._pm.get_session_meta(origin_id) if origin_id else None
             if origin is not None:
                 self._pm.append_message(
@@ -306,6 +329,7 @@ class HandoffService:
                     "handoff.reported",
                     {"session_id": origin.id, "delegation_id": rec.delegation_id},
                 )
+            return True
         except Exception:
             logger.exception("handoff: delivering report for %s failed", rec.delegation_id)
             raise

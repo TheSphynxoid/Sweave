@@ -143,14 +143,14 @@ async def test_confirm_policy_files_escalation_and_leaves_record_queued(tmp_path
     env = Env(tmp_path)
     origin = env.origin(policy="confirm")
     out = await env.svc.create(
-        origin_session_id=origin.id, brief="big job", title=None, mode=None,
+        origin_session_id=origin.id, brief="big job", title="Big one", mode="direct",
         initiator="orchestrator", reason="too long",
     )
     assert out.status == "escalated"
     d = await env.record(out.delegation_id)
     assert d.status == "queued" and d.target_session_id is None
     esc = env.escalations._records[d.delegation_id]
-    assert esc["metadata"] == {"handoff": True}
+    assert esc["metadata"] == {"handoff": True, "title": "Big one", "mode": "direct"}
     assert esc["options"] == ["approve", "decline"]
     assert esc["question"] == "Orchestrator wants to hand off: big job — reason: too long"
     assert env.turns == []
@@ -160,7 +160,9 @@ async def test_confirm_policy_files_escalation_and_leaves_record_queued(tmp_path
     assert approved.status == "queued" and approved.target_session_id
     d = await env.record(d.delegation_id)
     assert d.status == "running"
-    assert env.pm.get_session(d.target_session_id).handoff_of == d.delegation_id
+    t = env.pm.get_session(d.target_session_id)
+    assert t.handoff_of == d.delegation_id
+    assert (t.name, t.mode) == ("Big one", "direct")
     assert env.turns == [(d.target_session_id, "big job")]
     again = await env.svc.approve(d.delegation_id)
     assert again.status == "rejected"
@@ -307,3 +309,60 @@ async def test_report_cost_rolls_up_target_chat_turns(tmp_path):
     d = await env.record(out.delegation_id)
     assert d.report.cost["tokens"] == 120
     assert d.report.cost["price"] is None  # no rates for x/y: never invented
+
+
+async def _hold_lock_then(env: Env, coros):
+    """Run *coros* concurrently while another writer holds the store lock."""
+    store = await env.stores.for_project(env.proj_dir)
+    async with store._lock:
+        tasks = [asyncio.ensure_future(c) for c in coros]
+        await asyncio.sleep(0.05)  # every contender is parked at/before the lock
+    return await asyncio.gather(*tasks)
+
+
+async def test_concurrent_reports_accept_exactly_one(tmp_path):
+    env = Env(tmp_path)
+    origin, out = await _running(env)
+    results = await _hold_lock_then(env, [
+        env.svc.report(delegation_id=out.delegation_id, fields=dict(REPORT),
+                       reported_by="human")
+        for _ in range(2)
+    ])
+    assert sorted(r.status for r in results) == ["queued", "rejected"]
+    assert [r.reason for r in results if r.status == "rejected"] == [
+        "rejected: already reported"
+    ]
+    systems = [m for m in env.pm.get_session(origin.id).messages if m.role == "system"]
+    assert len(systems) == 1
+    assert [e for e, _ in env.events].count("handoff.reported") == 1
+
+
+async def test_report_racing_abandon_has_one_winner(tmp_path):
+    env = Env(tmp_path)
+    origin, out = await _running(env)
+    await _hold_lock_then(env, [
+        env.svc.report(delegation_id=out.delegation_id, fields=dict(REPORT),
+                       reported_by="human"),
+        env.svc.abandon(out.delegation_id, "cancelled"),
+    ])
+    d = await env.record(out.delegation_id)
+    systems = [m for m in env.pm.get_session(origin.id).messages if m.role == "system"]
+    assert len(systems) == 1
+    assert [e for e, _ in env.events].count("handoff.reported") == 1
+    assert d.report is not None and systems[0].content == d.report.summary
+
+
+async def test_concurrent_approvals_launch_once(tmp_path):
+    env = Env(tmp_path)
+    origin = env.origin(policy="confirm")
+    out = await env.svc.create(
+        origin_session_id=origin.id, brief="job", title=None, mode=None,
+        initiator="orchestrator",
+    )
+    a, b = await asyncio.gather(
+        env.svc.approve(out.delegation_id), env.svc.approve(out.delegation_id)
+    )
+    await env.drain()
+    assert sorted([a.status, b.status]) == ["queued", "rejected"]
+    assert len(env.turns) == 1
+    assert len([s for s in env.pm.list_sessions("p") if s.handoff_of]) == 1

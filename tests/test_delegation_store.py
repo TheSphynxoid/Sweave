@@ -432,3 +432,14 @@ async def test_store_archive_many_marks_and_persists(tmp_path):
     assert got.status == "done"
     assert got.archived is True
     assert got.archived_at is not None
+
+
+async def test_update_if_applies_only_when_precondition_holds(tmp_path):
+    store = DelegationStore(tmp_path)
+    d = Delegation(task="t", status="queued")
+    await store.add(d)
+    miss = await store.update_if(d.delegation_id, lambda r: r.status == "running", status="done")
+    assert miss is None and store.get(d.delegation_id).status == "queued"
+    hit = await store.update_if(d.delegation_id, lambda r: r.status == "queued", status="running")
+    assert hit is not None and store.get(d.delegation_id).status == "running"
+    assert await store.update_if("nope", lambda r: True, status="done") is None
