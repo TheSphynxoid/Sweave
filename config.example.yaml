@@ -64,6 +64,12 @@ routing:
   # rate-limit / network-down / timeouts); auth, bad-request,
   # quota-exhausted and context-overflow never retry. 0 disables.
   turn_retries: 3
+  # Session handoff v1: may a session hand work to a new session?
+  # auto = hand off without asking; confirm = ask first (default);
+  # disabled = refused. A session's own handoff_policy and a project
+  # overlay's routing.handoff_policy take precedence over this value.
+  # Like the scalars above, the live value is read from rules.yaml:
+  # handoff_policy: "confirm"
 
 # Per-project overlay (two-file ruling): a project may carry
 # {project}/.sweave/config.yaml with any subset of the `models` /
