@@ -284,6 +284,10 @@ def test_v3_field_set_includes_all_m1_1_plus_m1_6_fields():
             # M2.2 follow-up additions: fix-round lineage
             "fix_of",
             "fix_round",
+            # Session handoff v1 additions (v14)
+            "target_session_id",
+            "report",
+            "report_seen_at",
         }
     actual = set(Delegation.__dataclass_fields__)  # type: ignore[attr-defined]
     assert actual == expected, (
@@ -297,7 +301,7 @@ def test_schema_version_is_v11():
     (fix_of + fix_round lineage on top of v12's verdict record)."""
     from sweave.runtime.delegation_store import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 13
+    assert SCHEMA_VERSION == 14
 
 
 def test_v5_record_loads_as_v6_with_archive_defaults():

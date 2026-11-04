@@ -46,6 +46,11 @@ Schema history
   (pointer ``{path, bytes, truncated, scope}`` at the transition-
   time diff artifact; None for pre-change records and degraded
   captures without a diff file).
+* **v14** (session handoff v1): adds ``target_session_id`` (the
+  session a ``kind="handoff"`` record hands work to), ``report`` (the
+  structured :class:`HandoffReport` it sends back) and
+  ``report_seen_at`` (when the source session first saw it); None for
+  pre-change records.
 """
 
 from __future__ import annotations
@@ -59,12 +64,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TypedDict
 
+from sweave.runtime.handoff_types import HANDOFF_KIND, HandoffReport
 from sweave.runtime.locking import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 SCHEMA_VERSION_PREP = 1  # M1.prep records
 SCHEMA_VERSION_V2 = 2  # M1.1 records
 SCHEMA_VERSION_V3 = 3  # M1.6 records
@@ -78,6 +84,7 @@ SCHEMA_VERSION_V10 = 10  # Review Phase 1 records (review_bundle)
 SCHEMA_VERSION_V11 = 11  # per-specialist worktree policy (worktree_owned)
 SCHEMA_VERSION_V12 = 12  # M2.2 records (verdict)
 SCHEMA_VERSION_V13 = 13  # M2.2 follow-up records (fix_of + fix_round)
+SCHEMA_VERSION_V14 = 14  # session handoff records (target_session_id + report)
 
 # Status transitions (closed set; JobRunner enforces them):
 #   queued   -> running
@@ -392,7 +399,7 @@ class Delegation:
     # delegation (M1.1-M1.6); "chat" is an orchestrator conversation
     # turn. Additive; from_dict falls back to "task" when the field
     # is absent (pre-M1.7 v3 records).
-    kind: str = "task"  # "task" | "chat"
+    kind: str = "task"  # "task" | "chat" | "handoff"
     # M1.9 step 3: ask_human escalation lane. True iff an
     # ``ask_human`` call is currently pending for this delegation.
     # The Children tab surfaces needs-attention delegations in the
@@ -457,12 +464,23 @@ class Delegation:
     # review ping-pong is the failure mode.
     fix_of: str | None = None
     fix_round: int = 0
+    # Session handoff v1: a ``kind="handoff"`` record hands work to
+    # ``target_session_id``; ``report`` is the one structured report
+    # that session sends back, ``report_seen_at`` when the source
+    # session first saw it. None on every other kind / pre-v14 record.
+    target_session_id: str | None = None
+    report: HandoffReport | None = None
+    report_seen_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
-        for k in ("created_at", "updated_at", "started_at", "completed_at", "archived_at"):
+        for k in (
+            "created_at", "updated_at", "started_at", "completed_at", "archived_at",
+            "report_seen_at",
+        ):
             if d[k] is not None:
                 d[k] = d[k].isoformat()
+        d["report"] = self.report.to_dict() if self.report is not None else None
         return d
 
     @classmethod
@@ -498,8 +516,10 @@ class Delegation:
             d = _migrate_v10_to_v11(d)
         if schema_version < SCHEMA_VERSION_V12:
             d = _migrate_v11_to_v12(d)
-        if schema_version < SCHEMA_VERSION:
+        if schema_version < SCHEMA_VERSION_V13:
             d = _migrate_v12_to_v13(d)
+        if schema_version < SCHEMA_VERSION:
+            d = _migrate_v13_to_v14(d)
         # Always normalise to the current version on the record. The
         # migration step brings the field set up; this stamps the
         # version so the in-memory object matches what a fresh record
@@ -507,10 +527,15 @@ class Delegation:
         # current SCHEMA_VERSION.)
         d["schema_version"] = SCHEMA_VERSION
         # Datetime parsing
-        for k in ("created_at", "updated_at", "started_at", "completed_at", "archived_at"):
+        for k in (
+            "created_at", "updated_at", "started_at", "completed_at", "archived_at",
+            "report_seen_at",
+        ):
             v = d.get(k)
             if isinstance(v, str):
                 d[k] = datetime.fromisoformat(v)
+        if isinstance(d.get("report"), dict):
+            d["report"] = HandoffReport.from_dict(d["report"])
         # Drop unknown fields silently so a future version with extra
         # fields doesn't poison current code.
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
@@ -675,6 +700,18 @@ def _migrate_v12_to_v13(d: dict[str, Any]) -> dict[str, Any]:
     return d
 
 
+def _migrate_v13_to_v14(d: dict[str, Any]) -> dict[str, Any]:
+    """Bring a v13 record forward to the v14 field set (session handoff).
+
+    v13 records predate handoffs: no ``target_session_id`` / ``report``
+    / ``report_seen_at``. Nothing pre-change was a handoff — all None.
+    """
+    d.setdefault("target_session_id", None)
+    d.setdefault("report", None)
+    d.setdefault("report_seen_at", None)
+    return d
+
+
 class DelegationStore:
     """In-memory + on-disk store of :class:`Delegation` records for one project.
 
@@ -835,6 +872,10 @@ class DelegationStore:
             n = 0
             for rec in list(self._records.values()):
                 if rec.status not in ("running", "queued"):
+                    continue
+                # Handoff records are owned by HandoffService, which
+                # reconciles them against the target session itself.
+                if rec.kind == HANDOFF_KIND:
                     continue
                 rec.status = "failed"
                 if not rec.error:
