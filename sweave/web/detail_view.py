@@ -74,8 +74,16 @@ from typing import Any
 
 def _read_trace_events(trace_dir: Path, delegation_id: str) -> list[dict[str, Any]]:
     """Read every line of a trace file. Bad lines are skipped (the
-    trace is best-effort detail, not source of truth)."""
-    path = trace_dir / f"{delegation_id}.jsonl"
+    trace is best-effort detail, not source of truth).
+
+    The path resolves through :meth:`TraceLog.path_for` — the single
+    writer of the trace-path shape — so a traversal-shaped id raises
+    :class:`~sweave.security.UnsafeIdentifier` here instead of reading
+    outside ``trace_dir`` (2026-10-02 security pass; routes map the
+    raise to a 400)."""
+    from sweave.runtime.trace_log import TraceLog
+
+    path = TraceLog.path_for(trace_dir, delegation_id)
     if not path.exists():
         return []
     out: list[dict[str, Any]] = []

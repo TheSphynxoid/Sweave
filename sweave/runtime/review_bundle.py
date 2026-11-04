@@ -43,12 +43,17 @@ Sizes: the stored body is capped at ``MAX_BUNDLE_BYTES``
 from __future__ import annotations
 
 import logging
-import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from sweave.platform import run_no_window
+from sweave.security import redact_secrets
+
+__all__ = ["redact_secrets"]  # re-export: the primitive moved to
+# sweave.security (2026-10-02) so the trace writer shares the one
+# copy; existing `from sweave.runtime.review_bundle import
+# redact_secrets` imports keep working.
 
 logger = logging.getLogger(__name__)
 
@@ -57,71 +62,6 @@ logger = logging.getLogger(__name__)
 #: enough for real reviews, small enough that the reviews dir never
 #: becomes a second trace store.
 MAX_BUNDLE_BYTES = 256 * 1024
-
-
-#: (kind, compiled pattern) pairs. Order matters: specific shapes
-#: first, the generic assignment catch-all last. Every pattern MUST
-#: capture the secret value in group 1 (or be a full-value match for
-#: the block kinds) — the replacer keeps the surrounding text.
-_SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("aws_access", re.compile(r"\b(AKIA[0-9A-Z]{16})\b")),
-    ("github_token",
-     re.compile(r"\b((?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{10,})\b")),
-    ("slack_token", re.compile(r"\b(xox[baprs]-[A-Za-z0-9-]{10,})\b")),
-    ("bearer", re.compile(
-        r"(?i)\b(bearer\s+)([A-Za-z0-9\-._~+/=]{12,})")),
-    # Generic `name = value` / `name: value` assignments for
-    # secret-ish names (quoted or bare values). Group 1 = name,
-    # group 2 = value.
-    ("assignment", re.compile(
-        r"(?i)\b((?:password|passwd|secret|api[_-]?key|access[_-]?token|"
-        r"auth[_-]?token|private[_-]?key|client[_-]?secret))\b"
-        r"\s*[:=]\s*"
-        r"(?:\"([^\"]{4,})\"|'([^']{4,})'|([A-Za-z0-9\-._~+/=]{4,}))")),
-    ("pem_block", re.compile(
-        r"(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)"
-        r".*?"
-        r"(-----END [A-Z0-9 ]*PRIVATE KEY-----)", re.DOTALL)),
-]
-
-
-def redact_secrets(text: str) -> tuple[str, int]:
-    """Redact known secret shapes in *text*.
-
-    Returns ``(redacted_text, count)``. Values become
-    ``[REDACTED:<kind>]``; surrounding text (names, structure) is
-    kept so the diff stays reviewable. Never raises on odd input —
-    the bundle path must not fail a review transition.
-    """
-    count = 0
-
-    def _one(kind: str, pattern: re.Pattern[str], body: str) -> str:
-        nonlocal count
-
-        def _repl(m: re.Match[str]) -> str:
-            nonlocal count
-            count += 1
-            # Assignment kind: keep the name, redact the value
-            # (whichever quote-group matched).
-            if kind == "assignment":
-                name = m.group(1)
-                return f"{name}=[REDACTED:{kind}]"
-            if kind == "bearer":
-                return f"{m.group(1)}[REDACTED:{kind}]"
-            if kind == "pem_block":
-                return f"{m.group(1)}\n[REDACTED:{kind}]\n{m.group(2)}"
-            return f"[REDACTED:{kind}]"
-
-        try:
-            return pattern.sub(_repl, body)
-        except Exception:  # noqa: BLE001
-            logger.warning("review_bundle: redaction pass %s failed", kind)
-            return body
-
-    out = text
-    for kind, pattern in _SECRET_PATTERNS:
-        out = _one(kind, pattern, out)
-    return out, count
 
 
 def _git(cwd: Path, *args: str, timeout: float = 30.0) -> tuple[bool, str]:

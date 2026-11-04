@@ -31,6 +31,7 @@ runs inside that handler. We don't shadow v2 here.
 from __future__ import annotations
 
 import logging
+import secrets
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -57,7 +58,13 @@ def _check_mcp_token(
     from sweave.mcp import get_or_create_token
 
     expected = get_or_create_token()
-    if x_sweave_mcp_token is None or x_sweave_mcp_token != expected:
+    # 2026-10-02 security pass: constant-time compare (the app-level
+    # gate in sweave.web.auth already checks this for every /api
+    # route; this route-level gate stays as defense in depth).
+    if (
+        x_sweave_mcp_token is None
+        or not secrets.compare_digest(x_sweave_mcp_token, expected)
+    ):
         raise HTTPException(
             status_code=401,
             detail="invalid or missing X-Sweave-MCP-Token header",

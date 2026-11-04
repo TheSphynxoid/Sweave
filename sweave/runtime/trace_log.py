@@ -27,6 +27,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from sweave.security import require_safe_identifier
+
 # Event type vocabulary (free-form strings; we don't enforce a closed set
 # but a few common ones are documented here for reference).
 #
@@ -57,11 +59,28 @@ class TraceLog:
     """
 
     def __init__(self, delegation_id: str, base_dir: Path | None = None) -> None:
-        self.delegation_id = delegation_id
+        self.delegation_id = require_safe_identifier(
+            delegation_id, field="delegation_id"
+        )
         self.base_dir = base_dir or Path.home() / ".sweave" / "traces"
-        self.path = self.base_dir / f"{delegation_id}.jsonl"
+        self.path = self.path_for(self.base_dir, self.delegation_id)
         self._lock = threading.Lock()
         self._fp: Any = None  # lazily opened
+
+    @classmethod
+    def path_for(cls, base_dir: Path, delegation_id: str) -> Path:
+        """The single writer of the trace-path shape (2026-10-02
+        security pass).
+
+        Every ``{id}.jsonl`` path — writer *and* readers (the detail
+        view, ``read_trace``, the CLI) — resolves through here, so the
+        "identifiers are path-safe" invariant has one owner
+        (:mod:`sweave.security`) and one path constructor. Backslash
+        traversal and absolute ids die here instead of at whichever
+        call site happened to remember.
+        """
+        safe_id = require_safe_identifier(delegation_id, field="delegation_id")
+        return base_dir / f"{safe_id}.jsonl"
 
     def _ensure_open(self) -> None:
         if self._fp is not None:
@@ -86,6 +105,18 @@ class TraceLog:
         if payload:
             record.update(payload)
         line = json.dumps(record, ensure_ascii=False)
+        # 2026-10-02 security pass: the trace is a *persistent* store
+        # that outlives the turn — a secret that leaked into a prompt
+        # or a tool output must not persist in plaintext (the review
+        # bundle established the rule; traces now share the same
+        # primitive, see sweave.security.redact_secrets). Never
+        # fails a write: redaction degrades to the original line.
+        try:
+            from sweave.security import redact_secrets
+
+            line, _redactions = redact_secrets(line)
+        except Exception:  # noqa: BLE001 -- a trace write never fails on redaction
+            pass
         with self._lock:
             self._ensure_open()
             self._fp.write(line + "\n")
@@ -151,7 +182,7 @@ def read_trace(delegation_id: str, base_dir: Path | None = None) -> list[dict]:
     is a debugging artefact, not a critical store.
     """
     base = base_dir or Path.home() / ".sweave" / "traces"
-    path = base / f"{delegation_id}.jsonl"
+    path = TraceLog.path_for(base, delegation_id)
     if not path.exists():
         return []
     out: list[dict] = []

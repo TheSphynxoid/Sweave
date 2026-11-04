@@ -782,12 +782,15 @@ def watch():
         """Poll once. Returns the number of delegations seen."""
         import httpx as _httpx
 
-        from sweave.mcp import _sweave_base_url
+        from sweave.mcp import _auth_header, _sweave_base_url, _token_from_env_or_file
 
         base = _sweave_base_url()
+        # 2026-10-02 security pass: /api/delegations requires the
+        # shared MCP token.
+        headers = _auth_header(_token_from_env_or_file())
         try:
             async with _httpx.AsyncClient(base_url=base, timeout=5.0) as client:
-                r = await client.get("/api/delegations")
+                r = await client.get("/api/delegations", headers=headers)
                 if r.status_code >= 400:
                     console.print(
                         f"[red]Server returned {r.status_code} for /api/delegations[/red]"

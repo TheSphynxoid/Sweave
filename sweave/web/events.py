@@ -62,6 +62,12 @@ from fastapi import WebSocket
 
 logger = logging.getLogger(__name__)
 
+#: 2026-10-02 security pass: subscriber ceiling. The bus fans out the
+#: full event stream (chat deltas, tool inputs, escalations) to every
+#: subscriber; without a cap a local peer could open unbounded
+#: sockets. 64 is far beyond any legitimate UI use.
+MAX_SUBSCRIBERS = 64
+
 
 class WSEventBus:
     """In-process pub/sub for WebSocket subscribers.
@@ -76,9 +82,17 @@ class WSEventBus:
         self._subscribers: list[WebSocket] = []
         self._lock = asyncio.Lock()
 
-    async def subscribe(self, ws: WebSocket) -> None:
+    async def subscribe(self, ws: WebSocket) -> bool:
+        """Register *ws*; returns False (and does not register) beyond
+        :data:`MAX_SUBSCRIBERS` — the caller closes the connection."""
         async with self._lock:
+            if len(self._subscribers) >= MAX_SUBSCRIBERS:
+                logger.warning(
+                    "WS bus: subscriber cap %d reached, refusing", MAX_SUBSCRIBERS
+                )
+                return False
             self._subscribers.append(ws)
+            return True
 
     async def unsubscribe(self, ws: WebSocket) -> None:
         async with self._lock:

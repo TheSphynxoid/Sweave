@@ -225,7 +225,16 @@ def _sidecar_cmdline(pid: int) -> str | None:
     Identity guard before killing: a stale pid may have been recycled
     by an unrelated process (possibly another Node app). Unknown
     means "don't touch" — the sweep leaves it alone.
+
+    2026-10-02 security pass: *pid* is interpolated into a PowerShell
+    ``-Command`` string below; the callers int-coerce, and this
+    function now enforces it too — a non-int pid becomes a no-op
+    (None) instead of a latent command-injection vector.
     """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
     try:
         if os.name == "nt":
             import subprocess

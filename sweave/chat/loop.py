@@ -3928,11 +3928,19 @@ class ChatLoop:
                         "timeout",
                     }:
                         extra_sections.append(
+                            # 2026-10-02 security pass: the question
+                            # text is CHILD-AUTHORED (whichever agent
+                            # called the tool); only the answer is
+                            # human-supplied. Label both sides so the
+                            # model never reads child text as human
+                            # instruction.
                             f"Child {child.agent} escalation "
                             f"({child_esc.get('kind', 'escalation')}/"
                             f"{child_esc.get('status')}): "
-                            f"Q: {str(child_esc.get('question', '')).strip()} "
-                            f"A: {str(child_esc.get('response', '') or '').strip() or '(pending)'}"
+                            f"[child-authored] Q: "
+                            f"{str(child_esc.get('question', '')).strip()} "
+                            f"[human-supplied] A: "
+                            f"{str(child_esc.get('response', '') or '').strip() or '(pending)'}"
                         )
             synthesis_body = composed_synth.to_body()
             # Hygiene B6: partial-join honesty. The wait above returns
@@ -3955,8 +3963,14 @@ class ChatLoop:
                     f"as complete."
                 )
             if extra_sections:
-                synthesis_body += "\n\nHuman Q&A / escalations:\n" + "\n".join(
-                    f"- {s}" for s in extra_sections
+                # 2026-10-02 security pass: provenance-accurate
+                # heading — questions below are child-authored, only
+                # the answers are human. The old "Human Q&A" heading
+                # made agent text read as human instruction.
+                synthesis_body += (
+                    "\n\nEscalations and Q&A (questions authored by "
+                    "child agents; answers supplied by the human):\n"
+                    + "\n".join(f"- {s}" for s in extra_sections)
                 )
             synthesis_message = (
                 f"[sweave: caller_delegation_id={delegation.delegation_id}]\n\n"

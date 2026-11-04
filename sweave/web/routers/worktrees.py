@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
+from sweave.security import UnsafeIdentifier
 from sweave.web.deps import get_state
 from sweave.web.state import AppState
 
@@ -42,6 +43,16 @@ async def clean_worktrees(state: AppState = Depends(get_state)):
 async def remove_worktree_endpoint(
     task_id: str, agent_name: str, state: AppState = Depends(get_state)
 ):
+    # 2026-10-02 security pass: both path params become filesystem
+    # paths inside remove_worktree — validate at the route so a
+    # traversal-shaped pair is a 400, never a git --force target.
+    try:
+        from sweave.security import require_safe_identifier
+
+        require_safe_identifier(task_id, field="task_id")
+        require_safe_identifier(agent_name, field="agent_name")
+    except UnsafeIdentifier as e:
+        raise HTTPException(400, str(e)) from e
     success = state.worktree_manager.remove_worktree(task_id, agent_name, force=True)
     if success:
         await state.publish(

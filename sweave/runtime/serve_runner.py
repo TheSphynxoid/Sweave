@@ -203,8 +203,15 @@ class ServeRunner:
             {**_os.environ, **ensure_permission_bridge()}
         )
         cmd = [self._resolve_command(), "serve", *self.serve_args]
+        # 2026-10-02 security pass: specialist names predate the
+        # strict store rule, so the temp log filename slugifies
+        # instead of rejecting — a name with separators must never
+        # escape gettempdir().
+        from sweave.security import slugify
+
         self.log_path = Path(tempfile.gettempdir()) / (
-            f"sweave-m1-3-{self.specialist_name}-{uuid.uuid4().hex[:8]}.log"
+            f"sweave-m1-3-{slugify(self.specialist_name, field='specialist_name')}"
+            f"-{uuid.uuid4().hex[:8]}.log"
         )
         log_file = open(self.log_path, "ab")
         try:

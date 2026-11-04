@@ -258,7 +258,14 @@ class EscalationStore:
     # ---- file IO -------------------------------------------------------
 
     def _path_for(self, delegation_id: str) -> Path:
-        return self.base_dir / f"{delegation_id}.json"
+        # 2026-10-02 security pass: the id arrives from HTTP paths
+        # (engine permission payload) and becomes a filename —
+        # identifier-validated before construction, never trusted to
+        # be path-shaped by the caller.
+        from sweave.security import require_safe_identifier
+
+        safe_id = require_safe_identifier(delegation_id, field="delegation_id")
+        return self.base_dir / f"{safe_id}.json"
 
     def _load_all(self) -> None:
         """Eagerly load every escalation file. The set is small

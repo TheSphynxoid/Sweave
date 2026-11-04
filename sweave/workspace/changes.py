@@ -472,8 +472,16 @@ class ChangeLog:
             return None
 
     def _session_log(self, session_id: str) -> Path:
+        # 2026-10-02 security pass: session ids embed the user-chosen
+        # project name (``{project}-{ts}-{hex}``) and become a
+        # filename — validated before construction. Server-generated
+        # everywhere, so an unsafe id here is corruption and may
+        # raise rather than silently write outside log_dir.
+        from sweave.security import require_safe_identifier
+
+        safe_id = require_safe_identifier(session_id, field="session_id")
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        return self.log_dir / f"{session_id}.jsonl"
+        return self.log_dir / f"{safe_id}.jsonl"
 
     def _append(self, change: SessionChange) -> None:
         path = self._session_log(change.session_id)

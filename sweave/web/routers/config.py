@@ -44,7 +44,15 @@ class TitlingModelUpdateRequest(BaseModel):
 
 @router.get("/api/config")
 async def get_config(state: AppState = Depends(get_state)):
-    return state.config_manager.get().model_dump(exclude_none=True)
+    # 2026-10-02 security pass: the dump carries live secret fields
+    # (git.token, hindsight api keys, harness env) — values are
+    # redacted before they leave the process. Keys and structure
+    # survive; nothing legitimate displays them (the Settings page
+    # reads /api/models, /api/rules, /api/harnesses — never this).
+    from sweave.security import redact_secret_values
+
+    dump = state.config_manager.get().model_dump(exclude_none=True)
+    return redact_secret_values(dump)
 
 
 @router.get("/api/projects/{name}/config/effective")
@@ -68,9 +76,13 @@ async def get_effective_project_config(
         raise HTTPException(404, f"unknown project {name!r}")
     project_dir = Path(proj.path)
     effective = state.config_manager.get_for_project(project_dir)
+    from sweave.security import redact_secret_values
+
     return {
         "project": name,
-        "config": effective.model_dump(exclude_none=True),
+        "config": redact_secret_values(
+            effective.model_dump(exclude_none=True)
+        ),
         "overlay_sections": state.config_manager.overlay_sections_for(
             project_dir
         ),

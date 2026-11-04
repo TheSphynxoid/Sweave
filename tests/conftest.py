@@ -107,6 +107,29 @@ def _fast_system_send_bound(monkeypatch):
     monkeypatch.setattr(rt, "PRE_MODEL_TIMEOUT_SECONDS", 1.0)
 
 
+@pytest.fixture(autouse=True)
+def _api_auth_disabled():
+    """Turn the app-level auth gate OFF for the whole suite (2026-10-02
+    security pass).
+
+    ``sweave.web.auth.SweaveAuthMiddleware`` requires the shared MCP
+    token on every ``/api`` route and ``/ws``. The behavioural suite
+    exercises handlers, not the boundary — the boundary has its own
+    dedicated, always-enabled tests in ``tests/test_api_auth.py``,
+    which re-enable the flag locally. Production builds leave the
+    flag ON (``build_app()``); this fixture is the single explicit
+    opt-out, not a config switch.
+    """
+    from sweave.web.server import app as sweave_app
+
+    original = getattr(sweave_app.state, "auth_enabled", True)
+    sweave_app.state.auth_enabled = False
+    try:
+        yield
+    finally:
+        sweave_app.state.auth_enabled = original
+
+
 def repo_config_pair(tmp_path: Path, src: Path | None = None) -> Path:
     """Tmp copies of the repo config + registry (or a synthetic seed).
 

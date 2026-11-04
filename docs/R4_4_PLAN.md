@@ -104,6 +104,13 @@ from plans**. Consequences for this plan:
    entropy), pin-local tests (tagged entries never in hosted batches),
    round-trip test (retain secret → recall returns tag, value resolves
    locally only).
+   *Amendment 2026-10-02 (security pass):* the "known shapes" regex layer
+   now lives in `sweave/security.py` (`redact_secrets` + the pattern
+   table, moved out of `review_bundle.py`; also gained a `json_kv` shape
+   for serialized lines, applied destructively at trace writes + config
+   GET). Step 5's detector extends THAT table — do not hand-roll a
+   second regex set. The vault/tag/pin-local/encryption layers are still
+   entirely step 5's; nothing of them shipped.
 6. **Docs + close-out** (~0.5 session). DESIGN §4/R4.4 + §2.3, PROJECT_STATE,
    GOTCHAS (contract-shape + fail-closed + tag patterns); full gates.
 

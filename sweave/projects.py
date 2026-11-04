@@ -630,7 +630,16 @@ class ProjectManager:
             return existing
 
     def save_project(self, project: Project):
-        """Save project config (atomic, per-project lock)."""
+        """Save project config (atomic, per-project lock).
+
+        The name is identifier-validated (2026-10-02 security pass)
+        before it becomes a directory: a name like ``..`` used to
+        register + ``mkdir`` happily, arming ``delete_project`` to
+        ``rmtree`` outside ``~/.sweave/projects``.
+        """
+        from sweave.security import require_safe_identifier
+
+        require_safe_identifier(project.name, field="project name")
         project.updated_at = datetime.now()
         project_dir = self.projects_dir / project.name
         project_dir.mkdir(parents=True, exist_ok=True)
@@ -859,6 +868,13 @@ class ProjectManager:
         return None
 
     def delete_project(self, name: str):
+        # 2026-10-02 security pass: validate BEFORE anything touches
+        # the filesystem — a traversal-shaped name must never reach
+        # the rmtree below (``~/.sweave/projects / ".."`` is the whole
+        # home dir).
+        from sweave.security import require_safe_identifier
+
+        require_safe_identifier(name, field="project name")
         if name not in self._projects:
             raise ValueError(f"Project '{name}' not found")
 

@@ -30,6 +30,10 @@ from pydantic import BaseModel, Field
 
 from sweave.runtime.delegation_store import Manifest, resolve_blocking
 from sweave.runtime.subagent_store import SubAgentRun
+from sweave.security import (
+    UnsafeIdentifier,
+    require_safe_identifier,
+)
 from sweave.web.deps import get_state
 from sweave.web.state import AppState
 
@@ -325,6 +329,20 @@ async def submit_task_v2(
     """
     if state.job_runner is None:
         raise HTTPException(503, "JobRunner not initialised")
+
+    # 2026-10-02 security pass: these fields reach filesystem paths
+    # (parent_task_id → TraceLog file, agent → worktree path/branch)
+    # so they are identifier-validated at entry, never trusted to be
+    # path-shaped downstream.
+    try:
+        if request.agent:
+            require_safe_identifier(request.agent, field="agent")
+        if request.parent_task_id:
+            require_safe_identifier(
+                request.parent_task_id, field="parent_task_id"
+            )
+    except UnsafeIdentifier as e:
+        raise HTTPException(400, str(e)) from e
 
     # Resolve agent + model via the same path as the legacy /api/tasks.
     # When the user supplies an explicit ``agent``, capture the router's
@@ -641,6 +659,14 @@ async def get_delegation_detail(
     fold (record ``model`` + sidecar meta via the state's config
     manager; missing model/rates degrade to nulls, never a 500).
     """
+    # 2026-10-02 security pass: the id reaches a filesystem path via
+    # TraceLog.path_for; Starlette path params admit backslashes and
+    # absolute paths, so a traversal-shaped id is a 400 here — not a
+    # read outside the traces dir.
+    try:
+        require_safe_identifier(delegation_id, field="delegation_id")
+    except UnsafeIdentifier as e:
+        raise HTTPException(400, str(e)) from e
     from sweave.web.detail_view import render_detail_view
 
     record = None

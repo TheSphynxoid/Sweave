@@ -173,6 +173,40 @@ def _result_text(text: str, *, is_error: bool = False) -> types.CallToolResult:
     )
 
 
+def _caller_id_rejection(caller_delegation_id: object) -> str | None:
+    """2026-10-02 security pass: the caller id is LLM-supplied and
+    both becomes a filesystem key (escalation file, parent trace) and
+    is interpolated into request URLs. Return the ``rejected:`` line
+    when it fails the path-safety rules, else ``None``.
+
+    The engine sidecar URL-encodes before interpolating
+    (``encodeURIComponent`` in sweave.js); this validates at the
+    source so both layers agree.
+    """
+    from sweave.security import UnsafeIdentifier, require_safe_identifier
+
+    try:
+        require_safe_identifier(
+            caller_delegation_id, field="caller_delegation_id"
+        )
+    except UnsafeIdentifier as e:
+        return f"rejected: 'caller_delegation_id' {e.reason}"
+    return None
+
+
+def _url_id(value: str) -> str:
+    """Quote an already-validated id for URL-path interpolation.
+
+    Validation blocks the structurally dangerous characters
+    (separators, ``..``); this encodes the remainder (``#`` would
+    otherwise lop the path at the fragment). Mirrors the engine's
+    ``encodeURIComponent`` discipline.
+    """
+    from urllib.parse import quote
+
+    return quote(value, safe="")
+
+
 def _token_from_env_or_file() -> str:
     """Return the MCP token, preferring the env var when set.
 
@@ -279,6 +313,9 @@ async def _defer(ctx: Any, params: types.CallToolRequestParams) -> types.CallToo
             "(the orchestrator's own delegation id; set it in the tool call)",
             is_error=True,
         )
+    _caller_rejection = _caller_id_rejection(caller_delegation_id)
+    if _caller_rejection:
+        return _result_text(_caller_rejection, is_error=True)
     if estimate is not None and not isinstance(estimate, dict):
         return _result_text(
             "rejected: 'estimate' must be an object like "
@@ -430,6 +467,9 @@ async def _ask_human(ctx: Any, params: types.CallToolRequestParams) -> types.Cal
             "(the asking delegation's id; set it in the tool call)",
             is_error=True,
         )
+    _caller_rejection = _caller_id_rejection(caller_delegation_id)
+    if _caller_rejection:
+        return _result_text(_caller_rejection, is_error=True)
 
     body: dict[str, Any] = {
         "question": question or "",
@@ -455,7 +495,7 @@ async def _ask_human(ctx: Any, params: types.CallToolRequestParams) -> types.Cal
     token = _token_from_env_or_file()
     try:
         data = await _http_post(
-            f"/api/delegations/{caller_delegation_id}/escalate",
+            f"/api/delegations/{_url_id(caller_delegation_id)}/escalate",
             body,
             token,
         )
@@ -515,6 +555,9 @@ async def _escalate(ctx: Any, params: types.CallToolRequestParams) -> types.Call
             "(the escalating delegation's id; set it in the tool call)",
             is_error=True,
         )
+    _caller_rejection = _caller_id_rejection(caller_delegation_id)
+    if _caller_rejection:
+        return _result_text(_caller_rejection, is_error=True)
 
     body: dict[str, Any] = {
         "question": message.strip(),
@@ -525,7 +568,7 @@ async def _escalate(ctx: Any, params: types.CallToolRequestParams) -> types.Call
     token = _token_from_env_or_file()
     try:
         data = await _http_post(
-            f"/api/delegations/{caller_delegation_id.strip()}/escalate",
+            f"/api/delegations/{_url_id(caller_delegation_id.strip())}/escalate",
             body,
             token,
         )

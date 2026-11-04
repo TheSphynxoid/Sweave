@@ -29,6 +29,23 @@ export const SEARCH_OUTPUT_CHARS = 128 * 1024;
 // Opencode parity: an omitted read limit pages (never whole-file).
 export const DEFAULT_READ_LIMIT = 2000;
 
+// Secret-key scrub for subprocess environments (2026-10-02 security
+// pass). The engine process legitimately holds SWEAVE_* plumbing
+// (MCP token, engine keys) and provider API keys — a `bash` child
+// running `env` must not be able to print them into the transcript,
+// model context or traces. The engine's OWN fetches are unaffected
+// (they read process.env in-process, not the scrubbed copies).
+const SECRET_ENV_RE =
+  /^SWEAVE_|_API_KEY$|_TOKEN$|_SECRET$|_PASSWORD$|_PASSWD$/i;
+export function scrubEnv(env = process.env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (SECRET_ENV_RE.test(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
 // Shell grounding (2026-09-15, incident b8544168fa59: a model
 // emitted Unix pipes on Windows CMD for 12 minutes — 24 failures
 // — because nothing named the shell). Best-offer Git Bash:
@@ -505,6 +522,10 @@ function runBash(cwd, command, timeoutMs, signal) {
         timeout,
         maxBuffer: 4 * 1024 * 1024,
         windowsHide: true,
+        // Secret scrub (2026-10-02): children never see the engine's
+        // token/provider keys — `env` in bash output used to carry
+        // them straight into the model context and traces.
+        env: scrubEnv(),
         // Best-offer shell (2026-09-15): Git Bash on Windows when
         // detected (verified live: pipes + exit codes propagate;
         // abort still kills the direct child — grandchildren may
@@ -672,7 +693,11 @@ function runGit(cwd, verb, args, signal) {
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
         timeout: GIT_TIMEOUT_MS,
-        env: { ...process.env, GIT_ASKPASS: "echo", GIT_TERMINAL_PROMPT: "0" },
+        env: {
+          ...scrubEnv(),
+          GIT_ASKPASS: "echo",
+          GIT_TERMINAL_PROMPT: "0",
+        },
       };
       if (signal && typeof AbortSignal !== "undefined" && signal instanceof AbortSignal) {
         spawnOpts.signal = signal;

@@ -863,6 +863,16 @@ class SpecialistResolver:
             )
         if rec.name == ORCHESTRATOR_NAME:
             raise ValueError(f"name '{ORCHESTRATOR_NAME}' is reserved for the orchestrator")
+        # 2026-10-02 security pass: specialist names become worktree
+        # paths, serve log filenames and branch components — constrain
+        # them to the slug charset at creation so no later consumer
+        # has to remember (see sweave/security.py).
+        from sweave.security import UnsafeIdentifier, require_strict_identifier
+
+        try:
+            require_strict_identifier(rec.name, field="specialist name")
+        except UnsafeIdentifier as e:
+            raise ValueError(str(e)) from e
         if rec.scope == "seed":
             raise ValueError(
                 "scope 'seed' records cannot be created; seeds are derived views "

@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 
 from sweave.config.manager import ConfigManager
 from sweave.projects import project_manager
+from sweave.web.auth import SweaveAuthMiddleware
 from sweave.web.deps import get_state as _get_state  # re-exported below as get_state
 from sweave.web.state import AppState
 
@@ -704,12 +705,30 @@ def build_app() -> FastAPI:
     For tests, ``build_app()`` returns a *new* app; the decorator-registered
     routes in this module are not re-applied. Tests that exercise routes
     defined in this file should use ``app`` directly via ``TestClient(app)``.
+
+    2026-10-02 security pass: the app-level auth gate
+    (:mod:`sweave.web.auth`) is wired here, default-ON — every ``/api``
+    route except ``/api/version`` requires the shared MCP token, ``/ws``
+    included. ``app.state.auth_enabled`` is the single, explicit
+    opt-out used by the test suite's autouse fixture; the dedicated
+    gate tests pin the enabled behaviour. Interactive docs are OFF
+    by default (route + schema disclosure); ``SWEAVE_EXPOSE_DOCS=1``
+    opts back in for API development.
     """
-    return FastAPI(
+    import os
+
+    expose_docs = bool(os.environ.get("SWEAVE_EXPOSE_DOCS"))
+    fastapi = FastAPI(
         title="Sweave",
         description="Multi-agent orchestration platform",
         lifespan=lifespan,
+        docs_url="/docs" if expose_docs else None,
+        redoc_url="/redoc" if expose_docs else None,
+        openapi_url="/openapi.json" if expose_docs else None,
     )
+    fastapi.state.auth_enabled = True
+    fastapi.add_middleware(SweaveAuthMiddleware)
+    return fastapi
 
 
 # Module-level app singleton. Decorators throughout this file attach routes
@@ -779,7 +798,12 @@ async def websocket_endpoint(websocket: WebSocket):
     state: AppState = websocket.app.state.app_state
     await websocket.accept()
     if state.event_bus is not None:
-        await state.event_bus.subscribe(websocket)
+        # 2026-10-02 security pass: subscribe() enforces the
+        # subscriber cap; a refused connection closes immediately
+        # instead of silently eavesdropping-free-riding.
+        if not await state.event_bus.subscribe(websocket):
+            await websocket.close(code=1013)
+            return
     try:
         while True:
             # Clients don't currently send anything; the receive drains the

@@ -63,6 +63,13 @@ def run_tests(args):
 
     import requests
 
+    # 2026-10-02 security pass: /api routes require the shared MCP
+    # token (sweave.web.auth). Read it the same way the engine
+    # sidecar does.
+    from sweave.mcp import get_or_create_token
+
+    auth_headers = {"X-Sweave-MCP-Token": get_or_create_token()}
+
     base_url = "http://127.0.0.1:9091"
     print("Starting server...")
 
@@ -70,7 +77,9 @@ def run_tests(args):
     for i in range(30):
         time.sleep(1)
         try:
-            r = requests.get(f"{base_url}/api/agents", timeout=2)
+            r = requests.get(
+                f"{base_url}/api/agents", timeout=2, headers=auth_headers
+            )
             if r.status_code == 200:
                 ready = True
                 print("Server ready")
@@ -215,9 +224,16 @@ def run_tests(args):
     for name, method, path, data, check in tests:
         try:
             if method == "GET":
-                r = requests.get(f"{base_url}{path}", timeout=5)
+                r = requests.get(
+                    f"{base_url}{path}", timeout=5, headers=auth_headers
+                )
             else:
-                r = requests.post(f"{base_url}{path}", json=data, timeout=5)
+                r = requests.post(
+                    f"{base_url}{path}",
+                    json=data,
+                    timeout=5,
+                    headers=auth_headers,
+                )
             if check(r):
                 print(f"  [PASS] {name}")
                 passed += 1
@@ -229,7 +245,9 @@ def run_tests(args):
             failed += 1
 
     try:
-        requests.delete(f"{base_url}/api/agents/test-agent-x", timeout=5)
+        requests.delete(
+            f"{base_url}/api/agents/test-agent-x", timeout=5, headers=auth_headers
+        )
     except Exception:
         pass
 

@@ -189,6 +189,16 @@ async def api_delete_project(
     # delegations in place (status + stats preserved) and persist its
     # aggregate into the archive index. Best-effort: a cascade failure
     # is logged and never blocks the delete itself.
+    #
+    # 2026-10-02 security pass: the name is identifier-validated up
+    # front (400) — it reaches archive paths and the rmtree inside
+    # ``delete_project``; a traversal-shaped name must die here.
+    from sweave.security import UnsafeIdentifier, require_safe_identifier
+
+    try:
+        require_safe_identifier(name, field="project name")
+    except UnsafeIdentifier as e:
+        raise HTTPException(400, str(e)) from e
     if state.delegation_stores is not None:
         try:
             from sweave.runtime.delegation_archive import (

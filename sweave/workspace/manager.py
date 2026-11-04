@@ -1,12 +1,47 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from sweave.platform import run_no_window
+from sweave.security import (
+    UnsafeIdentifier,
+    require_safe_identifier,
+    require_strict_identifier,
+)
+
+
+def _validate_worktree_ids(
+    task_id: str, agent_name: str, base: str | None = None
+) -> None:
+    """2026-10-02 security pass: one gate for every identifier that
+    becomes a worktree path, branch name or git argv element.
+
+    * ``task_id`` — strict slug (server-generated uuid-hex everywhere;
+      the one legacy direct-mode path already sanitizes, see
+      ``sweave/chat/loop.py``).
+    * ``agent_name`` — lenient path-safe (specialist names predate the
+      strict store rule; they must keep resolving).
+    * ``base`` — a git *ref* (``sweave/<task>/<agent>`` lineage or a
+      user branch). It is appended raw to ``git worktree add`` argv, so
+      a leading ``-`` (flag injection) and ref-illegal characters are
+      rejected here rather than trusted to git's own parser.
+    """
+    require_strict_identifier(task_id, field="task_id")
+    require_safe_identifier(agent_name, field="agent_name")
+    if base:
+        if base.startswith("-") or base.startswith("."):
+            raise UnsafeIdentifier("base", "starts with '-' or '.'")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/._@+-]{0,127}", base):
+            raise UnsafeIdentifier(
+                "base", "is not a valid git ref name"
+            )
+        if ".." in base:
+            raise UnsafeIdentifier("base", "contains '..'")
 
 
 @dataclass
@@ -151,6 +186,7 @@ class WorktreeManager:
         A dangling base fails here via git — callers that want a
         fallback verify with :meth:`branch_exists` first.
         """
+        _validate_worktree_ids(task_id, agent_name, base)
         branch_name = f"sweave/{task_id}/{agent_name}"
         worktree_path = self.base_path / f"{task_id}-{agent_name}"
 
@@ -172,6 +208,7 @@ class WorktreeManager:
 
     def remove_worktree(self, task_id: str, agent_name: str, force: bool = False) -> bool:
         """Remove a worktree."""
+        _validate_worktree_ids(task_id, agent_name)
         worktree_path = self.base_path / f"{task_id}-{agent_name}"
 
         if not worktree_path.exists():
@@ -197,9 +234,13 @@ class WorktreeManager:
         is kept by design, so committing first preserves the work
         instead of stranding it. Clean trees return True immediately;
         anything failing returns False (the caller falls back to
-        today's remove-and-trace behavior). Never raises; never
-        force-removes uncommitted work.
+        today's         remove-and-trace behavior). Never raises for *git* failures;
+        an identifier that fails the path-safety gate
+        (:func:`_validate_worktree_ids`, 2026-10-02 security pass)
+        still raises — returning False would send the caller into the
+        force-remove fallback on an unvalidated path.
         """
+        _validate_worktree_ids(task_id, agent_name)
         worktree_path = self.base_path / f"{task_id}-{agent_name}"
 
         if not worktree_path.exists():
