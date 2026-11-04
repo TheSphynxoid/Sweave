@@ -54,8 +54,17 @@ def test_orchestrator_prompt_contains_defer_tool_contract():
         # orchestrator now owns read-only inspection; the ban is on
         # mutating/running, not on reading).
         "Never edit, write, or run commands yourself",
+        # 2026-09-30: the refusal wording must name the real
+        # constraint (a busy specialist), not invent a loop.
+        "specialist busy",
     ):
         assert phrase in prompt, f"orchestrator prompt missing: {phrase!r}"
+
+    # ...and must not teach the orchestrator to avoid a specialist that
+    # is merely busy, by describing the refusal as a cycle.
+    assert "loop detect" not in prompt.lower(), (
+        "charter still describes the chain rule as loop detection"
+    )
 
 
 # ---------------------------------------------------------------------------

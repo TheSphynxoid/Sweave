@@ -2,14 +2,17 @@
 
 Covers:
 * ``DepthExceededError`` at depth > max_depth (default 2).
-* ``LoopDetectedError`` when the target is already in the active
-  chain (A -> B -> A).
+* ``AgentBusyError`` when the target already has an unsettled
+  delegation on the chain (A -> B -> A, or a second concurrent
+  delegation to a specialist that is still working).
 * ``BudgetExceededError`` when the new coordination_tokens would
   push the chain over the cap.
-* ``record_terminal`` frees the cache (root) / removes the agent
-  from the active set (non-root) on done/failed.
-* ``rebuild_chain_state`` reconstructs the cache from the store
-  (post-restart correctness).
+* ``validate`` is a PURE check; ``commit`` is the only writer of the
+  per-chain reservations.
+* ``record_settled`` frees the chain (root) / releases the agent
+  (non-root) on ``is_join_settled`` — done, failed AND review.
+* ``rebuild_chain_state`` reconstructs the per-chain state from the
+  store records.
 * Top-level delegations (no parent) are not subject to chain
   rules: they don't consume budget, they don't enter the active
   set.
@@ -21,11 +24,11 @@ from __future__ import annotations
 import pytest
 
 from sweave.runtime.delegation_manager import (
+    AgentBusyError,
     BudgetExceededError,
     ChainError,
     DelegationManager,
     DepthExceededError,
-    LoopDetectedError,
     estimate_tokens,
 )
 from sweave.runtime.delegation_store import Delegation
@@ -93,58 +96,101 @@ def test_depth_cap_rejects_grandchild():
 
 
 # ---------------------------------------------------------------------------
-# Loop detect
+# Specialist busy (the per-chain engagement rule)
 # ---------------------------------------------------------------------------
 
 
-def test_loop_detected_when_target_already_in_chain():
-    """A -> B -> A: a delegating-to-B back-to-A is a loop. The
-    second A defer must be rejected because A is already in the
-    active set as a defer target (the original root's defer target).
+def test_agent_busy_when_target_already_engaged_on_chain():
+    """A -> B -> A: the second A defer is refused because A-agent is
+    already engaged on this chain.
+
+    This is the ancestor-cycle case the rule was named for, and it
+    still works. The *other* case — a plain second concurrent defer to
+    a busy specialist — is the same refusal and is covered by
+    ``test_settled_defer_releases_the_target`` / the HTTP tests.
     """
     mgr = DelegationManager(max_depth=10, chain_budget=200_000)
-    # Root: A itself is a defer target (we use a non-orchestrator
-    # agent for the root to model the case where the orchestrator
-    # picks a target, that target picks a peer, then the peer tries
-    # to defer back to the original target).
-    root = _delegation(delegation_id="A", agent="alpha", depth=0)
-    d_b = mgr.validate(parent=root, target="beta", task="x")
-    assert d_b.depth == 1
-    assert d_b.chain_root_id == "A"
-    # active set: {beta} (root is the orchestrator's pick; the
-    # active set tracks *defer targets*, not the parent's agent).
-    # B -> A: A is the defer target, but A is in the active set? No.
-    # Hmm, this isn't actually a loop unless A is in the active set.
-    # Let me re-think: the active set is the *child* defer targets.
-    # The first defer (target=beta) added beta. The second defer
-    # (target=A) sees A is NOT in the active set; no loop.
-    # The cleanest loop example: A -> B -> A where A is one of the
-    # defer targets. Use a parent (P) to defer to A, then defer
-    # from A to B, then try to defer from B back to A.
-    b_record = _delegation(
-        delegation_id="B", agent="beta", depth=1, chain_root_id="P",
-    )
-    # But that breaks the "P" chain_root_id. Let me restart with
-    # a clean setup.
-    mgr2 = DelegationManager(max_depth=10, chain_budget=200_000)
     p = _delegation(delegation_id="P", agent="alpha", depth=0)
     # P -> A
-    mgr2.validate(parent=p, target="A-agent", task="x")
+    mgr.commit(mgr.validate(parent=p, target="A-agent", task="x"))
     a_record = _delegation(
         delegation_id="A", agent="A-agent", depth=1, chain_root_id="P"
     )
     # A -> B (depth 2)
-    d_b = mgr2.validate(parent=a_record, target="B-agent", task="y")
+    mgr.commit(mgr.validate(parent=a_record, target="B-agent", task="y"))
     b_record = _delegation(
         delegation_id="B", agent="B-agent", depth=2, chain_root_id="P"
     )
-    # B -> A: A-agent is already in the active set (added by the
-    # first defer). Loop detected.
-    with pytest.raises(LoopDetectedError) as ei:
-        mgr2.validate(parent=b_record, target="A-agent", task="z")
+    # B -> A: A-agent is already engaged on this chain.
+    with pytest.raises(AgentBusyError) as ei:
+        mgr.validate(parent=b_record, target="A-agent", task="z")
     assert "A-agent" in str(ei.value)
-    assert "loop" in str(ei.value).lower()
-    assert ei.value.code == "loop_detected"
+    assert "busy" in str(ei.value).lower()
+    # The message must NOT claim a loop (the rename, ruling 2026-09-30).
+    assert "loop" not in str(ei.value).lower()
+    assert ei.value.code == "specialist_busy"
+
+
+def test_settled_defer_releases_the_target():
+    """A delegation in ``review`` — what a SUCCESSFUL specialist lands
+    in — settles, so the target is free again (ruling 2026-09-30).
+
+    This is the defect this file exists to pin: the release predicate
+    used to be ``{done, failed}``, so success never released and the
+    orchestrator could only ever defer to a given specialist once per
+    turn. The second attempt came back "loop detected" while the
+    specialist was sitting in review, owing the chain nothing.
+    """
+    mgr = DelegationManager(max_depth=10, chain_budget=200_000)
+    root = _delegation(delegation_id="R", agent="orchestrator", depth=0)
+    first = mgr.validate(parent=root, target="backend", task="x")
+    mgr.commit(first)
+    assert "backend" in mgr.snapshot()["active_sets"]["R"]
+    # The specialist succeeds -> the record settles in review.
+    first.status = "review"
+    mgr.record_settled(first)
+    assert "backend" not in mgr.snapshot()["active_sets"]["R"]
+    # Re-deferring to the same specialist on the same chain is allowed.
+    again = mgr.validate(parent=root, target="backend", task="and again")
+    assert again.depth == 1
+    assert again.chain_root_id == "R"
+
+
+def test_validate_is_pure_so_a_failed_submit_reserves_nothing():
+    """``validate`` must not reserve. The window between the loop check
+    and the delegation record existing used to hold a reservation, so
+    anything raising in between — an unknown harness override (400), a
+    store failure — stranded a target that no delegation ever backed
+    and the orchestrator could never defer to it again."""
+    mgr = DelegationManager(max_depth=10, chain_budget=200_000)
+    root = _delegation(delegation_id="R", agent="orchestrator", depth=0)
+    mgr.validate(parent=root, target="backend", task="x")
+    # Nothing committed -> nothing reserved.
+    assert "R" not in mgr.snapshot()["active_sets"]
+    assert "R" not in mgr.snapshot()["chain_tokens"]
+    # So the same target is still free.
+    assert mgr.validate(parent=root, target="backend", task="x").depth == 1
+
+
+def test_concurrent_defers_to_one_agent_release_one_at_a_time():
+    """Reservations are counted, not boolean.
+
+    ``validate`` is pure, so two defers to the same agent can both pass
+    the loop check before either commits. A boolean set would free the
+    name when the FIRST settles, while the second is still live."""
+    mgr = DelegationManager(max_depth=10, chain_budget=200_000)
+    root = _delegation(delegation_id="R", agent="orchestrator", depth=0)
+    first = mgr.validate(parent=root, target="backend", task="one")
+    second = mgr.validate(parent=root, target="backend", task="two")
+    mgr.commit(first)
+    mgr.commit(second)
+    first.status = "done"
+    mgr.record_settled(first)
+    with pytest.raises(AgentBusyError):
+        mgr.validate(parent=root, target="backend", task="three")
+    second.status = "failed"
+    mgr.record_settled(second)
+    assert mgr.validate(parent=root, target="backend", task="four").depth == 1
 
 
 def test_loop_detection_is_per_chain():
@@ -153,7 +199,7 @@ def test_loop_detection_is_per_chain():
     mgr = DelegationManager(max_depth=10, chain_budget=200_000)
     # Chain 1: root R1 -> backend
     r1 = _delegation(delegation_id="R1", agent="orchestrator", depth=0)
-    mgr.validate(parent=r1, target="backend", task="x")
+    mgr.commit(mgr.validate(parent=r1, target="backend", task="x"))
     # Chain 2: root R2 -> backend (no loop; different chain)
     r2 = _delegation(delegation_id="R2", agent="orchestrator", depth=0)
     d2 = mgr.validate(parent=r2, target="backend", task="x")
@@ -175,6 +221,7 @@ def test_budget_accumulates_coordination_tokens():
     # A small task stays well under the cap.
     d1 = mgr.validate(parent=root, target="backend", task="hello world", reason="x")
     assert d1.coordination_tokens > 0
+    mgr.commit(d1)
     # Snapshot the chain tokens.
     snap1 = mgr.snapshot()
     assert snap1["chain_tokens"]["R"] == d1.coordination_tokens
@@ -184,6 +231,7 @@ def test_budget_accumulates_coordination_tokens():
         coordination_tokens=d1.coordination_tokens,
     )
     d2 = mgr.validate(parent=d1_record, target="frontend", task="more text", reason="")
+    mgr.commit(d2)
     snap2 = mgr.snapshot()
     assert snap2["chain_tokens"]["R"] == d1.coordination_tokens + d2.coordination_tokens
 
@@ -199,6 +247,7 @@ def test_budget_rejects_when_chain_exceeds_cap():
     d1 = mgr.validate(parent=root, target="backend", task="abc", reason="")
     assert d1.coordination_tokens > 0
     assert d1.coordination_tokens < 20
+    mgr.commit(d1)
     b_record = _delegation(
         delegation_id="B",
         agent="backend",
@@ -235,88 +284,101 @@ def test_budget_explicit_cap():
 
 
 # ---------------------------------------------------------------------------
-# record_terminal
+# record_settled
 # ---------------------------------------------------------------------------
 
 
-def test_record_terminal_frees_root_on_done():
-    """When the root of a chain reaches done, the entire chain's
-    cache entries are freed. A new defer with a brand-new root
+def test_record_settled_frees_root_on_done():
+    """When the root of a chain settles, the entire chain's
+    reservations are freed. A new defer with a brand-new root
     starts clean."""
     mgr = DelegationManager(max_depth=10, chain_budget=200_000)
     root = _delegation(delegation_id="R", agent="alpha", depth=0)
-    mgr.validate(parent=root, target="backend", task="x")
-    mgr.validate(
-        parent=_delegation(
-            delegation_id="B", agent="backend", depth=1, chain_root_id="R"
-        ),
-        target="frontend",
-        task="y",
+    mgr.commit(mgr.validate(parent=root, target="backend", task="x"))
+    mgr.commit(
+        mgr.validate(
+            parent=_delegation(
+                delegation_id="B", agent="backend", depth=1, chain_root_id="R"
+            ),
+            target="frontend",
+            task="y",
+        )
     )
     snap_before = mgr.snapshot()
     assert "R" in snap_before["active_sets"]
-    # Root reaches done. The root's record has chain_root_id=None
-    # (the cache key is itself), so the manager recognises it as a
-    # root terminal.
-    mgr.record_terminal(
+    # Root settles. The root's record has chain_root_id=None
+    # (the chain key is itself), so the manager recognises it as a
+    # root and frees the whole chain.
+    mgr.record_settled(
         _delegation(
             delegation_id="R", agent="alpha", depth=0, status="done"
         )
     )
     snap_after = mgr.snapshot()
-    # The chain cache for "R" is dropped entirely.
+    # The chain state for "R" is dropped entirely.
     assert "R" not in snap_after["active_sets"]  # not a key in the cache
     assert "R" not in snap_after["chain_tokens"]
 
 
-def test_record_terminal_removes_non_root_agent():
-    """A non-root terminal just removes that agent from the active
-    set (the chain continues). A new defer on the same chain with
-    a different target succeeds; deferring to the just-finished
-    target is no longer a loop."""
+def test_record_settled_removes_non_root_agent():
+    """A non-root that settles releases just that agent (the chain
+    continues). A new defer on the same chain with a different target
+    succeeds; deferring to the just-finished target is no longer a
+    loop."""
     mgr = DelegationManager(max_depth=10, chain_budget=200_000)
     root = _delegation(delegation_id="R", agent="alpha", depth=0)
-    mgr.validate(parent=root, target="backend", task="x")
+    mgr.commit(mgr.validate(parent=root, target="backend", task="x"))
     b_record = _delegation(
         delegation_id="B", agent="backend", depth=1, chain_root_id="R"
     )
-    mgr.validate(parent=b_record, target="frontend", task="y")
-    # backend is in the active set.
+    mgr.commit(mgr.validate(parent=b_record, target="frontend", task="y"))
+    # backend is reserved.
     assert "backend" in mgr.snapshot()["active_sets"]["R"]
-    # backend reaches done. The non-root record carries chain_root_id
+    # backend settles. The non-root record carries chain_root_id
     # so the manager knows which chain to update.
-    mgr.record_terminal(
+    mgr.record_settled(
         _delegation(
             delegation_id="B", agent="backend", depth=1,
             chain_root_id="R", status="done",
         )
     )
-    # backend is freed; the chain still has frontend in the active set.
+    # backend is released; the chain still has frontend reserved.
     snap = mgr.snapshot()
     assert "backend" not in snap["active_sets"]["R"]
     assert "frontend" in snap["active_sets"]["R"]
 
 
+def test_record_settled_ignores_unsettled_statuses():
+    """A delegation still working holds its reservation — releasing on
+    anything but a settled status would defeat the guard entirely."""
+    mgr = DelegationManager(max_depth=10, chain_budget=200_000)
+    root = _delegation(delegation_id="R", agent="alpha", depth=0)
+    mgr.commit(mgr.validate(parent=root, target="backend", task="x"))
+    for status in ("queued", "running"):
+        rec = _delegation(
+            delegation_id="B", agent="backend", depth=1,
+            chain_root_id="R", status=status,
+        )
+        mgr.record_settled(rec)
+        assert "backend" in mgr.snapshot()["active_sets"]["R"], status
+
+
 # ---------------------------------------------------------------------------
-# rebuild_chain_state (post-restart correctness)
+# rebuild_chain_state (post-restart repair)
 # ---------------------------------------------------------------------------
 
 
 def test_rebuild_chain_state_restores_active_set_and_tokens():
-    """After a process restart the in-memory cache is empty; the
-    manager must rebuild it from the per-project store before
-    answering loop/budget queries accurately. Only child records
-    (parent_task_id set) contribute to the active set and the
-    token accumulator; the root owns the cache but doesn't enter
-    it.
+    """After a process restart the per-chain state is empty; the
+    manager can repopulate it from the per-project store. Only child
+    records (parent_task_id set) contribute, and only while unsettled:
+    the root owns the chain without entering it.
     """
     mgr = DelegationManager(max_depth=10, chain_budget=200_000)
-    # Pre-restart: three live records on chain "R" (root + 2 children)
-    # plus a completed child.
     records = [
-        # The root: owns the chain but isn't in the active set.
+        # The root: owns the chain but isn't a reservation.
         _delegation(delegation_id="R", agent="orchestrator", depth=0),
-        # Two live children.
+        # Two unsettled children.
         _delegation(
             delegation_id="B", agent="backend", depth=1,
             chain_root_id="R", parent_task_id="R",
@@ -325,22 +387,28 @@ def test_rebuild_chain_state_restores_active_set_and_tokens():
         _delegation(
             delegation_id="F", agent="frontend", depth=2,
             chain_root_id="R", parent_task_id="B",
-            coordination_tokens=15, status="review",
+            coordination_tokens=15, status="running",
         ),
-        # A completed child -- already done, not part of the live cache.
+        # Settled children — excluded from the reservations, but their
+        # coordination tokens are still spent on this chain.
         _delegation(
             delegation_id="X", agent="reviewer", depth=1,
             chain_root_id="R", parent_task_id="R",
             coordination_tokens=7, status="done",
         ),
+        # review settles too (ruling 2026-09-30), so it is NOT reserved.
+        _delegation(
+            delegation_id="V", agent="verifier", depth=1,
+            chain_root_id="R", parent_task_id="R",
+            coordination_tokens=4, status="review",
+        ),
     ]
     mgr.rebuild_chain_state("R", records)
     snap = mgr.snapshot()
-    # Active set: backend + frontend (orchestrator is the root and
-    # excluded; the done reviewer is excluded by status filter).
+    # Reservations: backend + frontend only.
     assert snap["active_sets"]["R"] == {"backend", "frontend"}
-    # Token accumulator: 10 + 15 (root + done are excluded).
-    assert snap["chain_tokens"]["R"] == 25
+    # Token accumulator: every child's spend (10 + 15 + 7 + 4).
+    assert snap["chain_tokens"]["R"] == 36
 
 
 # ---------------------------------------------------------------------------
@@ -398,7 +466,7 @@ def test_chain_errors_are_chainerror_subclasses():
     # Depth
     mgr_d = DelegationManager(max_depth=1, chain_budget=200_000)
     p = _delegation(delegation_id="P", agent="alpha", depth=0)
-    mgr_d.validate(parent=p, target="A", task="x")
+    mgr_d.commit(mgr_d.validate(parent=p, target="A", task="x"))
     d1_record = _delegation(
         delegation_id="d1", agent="A", depth=1, chain_root_id="P"
     )
@@ -408,14 +476,14 @@ def test_chain_errors_are_chainerror_subclasses():
         assert isinstance(e, DepthExceededError)
     # Loop
     mgr_l = DelegationManager(max_depth=10, chain_budget=200_000)
-    mgr_l.validate(parent=p, target="A", task="x")
+    mgr_l.commit(mgr_l.validate(parent=p, target="A", task="x"))
     a_record = _delegation(
         delegation_id="A", agent="A", depth=1, chain_root_id="P"
     )
     try:
         mgr_l.validate(parent=a_record, target="A", task="y")
     except ChainError as e:
-        assert isinstance(e, LoopDetectedError)
+        assert isinstance(e, AgentBusyError)
 
 
 # ---------------------------------------------------------------------------
@@ -427,7 +495,7 @@ def test_snapshot_returns_independent_copy():
     """snapshot() must not let callers mutate the live cache."""
     mgr = DelegationManager(max_depth=10, chain_budget=200_000)
     root = _delegation(delegation_id="R", agent="alpha", depth=0)
-    mgr.validate(parent=root, target="backend", task="x")
+    mgr.commit(mgr.validate(parent=root, target="backend", task="x"))
     snap = mgr.snapshot()
     # The returned active set is a frozenset, so it can't be mutated
     # at all. We test the read-only contract by re-fetching the

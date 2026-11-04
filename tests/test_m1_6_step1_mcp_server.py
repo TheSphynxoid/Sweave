@@ -216,14 +216,22 @@ async def test_defer_submits_child_via_v2_tasks_with_parent_link(
 
 @pytest.mark.asyncio
 async def test_defer_surfaces_rejections_as_instructions(monkeypatch):
-    """When DelegationManager rejects the child (loop/depth/budget),
-    the tool returns a 'rejected: <reason>' line with isError=True.
-    The orchestrator can read the text and pick a different target.
+    """When DelegationManager rejects the child (specialist busy /
+    depth / budget), the tool returns a 'rejected: <reason>' line with
+    isError=True. The orchestrator can read the text and act.
+
+    The wording is load-bearing: it is an *instruction*, so it must
+    describe the real constraint. "specialist busy" (a target that is
+    still working) is what the rule has always enforced; it used to be
+    reported as "loop detected", which taught the orchestrator to avoid
+    specialists that were merely busy.
     """
     async def fake_post(path, body, token):
-        # Simulate DelegationManager's loop-detect response shape.
+        # Simulate DelegationManager's specialist-busy response shape.
         raise RuntimeError(
-            "loop detected: 'backend' is already in the active chain (A->backend)"
+            "specialist busy: 'backend' already has an unsettled delegation "
+            "on this chain — a chain runs one delegation per specialist at "
+            "a time"
         )
 
     monkeypatch.setattr("sweave.mcp._http_post", fake_post)
@@ -244,7 +252,8 @@ async def test_defer_surfaces_rejections_as_instructions(monkeypatch):
     assert result.is_error is True
     text = result.content[0].text
     assert text.startswith("rejected:")
-    assert "loop" in text.lower()
+    assert "busy" in text.lower()
+    assert "loop" not in text.lower()
 
 
 @pytest.mark.asyncio

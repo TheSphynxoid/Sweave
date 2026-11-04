@@ -9,13 +9,63 @@ Three rules, in this order (first failure short-circuits):
   1. **Depth cap** (``routing.max_depth``, default 2). Orchestrator
      delegations have depth 0; a defer child has depth 1; a grandchild
      is depth 2. ``parent.depth + 1 > max_depth`` -> reject.
-  2. **Loop detect** (per-chain). Walking the parent's chain_root_id
-     links, the new target must not appear. Cached per chain_root_id
-     in-memory (per-process); cleared on terminal state.
+  2. **One engagement per specialist per chain** (was named "loop
+     detect"). The new target must not already have an UNSETTLED
+     delegation on this chain. Per chain_root_id in-memory
+     (per-process); released when the delegation settles.
   3. **Budget** (``routing.chain_budget``, default 200K coordination
      tokens). The new delegation's ``coordination_tokens`` (tiktoken
      estimate of the defer payload + parent chain turn summaries)
      plus the chain accumulator must stay under the cap.
+
+**Rule 2 is not a cycle detector, and the rename is the fix** (ruling
+2026-09-30). The check is "is this agent name already engaged on this
+chain", a flat set, not "is this an ancestor of me". Two consequences,
+only one of which the old name described:
+
+* It DOES catch ancestor cycles (A -> B -> A), because an ancestor is
+  by definition unsettled while you run under it. That is a corollary.
+* It also refuses a SECOND concurrent delegation to one specialist,
+  which is not a cycle at all. The old message asserted a loop that
+  did not exist and the MCP contract told the orchestrator to "pick
+  another target", teaching it to avoid a specialist that was merely
+  busy. Hence ``AgentBusyError`` / ``specialist_busy``.
+
+At the shipped ``max_depth=2`` the depth cap makes a 3-cycle
+unreachable before rule 2 can see it (verified: ``A->B->A`` returns
+``depth_exceeded`` at 2, ``loop_detected`` only from 3), so rule 2 was
+in practice a concurrency limit wearing a cycle detector's name.
+
+**The real cycle check** — ``target in ancestor_path(parent)``, which
+permits parallel fan-out to one specialist — is deliberately NOT
+implemented. It cannot work alone: a specialist's durable conversation
+is one per ``(Session, specialist)`` (``Session.specialist_sessions``,
+keyed by name only), so two concurrent same-agent delegations would
+resolve to the SAME engine session and the second would die with
+``engine_failed_before_work: turn_active`` (observed live). Parallel
+fan-out needs per-run conversations first — i.e. the ephemeral-run
+ruling in ``docs/SUBAGENT_TEMPLATES_PLAN.md``, still unlocked. That plan
+also explicitly rejected a spawn path that forks "past the
+DelegationManager gates", so weakening rule 2 ahead of it would reopen
+a hole on purpose.
+
+**Check, then commit.** :meth:`validate` is a PURE check — it reads
+the per-chain state and returns the record that *would* be created,
+without touching anything. :meth:`commit` is the single writer of that
+state and takes the record :meth:`validate` returned, so the agent
+name and the token count cannot drift from what was checked. A caller
+therefore holds no reservation while the submission is still in
+flight: if the submit raises, there is nothing to unwind (this was a
+real leak — a rejected harness override, or a store failure between
+validate and submit, left the target reserved with no delegation
+behind it, and the orchestrator could never defer to it again).
+
+**Settled means settled** (``review`` counts, ruling 2026-09-30). The
+release predicate is ``is_join_settled`` — the SAME rule the synthesis
+join and the parent gate use — not a private ``{done, failed}``. A
+successful delegation lands in ``review``, so the old vocabulary meant
+success NEVER released: one defer per specialist per turn, refused as
+"loop detected" while nothing was looping.
 
 The budget counts **coordination traffic only** by design (see plan
 §Rulings): the opencode v2 stream exposes no per-turn token count, so
@@ -47,7 +97,7 @@ from typing import Any
 import tiktoken
 
 from sweave.config.schemas import SweaveConfig
-from sweave.runtime.delegation_store import Delegation
+from sweave.runtime.delegation_store import Delegation, is_join_settled
 
 logger = logging.getLogger(__name__)
 
@@ -62,8 +112,15 @@ class DepthExceededError(ChainError):
     code = "depth_exceeded"
 
 
-class LoopDetectedError(ChainError):
-    code = "loop_detected"
+class AgentBusyError(ChainError):
+    """The target already has an unsettled delegation on this chain.
+
+    Renamed from ``LoopDetectedError`` (2026-09-30): the check is a
+    flat per-chain set of engaged agent names, so the common case is
+    not a cycle at all — it is a specialist that is still working.
+    """
+
+    code = "specialist_busy"
 
 
 class BudgetExceededError(ChainError):
@@ -103,27 +160,27 @@ def estimate_tokens(*texts: str) -> int:
 class DelegationManager:
     """Per-process chain validator for the deferral tree.
 
-    Holds two caches (per chain_root_id):
-    * **active set**: the set of agent names currently in the chain
-      (loop detect). Cleared on terminal state of the root.
-    * **token accumulator**: total coordination tokens spent so far on
-      this chain. Updated on every defer.
+    Holds two per-``chain_root_id`` maps (live delegations only):
+    * **active counts**: agent name -> how many delegations to that
+      agent are unsettled on this chain (the specialist-busy rule).
+      Counted, not boolean, because two live delegations to one agent
+      (a fix round while the original still awaits review) are two
+      reservations and must both release before the name is free again.
+    * **token accumulator**: coordination tokens committed on this
+      chain so far.
 
-    Both are in-memory. Process restart clears them; the per-project
-    delegation store is the persistent record, and the manager
-    rebuilds the cache from the store on demand via
-    :meth:`rebuild_chain_state`.
-
-    Concurrency: the per-project ``asyncio.Lock`` from the per-project
-    delegation store (M1.1) covers the store writes; the manager's
-    own updates are guarded by an internal lock. Two concurrent
-    defers in the same process serialise on this lock.
+    Both are in-memory and **per-process**: a restart empties them
+    (the per-project delegation store is the durable record, and
+    :meth:`rebuild_chain_state` can repopulate them from it — it is
+    a repair tool, not an automatic step). The state only ever moves
+    through :meth:`commit` (add) and :meth:`record_settled` (remove),
+    so a reservation exists if and only if a delegation record does.
     """
 
     def __init__(self, max_depth: int = 2, chain_budget: int = 200_000) -> None:
         self.max_depth = max_depth
         self.chain_budget = chain_budget
-        self._active_sets: dict[str, set[str]] = {}
+        self._active_counts: dict[str, dict[str, int]] = {}
         self._chain_tokens: dict[str, int] = {}
         self._lock = threading.Lock()
 
@@ -136,7 +193,11 @@ class DelegationManager:
         task: str,
         reason: str = "",
     ) -> Delegation:
-        """Validate a defer and return a new (unpersisted) Delegation.
+        """Check a defer and return the new (unpersisted) Delegation.
+
+        **Pure** — it reads the per-chain state and mutates nothing.
+        Call :meth:`commit` with the result once the delegation record
+        actually exists.
 
         ``parent`` is the orchestrator's own delegation when
         ``target`` is the first defer in a chain; ``None`` means
@@ -144,7 +205,8 @@ class DelegationManager:
 
         Raises:
           * ``DepthExceededError`` if parent.depth + 1 > max_depth
-          * ``LoopDetectedError`` if target is in the active chain
+          * ``AgentBusyError`` if target already has an unsettled
+            delegation on this chain (which includes ancestor cycles)
           * ``BudgetExceededError`` if the new chain tokens would
             exceed the cap
         """
@@ -162,7 +224,7 @@ class DelegationManager:
                 )
             )
             # Top-level delegations (no parent) carry chain_root_id=None
-            # and don't participate in the chain caches; they're the
+            # and don't participate in the chain state; they're the
             # user-initiated root and not subject to chain rules.
             # coordination_tokens=0 by design: the cap bounds the
             # *coordination* traffic between defer hops, not the
@@ -180,12 +242,23 @@ class DelegationManager:
                     coordination_tokens=0,
                 )
 
-            # Loop detect
-            active = self._active_sets.setdefault(chain_root_id, set())
-            if target in active:
-                raise LoopDetectedError(
-                    f"loop detected: '{target}' is already in the active chain "
-                    f"(chain_root_id={chain_root_id}, active={sorted(active)})"
+            # One engagement per specialist per chain. A settled
+            # delegation (done / failed / review) holds no reservation,
+            # so the target is free again — that is what makes "one
+            # defer per specialist" false. An unsettled one blocks a
+            # second concurrent delegation, and (as a corollary) any
+            # ancestor cycle, since an ancestor is unsettled by
+            # definition while you run under it.
+            active = self._active_counts.get(chain_root_id, {})
+            if active.get(target, 0) > 0:
+                raise AgentBusyError(
+                    f"specialist busy: '{target}' already has an unsettled "
+                    f"delegation on this chain — a chain runs one "
+                    f"delegation per specialist at a time "
+                    f"(chain_root_id={chain_root_id}, "
+                    f"engaged={sorted(n for n, c in active.items() if c)}). "
+                    f"End your turn and follow up once it settles, or pick "
+                    f"another target."
                 )
 
             # Budget
@@ -197,9 +270,6 @@ class DelegationManager:
                     f"> chain_budget={self.chain_budget} (chain_root_id={chain_root_id})"
                 )
 
-            # Accept: update caches + build the new record
-            active.add(target)
-            self._chain_tokens[chain_root_id] = current + new_tokens
             return self._build_new(
                 parent=parent,
                 target=target,
@@ -210,87 +280,121 @@ class DelegationManager:
                 coordination_tokens=new_tokens,
             )
 
-    def record_terminal(self, delegation: Delegation) -> None:
-        """Called when a delegation reaches a terminal state. Frees
-        the per-chain cache when the **root** is terminal (no more
-        defers possible on this chain); for non-roots, just removes
-        the agent from the active set (its subtree may still be
-        active).
+    def commit(self, checked: Delegation) -> None:
+        """Record *checked* (a record :meth:`validate` returned) as a
+        live delegation on its chain.
+
+        The single writer of the per-chain state. Called only after the
+        delegation record exists, so the caches cannot name a target
+        that no delegation backs. A top-level delegation (no chain)
+        is a no-op.
+
+        The chain's token accumulator is NOT freed when a chain goes
+        quiet — a chain's budget is the chain's; only the root
+        settling ends it (see :meth:`record_settled`).
         """
-        if delegation.status not in {"done", "failed"}:
+        chain_root_id = checked.chain_root_id
+        if not chain_root_id:
+            return
+        with self._lock:
+            counts = self._active_counts.setdefault(chain_root_id, {})
+            counts[checked.agent] = counts.get(checked.agent, 0) + 1
+            self._chain_tokens[chain_root_id] = (
+                self._chain_tokens.get(chain_root_id, 0) + checked.coordination_tokens
+            )
+
+    def record_settled(self, delegation: Delegation) -> None:
+        """Release *delegation*'s reservation because it settled.
+
+        Settled is ``is_join_settled`` — ``done``, ``failed`` OR
+        ``review`` (ruling 2026-09-30). That last one is the whole
+        point: a successful delegation lands in ``review``, so under
+        the old ``{done, failed}`` rule success never released and the
+        orchestrator could only ever defer to a given specialist once
+        per turn. ``review`` awaits a human promotion, and it owes no
+        more work to the chain — the same reason the join treats it as
+        settled.
+
+        The **root** settling frees the whole chain (no more defers
+        are possible on it). A non-root releases only its own name,
+        counted, so a sibling delegation to the same agent stays
+        blocked until it settles too.
+        """
+        if not is_join_settled(delegation.status):
             return
         with self._lock:
             # chain_root_id is None for top-level roots; in that
-            # case the delegation IS the root. Otherwise, the root
-            # is identified by the chain_root_id field; the
-            # delegation is the root iff its id == chain_root_id.
+            # case the delegation IS the root. Otherwise the root is
+            # identified by the chain_root_id field; the delegation is
+            # the root iff its id == chain_root_id.
             chain_root_id = delegation.chain_root_id or delegation.delegation_id
             is_root = (
                 chain_root_id == delegation.delegation_id
                 and delegation.parent_task_id is None
             )
             if is_root:
-                # Root reached terminal: chain is over.
-                self._active_sets.pop(chain_root_id, None)
+                # Root settled: chain is over.
+                self._active_counts.pop(chain_root_id, None)
                 self._chain_tokens.pop(chain_root_id, None)
+                return
+            counts = self._active_counts.get(chain_root_id)
+            if counts is None:
+                return
+            remaining = counts.get(delegation.agent, 0) - 1
+            if remaining > 0:
+                counts[delegation.agent] = remaining
             else:
-                # Non-root: remove THIS agent from the active set
-                # (its subtree may still be active).
-                active = self._active_sets.get(chain_root_id)
-                if active is not None:
-                    active.discard(delegation.agent)
+                counts.pop(delegation.agent, None)
 
     def rebuild_chain_state(
         self, chain_root_id: str, records: Iterable[Delegation]
     ) -> None:
-        """Rebuild the active-set + token accumulator from the
-        per-project store. Used after a process restart (the
-        in-memory caches start empty) so loop/budget checks resume
-        correctly.
+        """Repopulate the per-chain state for *chain_root_id* from
+        *records* — the durable per-project store.
+
+        A **repair tool, not an automatic step**: the caches are
+        per-process, so a restart empties them and the loop/budget
+        checks that follow run against an empty chain until someone
+        calls this. Nothing in the request path does.
 
         Only **child records** (those with a non-null
-        ``parent_task_id``) contribute to the active set and the
-        token accumulator. The chain root itself doesn't enter the
-        cache -- it owns the cache, the orchestrator is the caller
-        (not a defer target), and the root's coordination_tokens
-        are not the cost the cap is bounding (the cap targets
-        coordination traffic *between* deferral hops, not the
-        orchestrator's own first turn).
+        ``parent_task_id``) contribute, and only while they are
+        unsettled: the root owns the chain without entering it (the
+        orchestrator is the caller, not a defer target, and the root's
+        coordination_tokens are not the cost the cap is bounding).
         """
         with self._lock:
-            active: set[str] = set()
+            counts: dict[str, int] = {}
             tokens = 0
             for r in records:
-                if r.status not in {"queued", "running", "review"}:
-                    continue
-                # Only defer targets count toward the active set
-                # and the budget. The root's record is included in
-                # the iteration only to anchor the chain -- the
-                # other fields (parent_task_id == None) identify
-                # the root and skip below.
                 if not r.parent_task_id:
                     continue
-                if r.agent:
-                    active.add(r.agent)
                 tokens += r.coordination_tokens
-            self._active_sets[chain_root_id] = active
+                if is_join_settled(r.status):
+                    continue
+                if r.agent:
+                    counts[r.agent] = counts.get(r.agent, 0) + 1
+            self._active_counts[chain_root_id] = counts
             self._chain_tokens[chain_root_id] = tokens
 
     def snapshot(self) -> dict[str, Any]:
-        """Read-only view of the in-memory caches (for tests + the
-        Children tab's optional "chain status" indicator).
+        """Read-only view of the per-chain state (tests + the Children
+        tab's optional "chain status" indicator).
 
-        Returns a deep copy: callers cannot mutate the live cache.
-        Active sets are exposed as frozensets so set-equality
-        comparisons work in tests (``snap["active_sets"]["R"] ==
-        {"backend", "frontend"}``); the orchestrator's UI consumer
-        can convert to a list on its side.
+        Returns a deep copy: callers cannot mutate the live state. The
+        active counts are projected back to the plain set of reserved
+        agent names (anything with a non-zero count) so callers keep
+        comparing against ``{"backend", "frontend"}``.
         """
         with self._lock:
             return {
-                "active_sets": {k: frozenset(v) for k, v in self._active_sets.items()},
+                "active_sets": {
+                    k: frozenset(n for n, c in v.items() if c > 0)
+                    for k, v in self._active_counts.items()
+                },
                 "chain_tokens": dict(self._chain_tokens),
             }
+
 
     # -- helpers --------------------------------------------------------
 

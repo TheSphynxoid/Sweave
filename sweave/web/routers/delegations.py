@@ -436,12 +436,14 @@ async def submit_task_v2(
                 ),
             )
         except ChainError as e:
-            # Incident 2026-09-11 (backend re-dispatch rejected by loop
-            # detection): rejections were invisible server-side — the
-            # "rejected: ..." line returns to the LLM only, so the next
-            # "why was my re-dispatch rejected" is unanswerable from
-            # web.log. Log every chain rejection with its code, target
-            # and chain root; the HTTP surface is unchanged.
+            # Incident 2026-09-11 (a re-dispatch refused because the
+            # target was busy): rejections were invisible server-side —
+            # the "rejected: ..." line returns to the LLM only, so the
+            # next "why was my re-dispatch rejected" is unanswerable
+            # from web.log. Log every chain rejection with its code,
+            # target and chain root; the HTTP surface is unchanged.
+            # (``e.code`` is the authority: ``specialist_busy`` since
+            # the 2026-09-30 rename, was ``loop_detected``.)
             logger.warning(
                 "submit_task_v2: chain %s rejected (parent=%s target=%s "
                 "chain_root=%s): %s",
@@ -483,6 +485,22 @@ async def submit_task_v2(
         # default three layers down.
         harness=_validate_harness_override(request.harness),
     )
+
+    # The chain reservation is committed HERE, not in validate(): validate
+    # is a pure check, so the window between the loop check and the record
+    # existing reserves nothing. Anything that raises before this line (an
+    # unknown harness override → 400, a store failure) leaves no reservation
+    # behind — the old shape reserved inside validate and could strand a
+    # target that no delegation ever backed.
+    if new_delegation is not None:
+        try:
+            state.delegation_manager.commit(new_delegation)
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "submit_task_v2: delegation_manager.commit failed for %s",
+                delegation.delegation_id,
+                exc_info=True,
+            )
 
     # M1.2 step 3: append an override log entry if the user supplied an
     # explicit ``agent`` that differs from the router's decision. The

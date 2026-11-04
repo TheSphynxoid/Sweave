@@ -31,8 +31,9 @@ the per-project opencode.json (M1.6 step 3) injects it into the
 spawned process via the ``environment`` block.
 
 **Tool results** are plain-text success/error strings. Errors are
-*instructions* the orchestrator can act on (e.g. "loop detected:
-sql-expert already in chain") -- not stack traces. The MCP
+*instructions* the orchestrator can act on (e.g. "specialist busy:
+sql-expert already has an unsettled delegation on this chain") -- not
+stack traces. The MCP
 protocol's structured ``isError`` flag is set so a code-mode
 client can branch, but the orchestrator's text-mode path gets a
 human-readable line either way.
@@ -352,7 +353,20 @@ async def _defer(ctx: Any, params: types.CallToolRequestParams) -> types.CallToo
         # budget) come back as 4xx with a "detail" string; surface
         # them as plain text so the orchestrator's text path can read.
         msg = str(e)
-        if "loop detected" in msg.lower() or "depth" in msg.lower() or "budget" in msg.lower():
+        # Chain-rule rejections (specialist busy / depth / budget) come
+        # back as 4xx with a "detail" string; surface them as plain text
+        # so the orchestrator's text path can read. Matched on the
+        # message because that is the contract; "specialist busy" is the
+        # renamed "loop detected" (2026-09-30 — the rule was always a
+        # concurrency limit, and the old wording taught the orchestrator
+        # to avoid specialists that were merely busy).
+        low = msg.lower()
+        if (
+            "specialist busy" in low
+            or "loop detected" in low
+            or "depth" in low
+            or "budget" in low
+        ):
             return _result_text(f"rejected: {msg}", is_error=True)
         return _result_text(f"error: {msg}", is_error=True)
     delegation_id = data.get("delegation_id", "?")
@@ -646,8 +660,9 @@ async def _list_tools_handler(
                     "Hand work to a named specialist as a child "
                     "delegation. Returns `queued: <id>` (end your turn; "
                     "a follow-up turn synthesizes blocking children) "
-                    "or `rejected: <reason>` (depth/loop/budget — pick "
-                    "another target or wrap up)."
+                    "or `rejected: <reason>` (specialist busy / depth / "
+                    "budget — end your turn and follow up, or pick "
+                    "another target)."
                 ),
                 inputSchema={
                     "type": "object",

@@ -163,9 +163,9 @@ def test_chain_loop_rejection_logs_warning(client: TestClient, caplog):
             json={"task": "retry", "agent": "backend", "parent_task_id": child_id},
         )
     assert r.status_code == 409
-    assert "rejected: loop detected" in r.json()["detail"]
+    assert "rejected: specialist busy" in r.json()["detail"]
     logged = " ".join(rec.message for rec in caplog.records)
-    assert "loop_detected" in logged
+    assert "specialist_busy" in logged
     assert "backend" in logged
     assert parent_id in logged
 

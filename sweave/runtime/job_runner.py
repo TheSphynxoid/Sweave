@@ -25,7 +25,7 @@ What the runner does **not** do (deferred to later milestones):
 
 * lifecycle completion detection from the harness (M1.4)
 * per-specialist active-task tracking (M1.3)
-* deferral depth / loop detection (M1.6)
+* deferral depth / specialist-busy / chain budget (M1.6)
 * streaming output (M1.8)
 * cost budgets (M1.5/6)
 """
@@ -281,12 +281,13 @@ class JobRunner:
         # (session_id) -> (getter, setter) over
         # Session.specialist_sessions. See __init__.
         self.session_bindings = session_bindings
-        # M1.6 step 2: per-process DelegationManager. On terminal
-        # status, we call ``record_terminal`` to free the per-chain
-        # cache (so a new defer on the same chain can pick a new
-        # target) and (for the root) drop the cache entirely (chain
-        # is over). Best-effort: failures are logged, never raised --
-        # the delegation result stands on its own.
+        # M1.6 step 2: per-process DelegationManager. On settle we call
+        # ``record_settled`` to release the per-chain reservations (so
+        # the same specialist can be deferred to again once its
+        # delegation settles) and (for the root) drop the chain
+        # entirely (the chain is over). Best-effort: failures are
+        # logged, never raised -- the delegation result stands on its
+        # own.
         self.delegation_manager = delegation_manager
         self.permission_roots_resolver = permission_roots_resolver
         self.project_config_resolver = project_config_resolver
@@ -2789,25 +2790,29 @@ class JobRunner:
                 "task_id": delegation.task_id,
             },
         )
-        # M1.6 step 2: notify the DelegationManager of a terminal
-        # transition so the per-chain caches free up. Best-effort;
-        # the cache is per-process, so a missed call only affects the
-        # current process's view of the chain (the persisted record
-        # is the source of truth and ``rebuild_chain_state`` recovers
-        # on next defer in the same process). The in-memory status is
-        # set first so downstream readers (manager, worktree removal)
-        # see the settled state even without a manager wired.
-        if new_status in {"done", "failed"}:
+        # M1.6 step 2: notify the DelegationManager when the delegation
+        # settles so the per-chain reservations free up. The predicate is
+        # ``is_join_settled`` (done / failed / review), the SAME rule the
+        # join and the parent gate use — a second, narrower vocabulary here
+        # meant a *successful* delegation (which lands in review) never
+        # released, so the orchestrator could defer to a specialist only
+        # once per turn and the second attempt came back "loop detected"
+        # while nothing was looping. Best-effort; the state is per-process,
+        # so a missed call affects only this process's view of the chain
+        # (the persisted record is the source of truth). The in-memory
+        # status is set first so downstream readers (manager, worktree
+        # removal) see the settled state even without a manager wired.
+        if is_join_settled(new_status):
             try:
                 delegation.status = new_status
             except Exception:  # noqa: BLE001
                 pass
-        if new_status in {"done", "failed"} and self.delegation_manager is not None:
+        if is_join_settled(new_status) and self.delegation_manager is not None:
             try:
-                self.delegation_manager.record_terminal(delegation)
+                self.delegation_manager.record_settled(delegation)
             except Exception:  # noqa: BLE001
                 logger.warning(
-                    "JobRunner: delegation_manager.record_terminal failed for %s",
+                    "JobRunner: delegation_manager.record_settled failed for %s",
                     delegation.delegation_id,
                     exc_info=True,
                 )

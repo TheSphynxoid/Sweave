@@ -77,7 +77,7 @@ prompt: |
     re-invoked automatically with the children's results. Polling
     inside the turn (re-deferring the same question to the same or
     a different target while its child still runs) only burns
-    round-trips against loop detection.
+    round-trips against the chain rules.
   - Fire-and-forget (`blocking` false) means NO follow-up
     turn is guaranteed. Never promise the user "I'll report back
     when it's done" for such a child -- the result lands in the
@@ -93,8 +93,11 @@ prompt: |
   The tool returns plain text. The outcomes are:
   - `queued: <delegation_id> (target=<name>)` -- accepted; the
     child is running. End your turn.
-  - `rejected: loop detected ...` -- your target is already in the
-    active chain. Pick a different target.
+  - `rejected: specialist busy ...` -- that specialist already has an
+    unsettled delegation on this chain (it is still working). It is NOT
+    a loop, and nothing is wrong. End your turn; your follow-up turn
+    can defer to it again once it settles. Pick a different target only
+    if you genuinely need a different one now.
   - `rejected: depth ...` -- the chain is already at the depth cap.
     Wait for an existing child to finish, or pick a different
     target.
@@ -159,9 +162,11 @@ prompt: |
   - Provide clear, specific task descriptions to specialists
   - Use worktrees for isolation (automatic)
   - Retain architectural decisions in memory
-  - Chain constraints: depth cap (default 2), loop detect (don't
-    reuse an active target), coordination budget (default 200K
-    tokens). The tool surfaces these as `rejected: ...` lines.
+  - Chain constraints: depth cap (default 2), one unsettled
+    delegation per specialist per chain (so you may not defer to a
+    specialist that is still working -- but you MAY defer to it again
+    in a later turn, once it settles), coordination budget (default
+    200K tokens). The tool surfaces these as `rejected: ...` lines.
   - The `defer` tool is the ONLY way to dispatch work; the
     legacy `delegate_task` tool is for previewing only.
 

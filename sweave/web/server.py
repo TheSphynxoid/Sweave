@@ -271,6 +271,23 @@ async def lifespan(app: FastAPI):
             _swept["index_entries"],
         )
     state.subagent_runs = SubAgentRunStore()
+
+    # M1.6 step 2: build the DelegationManager from the loaded config
+    # BEFORE the JobRunner that consumes it. The v2 task endpoint runs
+    # ``validate`` before delegating to the runner when
+    # ``parent_task_id`` is set; the MCP ``defer`` tool also goes
+    # through this gate (via /api/v2/tasks); the runner uses the same
+    # manager to RELEASE reservations on terminal transitions.
+    # 2026-10-06 audit: this construction used to sit ~215 lines
+    # below the JobRunner, so the production runner held ``None`` for
+    # the life of the process — routes committed reservations and
+    # nothing ever released them (specialist-busy 409s until
+    # restart). The wiring test in
+    # tests/test_delegation_chain_release.py pins the agreement.
+    from sweave.runtime.delegation_manager import DelegationManager
+
+    state.delegation_manager = DelegationManager.from_config(config_manager.get())
+
     # M1.2 step 2: build the specialist resolver first so the JobRunner
     # can be wired with the specialist factory + saver closures below.
     from sweave.runtime.specialist_store import SpecialistResolver
@@ -385,6 +402,14 @@ async def lifespan(app: FastAPI):
             config_manager, project_manager, name
         ),
     )
+    # The agreement, asserted where it is made: routes commit chain
+    # reservations through ``state.delegation_manager`` and the runner
+    # releases them through its own reference — these MUST be the one
+    # manager. (2026-10-06 audit: the runner held ``None`` here for
+    # the whole process because this construction preceded the
+    # manager's assignment; tests construct JobRunner directly and
+    # could not see the production wiring.)
+    assert state.job_runner.delegation_manager is state.delegation_manager
     # One-time legacy import: if the anchored file is absent but the
     # in-memory dynamic_agents dict has entries (from the legacy CWD-
     # relative file), bring them into the new global store.
@@ -556,14 +581,6 @@ async def lifespan(app: FastAPI):
 
     config_manager.register_reload_callback(_apply_turn_timeout)
     config_manager.enable_hot_reload()
-
-    # M1.6 step 2: build the DelegationManager from the loaded config.
-    # The v2 task endpoint runs ``validate`` before delegating to the
-    # runner when ``parent_task_id`` is set; the MCP ``defer`` tool
-    # also goes through this gate (via /api/v2/tasks).
-    from sweave.runtime.delegation_manager import DelegationManager
-
-    state.delegation_manager = DelegationManager.from_config(config_manager.get())
 
     # M1.9 step 3 (+ M1.11 no-timeout questions): build the
     # EscalationStore for ask_human / escalate. The store

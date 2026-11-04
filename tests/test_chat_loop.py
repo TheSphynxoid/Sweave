@@ -1507,3 +1507,61 @@ async def test_direct_mode_task_id_survives_the_worktree_gate(tmp_path: Path):
     assert len(calls["created"]) == 2
     _validate_worktree_ids(calls["created"][1][0], "orchestrator")
     assert calls["created"][1][0] != calls["created"][0][0]
+
+
+@pytest.mark.asyncio
+async def test_normal_turn_settles_the_chain_in_delegation_manager(tmp_path: Path):
+    """Every normally-completed chat turn must release its chain state.
+
+    ``_finalise_turn`` writes the record directly (it never goes
+    through ``JobRunner._transition``), so without an explicit release
+    the turn's chain stayed resident in the DelegationManager for the
+    life of the process (2026-10-06 audit: the crash cleanup and the
+    Stop backstop released; the common path did not)."""
+    from types import SimpleNamespace
+
+    from sweave.runtime.delegation_manager import DelegationManager
+    from sweave.runtime.delegation_store import Delegation
+
+    pm = ProjectManager(base_path=tmp_path / "projects")
+    session = _new_session(pm, tmp_path)
+    chat = _build_chat_loop(pm=pm, send_responses=["done"])
+
+    store = await chat.delegation_stores.for_project(tmp_path)
+    turn_id = "chatturndeadbeef01"
+    await store.add(
+        Delegation(
+            delegation_id=turn_id,
+            kind="chat",
+            agent="sweave-orchestrator",
+            task="hi",
+            status="running",
+        )
+    )
+    manager = DelegationManager()
+    # The defer path commits children under the chat turn's chain
+    # (chain_root_id = the turn's delegation id); seed one reservation
+    # the way a live defer would have.
+    child = Delegation(
+        delegation_id="child00000001",
+        kind="task",
+        agent="backend",
+        task="x",
+        status="running",
+        parent_task_id=turn_id,
+        chain_root_id=turn_id,
+        depth=1,
+    )
+    manager.commit(child)
+    assert manager.snapshot()["active_sets"].get(turn_id)
+
+    chat.job_runner = SimpleNamespace(delegation_manager=manager)
+    loaded = pm.get_session(session.id)
+    await chat._finalise_turn(
+        session=loaded,
+        session_id=session.id,
+        user_msg=None,
+        delegation_id=turn_id,
+        assistant_text="done",
+    )
+    assert not manager.snapshot()["active_sets"].get(turn_id)

@@ -2327,6 +2327,41 @@ class ChatLoop:
                 pass
             return False
 
+    def _release_chat_chain(self, delegation_id: str, store: Any) -> None:
+        """Tell the DelegationManager that the chat turn *delegation_id*
+        settled, so its chain's reservations are freed.
+
+        A chat turn carries ``chain_root_id=None`` and is its own chain
+        root — the children's ``chain_root_id`` is the turn's delegation
+        id — so this one call releases the whole chain. Three ChatLoop
+        settle paths write the record directly instead of going through
+        ``JobRunner._transition`` (the crash cleanup, the Stop
+        backstop, and ``_finalise_turn`` — the normal path), and
+        without this they left the chain resident for the life of the
+        process.
+
+        Callers must have persisted the settled status first: this
+        reads the record back and ``record_settled`` no-ops unless the
+        status is join-settled. Best-effort and never raises: a missing
+        manager (no JobRunner wired, as in most tests) or an unreadable
+        record just means there is nothing to release.
+        """
+        manager = getattr(self.job_runner, "delegation_manager", None)
+        if manager is None:
+            return
+        try:
+            record = store.get(delegation_id)
+        except Exception:  # noqa: BLE001
+            return
+        if record is None:
+            return
+        try:
+            manager.record_settled(record)
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "ChatLoop: chain release failed for %s", delegation_id, exc_info=True
+            )
+
     async def _crash_finalise(
         self,
         session_id: str,
@@ -2361,6 +2396,13 @@ class ChatLoop:
                 output=partial,
                 error=text,
             )
+            # A chat turn is its own chain root, so its settle is what
+            # frees the chain's reservations. This path writes the store
+            # directly (it runs after the turn body died, so
+            # JobRunner._transition is not reachable) — without the
+            # release every crashed turn left its chain resident for the
+            # life of the process.
+            self._release_chat_chain(delegation_id, store)
         except Exception as cleanup_err:  # noqa: BLE001
             logger.warning(
                 "ChatLoop: crash cleanup for %s failed: %s",
@@ -2645,6 +2687,13 @@ class ChatLoop:
                         target_id, submit_err,
                     )
                     continue
+                try:
+                    manager.commit(checked)
+                except Exception as commit_err:  # noqa: BLE001
+                    logger.warning(
+                        "ChatLoop: review backstop commit failed for %s: %s",
+                        target_id, commit_err,
+                    )
                 try:
                     TraceLog(delegation_id).append(
                         "review_backstop_spawned",
@@ -2964,6 +3013,10 @@ class ChatLoop:
             output=partial,
             error=CANCELLED_BY_USER_ERROR,
         )
+        # Chain release for the same reason as _crash_finalise: the
+        # Stop path settles the chat turn's record directly, and a chat
+        # turn is its own chain root.
+        self._release_chat_chain(delegation_id, store)
         await self._emit(
             "delegation.status_changed",
             {
@@ -4458,6 +4511,13 @@ class ChatLoop:
             output=assistant_text or "",
             error=error_text,
         )
+        # The third direct-settle path (with _crash_finalise and the
+        # Stop backstop): a chat turn never goes through
+        # JobRunner._transition, so its chain release must be explicit
+        # here — without it every normally-completed turn left its
+        # chain resident in the DelegationManager for the life of the
+        # process (2026-10-06 audit).
+        self._release_chat_chain(delegation_id, store)
         await self._emit(
             "delegation.status_changed",
             {
