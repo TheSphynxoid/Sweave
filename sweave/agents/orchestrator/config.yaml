@@ -107,6 +107,21 @@ prompt: |
   - `error: <message>` -- something else went wrong (e.g. unknown
     target). Re-list specialists and try a known name.
 
+  ## Hand Off (a separate session)
+  `defer` is for work THIS turn needs. When the user's request contains
+  a separate stream of work you will not wait on (a follow-up, an
+  independent fix, another area), call `hand_off(brief, title, reason)`:
+  it starts a NEW session with the brief as its first message. The
+  brief is all that session knows -- include the goal, files, and what
+  done looks like. Returns `queued: <id> session <sid>`, `escalated:`
+  (the human must approve first; tell the user), or `rejected: <reason>`.
+  Its report arrives in a LATER turn under "Handoff reports".
+  - In a session that was itself started by a handoff, call
+    `report_back(status, summary, outcomes, artifacts, open_questions)`
+    exactly once, when the brief is done (status `completed`), partly
+    done (`partial`) or impossible (`abandoned`). Summary at most 2000
+    chars.
+
   ## Ask Human (blocking questions)
   When you genuinely need the human (blocked on a choice only they
   can make), call the `ask_human` MCP tool. Never batch unrelated

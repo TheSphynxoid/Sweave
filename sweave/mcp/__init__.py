@@ -596,6 +596,64 @@ async def _escalate(ctx: Any, params: types.CallToolRequestParams) -> types.Call
     )
 
 
+def _handoff_text(data: dict[str, Any]) -> types.CallToolResult:
+    """The server's single contract line; ``rejected:`` lines are errors."""
+    text = str(data.get("text") or "error: empty response")
+    return _result_text(text, is_error=not text.startswith(("queued:", "escalated:")))
+
+
+async def _hand_off(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+    """Hand a separate stream of work to a NEW session (orchestrator only).
+
+    Unlike ``defer``, this turn never waits on it: the new session runs on
+    its own and its report arrives in a later turn. Returns ``queued:``,
+    ``escalated:`` (awaiting human confirmation) or ``rejected: <reason>``.
+    """
+    args = params.arguments or {}
+    brief = args.get("brief")
+    caller_delegation_id = args.get("caller_delegation_id")
+    if not isinstance(brief, str) or not brief.strip():
+        return _result_text(
+            "rejected: 'brief' is required and must be a non-empty string", is_error=True
+        )
+    _caller_rejection = _caller_id_rejection(caller_delegation_id)
+    if _caller_rejection:
+        return _result_text(_caller_rejection, is_error=True)
+    body: dict[str, Any] = {
+        "brief": brief.strip(),
+        "title": args.get("title") if isinstance(args.get("title"), str) else None,
+        "reason": str(args.get("reason") or ""),
+        "caller_delegation_id": str(caller_delegation_id).strip(),
+    }
+    try:
+        data = await _http_post("/api/mcp/handoffs", body, _token_from_env_or_file())
+    except Exception as e:
+        return _result_text(f"error: {e}", is_error=True)
+    return _handoff_text(data)
+
+
+async def _report_back(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+    """Send this handed-off session's one structured report to its origin."""
+    args = params.arguments or {}
+    caller_delegation_id = args.get("caller_delegation_id")
+    _caller_rejection = _caller_id_rejection(caller_delegation_id)
+    if _caller_rejection:
+        return _result_text(_caller_rejection, is_error=True)
+    body: dict[str, Any] = {
+        "status": args.get("status"),
+        "summary": args.get("summary"),
+        "outcomes": args.get("outcomes") or [],
+        "artifacts": args.get("artifacts") or [],
+        "open_questions": args.get("open_questions") or [],
+        "caller_delegation_id": str(caller_delegation_id).strip(),
+    }
+    try:
+        data = await _http_post("/api/mcp/handoffs/report", body, _token_from_env_or_file())
+    except Exception as e:
+        return _result_text(f"error: {e}", is_error=True)
+    return _handoff_text(data)
+
+
 # ---------------------------------------------------------------------------
 # Server
 # ---------------------------------------------------------------------------
@@ -691,6 +749,56 @@ async def _list_tools_handler(
                         },
                     },
                     "required": ["target", "task", "caller_delegation_id"],
+                },
+            ),
+            types.Tool(
+                name="hand_off",
+                description=(
+                    "Start a NEW session for a separate stream of work you "
+                    "will not wait on (defer is for work this turn needs). "
+                    "Returns `queued: <id> session <sid>`, `escalated:` "
+                    "(the human must approve) or `rejected: <reason>`. "
+                    "Its report arrives in a later turn."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "brief": {"type": "string", "description": "Everything the new session needs; it has no other context."},
+                        "title": {"type": "string", "description": "Short session name."},
+                        "reason": {"type": "string", "description": "Why a separate session (shown to the human)."},
+                        "caller_delegation_id": {"type": "string", "description": "Your delegation id."},
+                    },
+                    "required": ["brief", "reason", "caller_delegation_id"],
+                },
+            ),
+            types.Tool(
+                name="report_back",
+                description=(
+                    "Only in a session started by a handoff: send the ONE "
+                    "report back to the session that handed off. Call it "
+                    "when the brief is done (or cannot be)."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "status": {"type": "string", "enum": ["completed", "partial", "abandoned"]},
+                        "summary": {"type": "string", "description": "What happened, at most 2000 chars."},
+                        "outcomes": {"type": "array", "items": {"type": "string"}},
+                        "artifacts": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {"type": "string", "enum": ["branch", "pr", "file", "delegation"]},
+                                    "ref": {"type": "string"},
+                                },
+                                "required": ["kind", "ref"],
+                            },
+                        },
+                        "open_questions": {"type": "array", "items": {"type": "string"}},
+                        "caller_delegation_id": {"type": "string", "description": "Your delegation id."},
+                    },
+                    "required": ["status", "summary", "caller_delegation_id"],
                 },
             ),
             types.Tool(
@@ -799,6 +907,10 @@ async def _call_tool_dispatcher(
         return await _ask_human(ctx, params)
     if params.name == "escalate":
         return await _escalate(ctx, params)
+    if params.name == "hand_off":
+        return await _hand_off(ctx, params)
+    if params.name == "report_back":
+        return await _report_back(ctx, params)
     return _result_text(f"unknown tool: {params.name}", is_error=True)
 
 
