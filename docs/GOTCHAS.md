@@ -1771,3 +1771,29 @@ writes, or subprocess env in the engine.
    scan timeout on this repo is the snapshot store until proven
    otherwise (C1: it was, twice, in the de-slop session).
 
+## Session handoff (2026-11-05)
+
+1. **A handoff record is a link, not a process.** `recover_interrupted` must
+   keep skipping `kind="handoff"`: a server restart must not fail a running
+   handoff (the target session is still there). Any new "fail what was running"
+   sweep needs the same exemption.
+2. **"Seen" means rendered into a turn that succeeded.** `ChatLoop` remembers
+   the report ids each running turn actually composed
+   (`ComposedPrompt.handoff_report_ids`) and marks only those, only at the final
+   round of a successful turn. A report landing mid-turn stays unseen. A
+   what's-new section cut by the total context budget renders no report, so it
+   marks none. Do not mark from `unseen_reports` directly.
+3. **Check-then-write is a race on the store.** `DelegationStore.update` applies
+   fields with no precondition, and waiting for its lock is a suspension point.
+   Anything that must happen once (report, abandon, approve) goes through
+   `update_if`, whose predicate runs under the lock.
+4. **`report_back` differs by runtime on purpose.** The engine offers it only
+   when the run carries `handoff_id`. MCP's tool list cannot vary per session, so
+   on opencode it is always listed and the server answers
+   `rejected: not a handed-off session`.
+5. **`handoff_of` is a delegation id, `handoff_origin` a session id.** Nesting
+   and navigation use the origin; the report path uses the record.
+6. **"handoff" no longer means the resume note.** The max-steps note is
+   `read_resume_note`, the synthesis note `fire_and_forget_skip_note`. The
+   on-disk trace event `handoff_note` and the engine's `handoffPayload` keep
+   their names because they are persisted / wire data.

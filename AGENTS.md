@@ -232,6 +232,7 @@ amendments.
 | `sweave/config/` | pydantic schemas, ConfigManager (hot reload) |
 | `sweave/memory/backends.py` | hindsight embedded/docker/cloud |
 | `sweave/runtime/` | delegation store (schema-versioned), JobRunner, SpecialistRuntime (sessions, per-turn prompts), ServeRunner (per-specialist serve), specialist store, escalation store, trace logs |
+| `sweave/runtime/handoff.py` | HandoffService: session handoff + report (one owner; routes in `web/routers/handoffs.py`, tools in `mcp/` and `sweave-engine/src/sweave.js`) |
 | `sweave/chat/loop.py` | ChatLoop: chat-turn delegations, transcript composition (M1.7), synthesis, streaming coalescer |
 | `sweave/chat/envelope.py` | Per-turn execution envelope + context-epoch fingerprint (`context_epoch`, `build_turn_envelope`, `envelope_facts`) — read before touching turn resolution |
 | `sweave/chat/attribution.py` | `TurnAttributor`: tool-stream → `attributed_paths` (a *belief*; `bash` is the measured blind spot, reconciliation is the authority) |
@@ -249,6 +250,7 @@ read that whole group first.
 | add a test that drives `SpecialistRuntime.run` end-to-end | Vitest: a green suite that exits 1 (holds the runtime-test items; there is no "Writing runtime tests" heading) |
 | touch the snapshot ledger, worktree undo/redo, or the change log | Session lifecycle and worktree snapshots |
 | touch the MCP surface (`sweave/mcp/`, `/api/mcp/specialists`, per-project opencode.json) | MCP surface |
+| touch session handoff (`runtime/handoff.py`, `hand_off` / `report_back`, the what's-new report block) | Session handoff |
 | add a field to a Delegation or Session record | Delegation & Session schema |
 | wire a new orchestrator surface or add a new engine | Lifecycle & engine contracts |
 | change rerun / edit-and-resend, or what a superseded turn means | Rerun / edit-and-resend: record vs context |

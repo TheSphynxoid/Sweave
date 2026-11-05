@@ -1,7 +1,7 @@
 # Session handoff + report — design (v1)
 
-Status: **spec, awaiting user review** (2026-11-04). Brainstormed with the user
-in sections; sections 1–4 approved in chat. Source of the need:
+Status: **implemented** (2026-11-05; live engine gate pending, §5). Brainstormed
+with the user in sections; sections 1–4 approved in chat. Source of the need:
 `docs/GAP_AUDIT_2026-11-03.md` §1.1 (no session ↔ session communication) and
 §4 item 4.
 
@@ -112,7 +112,10 @@ Methods: `create(origin_session, brief, title, mode, initiator)`,
 
 ### Reporting
 - `report_back(status, summary, outcomes, artifacts, open_questions)` — offered
-  only to the orchestrator of a session with `handoff_of` set (MCP + engine).
+  only to the orchestrator of a session with `handoff_of` set on the engine.
+  **Amendment (2026-11-05):** MCP's tool list cannot vary per session, so on
+  opencode it is always listed for the orchestrator and the server answers
+  `rejected: not a handed-off session` elsewhere.
 - **Send report** button in T calls the same service method with
   `reported_by: "human"`; the form pre-fills `summary` from T's last assistant
   message.
@@ -142,6 +145,11 @@ service.
 - T: banner "Handed off from ‹S›" with the brief, plus **Send report**
   (disabled with a note when S no longer exists).
 - `confirm` approvals use the existing escalation lane — no new UI.
+- **Amendments (2026-11-05):** the cards and banner live in a `HandoffPanel`
+  above the thread rather than inline in the message timeline (the system
+  message still appears in the transcript); the panel reads a new
+  `GET /api/sessions/{id}/handoffs`; `Session.handoff_origin` (the origin
+  session id, written once beside `handoff_of`) lets the sidebar nest T.
 
 ## 4. Failure handling
 | Case | Behavior |
