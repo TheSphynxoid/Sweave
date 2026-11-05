@@ -870,6 +870,9 @@ from sweave.web.routers import (
     fs as _fs_router,
 )
 from sweave.web.routers import (
+    handoffs as _handoffs_router,
+)
+from sweave.web.routers import (
     mcp as _mcp_router,
 )
 from sweave.web.routers import (
@@ -901,6 +904,7 @@ for _r in (
     _delegations_router.router,
     _engine_router.router,
     _fs_router.router,
+    _handoffs_router.router,
     _mcp_router.router,
     _memory_router.router,
     _projects_router.router,

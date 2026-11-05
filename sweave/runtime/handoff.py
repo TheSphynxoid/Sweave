@@ -282,12 +282,37 @@ class HandoffService:
     ) -> HandoffOutcome:
         target = self._pm.get_session_meta(target_session_id)
         if target is None or not target.handoff_of:
-            return _rejected("session was not started by a handoff")
+            return _rejected("not a handed-off session")
         return await self.report(
             delegation_id=target.handoff_of,
             fields=fields,
             reported_by=reported_by,  # type: ignore[arg-type]
         )
+
+    async def orchestrator_session(self, caller_delegation_id: object, verb: str) -> str:
+        """Resolve an MCP/engine tool caller to its session, or a rejection.
+
+        The caller must be an orchestrator chat turn; returns the turn's
+        session id, or a ``rejected: …`` line (``verb`` names the action:
+        "hand off" / "report").
+        """
+        from sweave.security import UnsafeIdentifier, require_strict_identifier
+
+        try:
+            caller_id = require_strict_identifier(
+                caller_delegation_id, field="caller_delegation_id"
+            )
+        except UnsafeIdentifier as e:
+            return f"rejected: {e}"
+        for project in self._pm.list_projects():
+            store = await self._stores.for_project(Path(project.path))
+            rec = store.get(caller_id)
+            if rec is None:
+                continue
+            if rec.kind != "chat" or rec.agent != "orchestrator" or not rec.parent_session_id:
+                break
+            return rec.parent_session_id
+        return f"rejected: only the orchestrator can {verb}"
 
     async def abandon(self, delegation_id: str, reason: str) -> None:
         found = await self._find(delegation_id)
