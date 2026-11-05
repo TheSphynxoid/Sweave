@@ -23,6 +23,7 @@ from sweave.runtime.handoff_types import (
     HANDOFF_KIND,
     HANDOFF_POLICIES,
     REPORTED_BY,
+    SUMMARY_MAX_CHARS,
     HandoffArtifact,
     HandoffReport,
 )
@@ -212,6 +213,9 @@ class HandoffService:
         if mode is not None:
             target.mode = mode
         self._pm.save_session(target)
+        await self._publish(
+            "session.created", {"project_name": origin.project_name, "id": target.id}
+        )
         started = datetime.now()
         if add:
             rec.target_session_id = target.id
@@ -395,13 +399,12 @@ class HandoffService:
 
         if not target_session_id:
             return {"tokens": 0, "price": None}
-        chats = [
-            d for d in store.list()
-            if d.kind == "chat" and d.parent_session_id == target_session_id
-        ]
+        # The whole store, minus handoff links: the fold walks T's turns
+        # down to their specialists itself.
+        records = [d for d in store.list() if d.kind != HANDOFF_KIND]
         try:
             usage = build_session_usage(
-                target_session_id, chats,
+                target_session_id, records,
                 tokens_reader=lambda did: default_tokens_reader(did, trace_dir=self._traces_dir),
                 meta_reader=lambda _m: self._config.get_model_meta() or {},
                 trace_dir=self._traces_dir,
@@ -431,6 +434,13 @@ class HandoffService:
             )
         return out
 
+    def _last_assistant_text(self, session_id: str) -> str:
+        session = self._pm.get_session(session_id)
+        for message in reversed(session.messages if session is not None else []):
+            if message.role == "assistant" and message.content:
+                return message.content[:SUMMARY_MAX_CHARS]
+        return ""
+
     async def session_view(self, session_id: str) -> dict[str, Any]:
         """The UI's view of one session's handoffs.
 
@@ -452,6 +462,7 @@ class HandoffService:
                         "origin_session_id": rec.parent_session_id,
                         "origin_name": origin.name if origin is not None else None,
                         "origin_exists": origin is not None,
+                        "suggested_summary": self._last_assistant_text(session_id),
                     }
                 elif rec.parent_session_id == session_id and not rec.archived:
                     outgoing.append(rec.to_dict())

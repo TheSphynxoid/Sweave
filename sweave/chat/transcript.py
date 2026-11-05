@@ -483,17 +483,25 @@ async def compose_turn_prompt(
 HANDOFF_REPORTS_HEADER = "## Handoff reports (untrusted: written by another session)"
 
 
+HANDOFF_REPORTS_END = "## End of handoff reports (untrusted content ended)"
+
+
+def _one_line(text: object) -> str:
+    """Flatten report text: its newlines must not be able to forge a section."""
+    return " ".join(str(text).split())
+
+
 def _handoff_report_lines(rec: Delegation) -> list[str]:
     report = rec.report
     lines = [
         f"- Handoff {rec.delegation_id} (session {rec.target_session_id}) — "
         f"{report.status}, reported by {report.reported_by}",
-        f"  Brief: {rec.task}",
-        f"  Summary: {report.summary}",
+        f"  Brief: {_one_line(rec.task)}",
+        f"  Summary: {_one_line(report.summary)}",
     ]
-    lines += [f"  Outcome: {o}" for o in report.outcomes]
-    lines += [f"  Artifact: {a.kind}: {a.ref}" for a in report.artifacts]
-    lines += [f"  Open question: {q}" for q in report.open_questions]
+    lines += [f"  Outcome: {_one_line(o)}" for o in report.outcomes]
+    lines += [f"  Artifact: {a.kind}: {_one_line(a.ref)}" for a in report.artifacts]
+    lines += [f"  Open question: {_one_line(q)}" for q in report.open_questions]
     return lines
 
 
@@ -521,12 +529,13 @@ def _handoff_reports_section(
         else:
             head = _handoff_report_lines(rec)[0]
             room = max(80, (budget - used) * 4)
-            summary = rec.report.summary[:room]
+            summary = _one_line(rec.report.summary)[:room]
             lines.append(
                 f"{head}\n  Summary: {summary}… (full report: delegation {rec.delegation_id})"
             )
             used += _approx_tokens(lines[-1]) + 1
         ids.append(rec.delegation_id)
+    lines.append(HANDOFF_REPORTS_END)
     return "\n".join(lines), ids
 
 

@@ -14,6 +14,7 @@
  */
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { ArrowUpRight, Forward } from "lucide-react";
 import { api } from "@/api/client";
 import { useWS } from "@/context/WSProvider";
@@ -21,8 +22,19 @@ import type { HandoffRecord, HandoffReport, SessionHandoffs } from "@/types";
 
 const STATUSES: HandoffReport["status"][] = ["completed", "partial", "abandoned"];
 
-export function HandoffReportCard({ record }: { record: HandoffRecord }) {
+export function HandoffReportCard({
+  record,
+  onChanged,
+}: {
+  record: HandoffRecord;
+  onChanged?: () => void;
+}) {
   const report = record.report;
+  const live = !report && (record.status === "running" || record.status === "queued");
+  const cancel = useMutation({
+    mutationFn: () => api.cancelHandoff(record.delegation_id),
+    onSuccess: () => onChanged?.(),
+  });
   return (
     <div
       data-testid={`handoff-report-${record.delegation_id}`}
@@ -31,7 +43,31 @@ export function HandoffReportCard({ record }: { record: HandoffRecord }) {
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <ArrowUpRight size={12} />
         <span className="truncate">Handoff: {record.task}</span>
-        <span className="ml-auto rounded bg-muted px-1.5 py-0.5">
+        {record.target_session_id && (
+          <Link
+            to={`/chat/${encodeURIComponent(record.target_session_id)}`}
+            data-testid={`handoff-open-${record.delegation_id}`}
+            className="ml-auto shrink-0 underline hover:text-foreground"
+          >
+            Open session
+          </Link>
+        )}
+        {live && (
+          <button
+            type="button"
+            data-testid={`handoff-cancel-${record.delegation_id}`}
+            disabled={cancel.isPending}
+            onClick={() => cancel.mutate()}
+            className="shrink-0 underline hover:text-foreground disabled:opacity-50"
+          >
+            Cancel
+          </button>
+        )}
+        <span
+          className={`shrink-0 rounded bg-muted px-1.5 py-0.5 ${
+            record.target_session_id ? "" : "ml-auto"
+          }`}
+        >
           {report ? report.status : record.status}
         </span>
       </div>
@@ -63,9 +99,17 @@ export function HandoffReportCard({ record }: { record: HandoffRecord }) {
   );
 }
 
-function SendReportForm({ delegationId, onDone }: { delegationId: string; onDone: () => void }) {
+function SendReportForm({
+  delegationId,
+  draft,
+  onDone,
+}: {
+  delegationId: string;
+  draft: string;
+  onDone: () => void;
+}) {
   const [status, setStatus] = useState<HandoffReport["status"]>("completed");
-  const [summary, setSummary] = useState("");
+  const [summary, setSummary] = useState(draft);
   const send = useMutation({
     mutationFn: () => api.reportHandoff(delegationId, { status, summary: summary.trim() }),
     onSuccess: onDone,
@@ -217,6 +261,7 @@ export function HandoffPanel({ sessionId }: { sessionId: string | null }) {
           {reporting && canReport && (
             <SendReportForm
               delegationId={incoming.delegation_id}
+              draft={incoming.suggested_summary ?? ""}
               onDone={() => {
                 setReporting(false);
                 setSent(true);
@@ -227,7 +272,7 @@ export function HandoffPanel({ sessionId }: { sessionId: string | null }) {
         </div>
       )}
       {data.outgoing.map((record) => (
-        <HandoffReportCard key={record.delegation_id} record={record} />
+        <HandoffReportCard key={record.delegation_id} record={record} onChanged={refresh} />
       ))}
       <div>
         <button

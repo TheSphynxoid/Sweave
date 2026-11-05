@@ -51,6 +51,7 @@ from sweave.runtime.delegation_store import (
     is_join_settled,
     read_resume_note,
 )
+from sweave.runtime.handoff_types import HANDOFF_KIND
 from sweave.runtime.review_bundle import (
     build_review_bundle,
     write_bundle_artifact,
@@ -913,9 +914,15 @@ class JobRunner:
                 if rec.status in self.CANCELABLE_STATUSES:
                     hits.append((store, rec))
                 # Descend regardless of the parent's own status (a
-                # terminal parent may still own live children).
+                # terminal parent may still own live children). A handoff
+                # is a link to another session, not subtree work: Stop on
+                # the turn that started it must not sever the link.
                 for child in store.list():
-                    if child.parent_task_id == did and child.delegation_id not in seen:
+                    if (
+                        child.parent_task_id == did
+                        and child.delegation_id not in seen
+                        and child.kind != HANDOFF_KIND
+                    ):
                         queue.append(child.delegation_id)
                 break
         if not hits:

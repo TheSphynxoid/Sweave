@@ -230,3 +230,15 @@ def test_session_handoffs_view_and_origin_link(monkeypatch, tmp_home):
         r = client.post(f"/api/handoffs/{body['delegation_id']}/report", json=REPORT)
         out = client.get(f"/api/sessions/{origin_id}/handoffs").json()["outgoing"][0]
         assert out["status"] == "review" and out["report"]["summary"] == "did the thing"
+
+
+def _set_policy_like(state, origin_id):
+    """A pending orchestrator handoff awaiting human confirmation."""
+
+    async def go():
+        return await state.handoff_service.create(
+            origin_session_id=origin_id, brief="do the thing", title="T1", mode=None,
+            initiator="orchestrator", reason="because",
+        )
+
+    return asyncio.run(go())

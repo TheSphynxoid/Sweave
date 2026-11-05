@@ -147,9 +147,12 @@ service.
 - `confirm` approvals use the existing escalation lane — no new UI.
 - **Amendments (2026-11-05):** the cards and banner live in a `HandoffPanel`
   above the thread rather than inline in the message timeline (the system
-  message still appears in the transcript); the panel reads a new
-  `GET /api/sessions/{id}/handoffs`; `Session.handoff_origin` (the origin
-  session id, written once beside `handoff_of`) lets the sidebar nest T.
+  message is persisted, but the thread UI
+  does not render system rows, so the card is what the human sees); the panel
+  reads a new `GET /api/sessions/{id}/handoffs`; `Session.handoff_origin` (the
+  origin session id, written once beside `handoff_of`) lets the sidebar nest T;
+  the status pill lives on the origin's card, not in the sidebar (a sidebar row
+  has no handoff status, and fetching one per row is not worth it in v1).
 
 ## 4. Failure handling
 | Case | Behavior |

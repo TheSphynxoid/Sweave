@@ -68,6 +68,7 @@ from sweave.runtime.delegation_store import (
     is_join_settled,
     read_resume_note,
 )
+from sweave.runtime.handoff_types import HANDOFF_KIND
 from sweave.runtime.specialist_runtime import SpecialistRuntime, write_policy_for_mode
 from sweave.runtime.specialist_store import Specialist
 from sweave.security import slugify
@@ -615,6 +616,8 @@ class ChatLoop:
             record
             for record in store.list()
             if record.status in {"queued", "running"}
+            # A handoff links to another session; it is not this turn's work.
+            and record.kind != HANDOFF_KIND
             and (
                 record.delegation_id in turn_set
                 or record.parent_task_id in turn_set
@@ -3898,9 +3901,12 @@ class ChatLoop:
                     escalation_note = self._escalation_note(esc_rec)
 
             # 6) Scan for children the orchestrator spawned via defer
+            # (a handoff is a link to another session, never a child: it
+            # owes this turn no wait, no synthesis round and no note).
             children = [
                 r for r in store.list()
                 if r.parent_task_id == delegation.delegation_id
+                and r.kind != HANDOFF_KIND
             ]
             if children:
                 # Transparency (2026-09-11): one persisted assistant
@@ -3977,6 +3983,7 @@ class ChatLoop:
                 skipped = [
                     r for r in store.list()
                     if r.parent_task_id == delegation.delegation_id
+                    and r.kind != HANDOFF_KIND
                     and not in_join_set(r)
                 ]
                 skip_note = fire_and_forget_skip_note(skipped)

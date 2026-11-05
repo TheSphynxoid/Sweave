@@ -705,6 +705,8 @@ export interface IncomingHandoff extends HandoffRecord {
   origin_session_id: string | null;
   origin_name: string | null;
   origin_exists: boolean;
+  /** The session's last assistant message: the Send report draft. */
+  suggested_summary?: string;
 }
 
 export interface SessionHandoffs {

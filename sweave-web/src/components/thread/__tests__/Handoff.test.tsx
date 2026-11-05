@@ -10,6 +10,7 @@
 import { describe, it, expect, vi, beforeEach, beforeAll } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import { HandoffPanel } from "@/components/thread/HandoffPanel";
 import { orderSessionsForTree } from "@/components/ProjectSessionTree";
 import { api } from "@/api/client";
@@ -20,6 +21,7 @@ vi.mock("@/api/client", () => ({
     getSessionHandoffs: vi.fn(),
     reportHandoff: vi.fn(),
     createHandoff: vi.fn(),
+    cancelHandoff: vi.fn(),
   },
 }));
 
@@ -29,12 +31,15 @@ vi.mock("@/context/WSProvider", () => ({
 
 const getMock = vi.mocked(api.getSessionHandoffs);
 const reportMock = vi.mocked(api.reportHandoff);
+const cancelMock = vi.mocked(api.cancelHandoff);
 
 function renderPanel(sessionId: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <HandoffPanel sessionId={sessionId} />
+      <MemoryRouter>
+        <HandoffPanel sessionId={sessionId} />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -90,6 +95,33 @@ describe("HandoffPanel", () => {
     ]) {
       expect(card.textContent).toContain(text);
     }
+  });
+
+  it("links an outgoing handoff to its session", async () => {
+    getMock.mockResolvedValue({ incoming: null, outgoing: [reported] } as SessionHandoffs);
+    renderPanel("S1");
+    const link = (await screen.findByTestId("handoff-open-h1")) as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("/chat/T1");
+  });
+
+  it("offers cancel only while the handoff is live", async () => {
+    const live = { ...reported, delegation_id: "h2", status: "running", report: null };
+    getMock.mockResolvedValue({ incoming: null, outgoing: [reported, live] } as SessionHandoffs);
+    cancelMock.mockResolvedValue({ delegation_id: "h2", status: "cancelled" });
+    renderPanel("S1");
+    fireEvent.click(await screen.findByTestId("handoff-cancel-h2"));
+    await waitFor(() => expect(cancelMock).toHaveBeenCalledWith("h2"));
+    expect(screen.queryByTestId("handoff-cancel-h1")).toBeNull();
+  });
+
+  it("pre-fills the report from the session's last assistant message", async () => {
+    const view = incoming(true);
+    view.incoming!.suggested_summary = "Here is what I did";
+    getMock.mockResolvedValue(view);
+    renderPanel("T1");
+    fireEvent.click(await screen.findByTestId("handoff-send-report"));
+    const box = screen.getByTestId("handoff-report-summary") as HTMLTextAreaElement;
+    expect(box.value).toBe("Here is what I did");
   });
 
   it("banner shows origin and brief", async () => {

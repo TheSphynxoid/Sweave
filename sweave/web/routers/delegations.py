@@ -965,6 +965,12 @@ async def skip_delegation(
         raise HTTPException(
             404, f"escalation for delegation '{delegation_id}' not found"
         )
+    # Session handoff: nobody approved it, so nothing may stay queued.
+    if state.handoff_service is not None and (rec.get("metadata") or {}).get("handoff") is True:
+        try:
+            await state.handoff_service.abandon(delegation_id, "skipped by human")
+        except Exception:
+            logger.exception("handoff skip failed for %s", delegation_id)
     # Same review-aware rule as answer: the skip resolves the
     # question, but an unpromoted review still owes promotion.
     for store in _all_stores(state):
