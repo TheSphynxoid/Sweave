@@ -1793,7 +1793,13 @@ writes, or subprocess env in the engine.
    `rejected: not a handed-off session`.
 5. **`handoff_of` is a delegation id, `handoff_origin` a session id.** Nesting
    and navigation use the origin; the report path uses the record.
-6. **"handoff" no longer means the resume note.** The max-steps note is
+6. **A `parent_task_id` scan must decide about handoffs.** A handoff record's
+   `parent_task_id` names the chat turn that started it, so raw scans find it.
+   It is not that turn's work: the turn's child scan, the skip note, the Stop walk
+   (`cancel_subtree`) and the undo guard all filter `kind == "handoff"` out, while
+   `TurnDelegations` deliberately keeps it (that surfaces the confirm question).
+   A new scan needs the same decision.
+7. **"handoff" no longer means the resume note.** The max-steps note is
    `read_resume_note`, the synthesis note `fire_and_forget_skip_note`. The
    on-disk trace event `handoff_note` and the engine's `handoffPayload` keep
    their names because they are persisted / wire data.

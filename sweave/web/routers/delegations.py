@@ -925,13 +925,14 @@ async def answer_delegation(
         break
     # Session handoff: a resolved handoff-confirm escalation acts on the
     # human's answer (partial batch posts do not resolve, so never act).
+    service = getattr(state, "handoff_service", None)
     if (
-        state.handoff_service is not None
+        service is not None
         and rec.get("resolved")
         and (rec.get("metadata") or {}).get("handoff") is True
     ):
         try:
-            await state.handoff_service.on_confirm_answer(
+            await service.on_confirm_answer(
                 delegation_id, str(rec.get("response") or "")
             )
         except Exception:
@@ -966,9 +967,10 @@ async def skip_delegation(
             404, f"escalation for delegation '{delegation_id}' not found"
         )
     # Session handoff: nobody approved it, so nothing may stay queued.
-    if state.handoff_service is not None and (rec.get("metadata") or {}).get("handoff") is True:
+    service = getattr(state, "handoff_service", None)
+    if service is not None and (rec.get("metadata") or {}).get("handoff") is True:
         try:
-            await state.handoff_service.abandon(delegation_id, "skipped by human")
+            await service.abandon(delegation_id, "skipped by human")
         except Exception:
             logger.exception("handoff skip failed for %s", delegation_id)
     # Same review-aware rule as answer: the skip resolves the
