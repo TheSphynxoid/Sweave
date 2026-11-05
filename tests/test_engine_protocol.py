@@ -165,11 +165,14 @@ def test_run_request_accepts_git_and_names_unknown_sidecar_mismatch():
 
 
 def test_sweave_native_tools_match_mcp_surface():
+    # The MCP surface also lists report_back; the engine offers it only
+    # on a turn carrying handoff_id, so it is not a static native tool.
     assert set(SWEAVE_NATIVE_TOOLS) == {
         "defer",
         "list_specialists",
         "ask_human",
         "escalate",
+        "hand_off",
     }
 
 

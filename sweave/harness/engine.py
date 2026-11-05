@@ -563,6 +563,12 @@ class SweaveEngineProcess:
             mode = message.metadata.get("mode")
             if mode in ("orchestrate", "direct"):
                 body["mode"] = mode
+            # Session handoff: set only on an orchestrator turn in a
+            # session started by a handoff (the engine then offers
+            # report_back). Additive; older sidecars ignore it.
+            handoff_id = message.metadata.get("handoff_id")
+            if isinstance(handoff_id, str) and handoff_id:
+                body["handoff_id"] = handoff_id
             try:
                 validate_run_request(body)
             except ValueError as e:

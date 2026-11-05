@@ -207,7 +207,7 @@ def offered_exec_tools(
 def offered_sweave_tools(*, is_orchestrator: bool) -> list[str]:
     """Sweave-native tools offered on a turn, derived from the deny sets.
 
-    Orchestrators keep all four; specialists keep only what
+    Orchestrators keep all of them; specialists keep only what
     ``SPECIALIST_SWEAVE_DENIES`` doesn't deny (today just
     ``escalate``) — derived, never a second hardcoded list.
     """
@@ -378,6 +378,28 @@ class _ToolActivityProbe:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
+
+
+def _handoff_metadata(specialist: Any, delegation: Any) -> dict[str, str]:
+    """``{"handoff_id": …}`` for an orchestrator chat turn in a session
+    started by a handoff, else ``{}``.
+
+    Read from the turn's own Session (``handoff_of``, written once by
+    HandoffService) rather than threaded through every ChatLoop call
+    site; the engine offers ``report_back`` only when it is present.
+    """
+    if not getattr(specialist, "is_orchestrator", False):
+        return {}
+    if getattr(delegation, "kind", "task") != "chat":
+        return {}
+    session_id = getattr(delegation, "parent_session_id", None)
+    if not session_id:
+        return {}
+    from sweave.projects import project_manager
+
+    session = project_manager.get_session_meta(session_id)
+    handoff_of = getattr(session, "handoff_of", None) if session is not None else None
+    return {"handoff_id": handoff_of} if isinstance(handoff_of, str) and handoff_of else {}
 
 
 def _engine_session_resume(stored: str, fresh: bool) -> bool:
@@ -1171,6 +1193,7 @@ class SpecialistRuntime:
                     # Project root for bounding always-grants
                     # (2026-09-15 ruling; absent = exact-path grants).
                     **({"project_dir": str(scope_dir)} if scope_dir else {}),
+                    **_handoff_metadata(specialist, delegation),
                     **(
                         {"write_scope": str(worktree_path)}
                         if specialist.is_orchestrator and mode == "direct"

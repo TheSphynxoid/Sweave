@@ -184,7 +184,10 @@ export function historyToProviderMessages(entries) {
 export function toolDefsFor(body) {
   const execNames = new Set(body.tools || []);
   const exec = EXEC_TOOL_DEFS.filter((d) => execNames.has(d.name));
-  const sweave = sweaveToolsFor(body.role === "orchestrator" ? "orchestrator" : "specialist");
+  const sweave = sweaveToolsFor(
+    body.role === "orchestrator" ? "orchestrator" : "specialist",
+    { handoffId: body.handoff_id || null },
+  );
   return { exec, sweave, all: [...exec, ...sweave] };
 }
 
@@ -591,7 +594,9 @@ function mapPermissionResponse(response) {
   return "once";
 }
 
-const SWEAVE_TOOL_NAMES = new Set(["defer", "list_specialists", "ask_human", "escalate"]);
+const SWEAVE_TOOL_NAMES = new Set([
+  "defer", "list_specialists", "ask_human", "escalate", "hand_off", "report_back",
+]);
 
 /**
  * Run the agentic loop for one turn. Emits token, tool lifecycle,
