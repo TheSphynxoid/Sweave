@@ -68,6 +68,10 @@ export interface SessionSummary {
   mode?: SessionMode;
   direct_worktree_path?: string | null;
   direct_branch?: string | null;
+  /** Session handoff: the handoff record that created this session and
+   * the session that handed off (both null = not a handoff target). */
+  handoff_of?: string | null;
+  handoff_origin?: string | null;
   status: "active" | "paused" | "completed";
   message_count: number;
   child_count: number;
@@ -671,3 +675,47 @@ export interface WSEnvelope {
 }
 
 export type WSHandler = (envelope: WSEnvelope) => void;
+
+/** Session handoff v1 (GET /api/sessions/{id}/handoffs). */
+export interface HandoffArtifact {
+  kind: "branch" | "pr" | "file" | "delegation";
+  ref: string;
+}
+
+export interface HandoffReport {
+  status: "completed" | "partial" | "abandoned";
+  summary: string;
+  outcomes: string[];
+  artifacts: HandoffArtifact[];
+  open_questions: string[];
+  cost: { tokens?: number; price?: number | null };
+  reported_by: "orchestrator" | "human";
+  reported_at: string;
+}
+
+export interface HandoffRecord {
+  delegation_id: string;
+  task: string;
+  status: string;
+  target_session_id: string | null;
+  report: HandoffReport | null;
+}
+
+export interface IncomingHandoff extends HandoffRecord {
+  origin_session_id: string | null;
+  origin_name: string | null;
+  origin_exists: boolean;
+}
+
+export interface SessionHandoffs {
+  incoming: IncomingHandoff | null;
+  outgoing: HandoffRecord[];
+}
+
+export interface HandoffReportInput {
+  status: HandoffReport["status"];
+  summary: string;
+  outcomes?: string[];
+  artifacts?: HandoffArtifact[];
+  open_questions?: string[];
+}

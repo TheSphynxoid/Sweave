@@ -30,6 +30,8 @@ import type {
   SessionCreate,
   SessionDetail,
   SessionMode,
+  HandoffReportInput,
+  SessionHandoffs,
   SessionMessage,
   SessionSummary,
   SessionUsage,
@@ -394,6 +396,40 @@ class ApiClient {
    * Computed on read from the session's delegations + trace token
    * anchors — counts and shapes only, never prompt/response text.
    */
+  async getSessionHandoffs(sessionId: string): Promise<SessionHandoffs> {
+    const r = await this.client.get<SessionHandoffs>(
+      `/sessions/${encodeURIComponent(sessionId)}/handoffs`,
+    );
+    return r.data;
+  }
+
+  async createHandoff(
+    sessionId: string,
+    body: { brief: string; title?: string },
+  ): Promise<{ delegation_id: string; target_session_id: string; status: string }> {
+    const r = await this.client.post(
+      `/sessions/${encodeURIComponent(sessionId)}/handoffs`,
+      body,
+    );
+    return r.data;
+  }
+
+  async reportHandoff(
+    delegationId: string,
+    body: HandoffReportInput,
+  ): Promise<{ delegation_id: string; status: string }> {
+    const r = await this.client.post(
+      `/handoffs/${encodeURIComponent(delegationId)}/report`,
+      body,
+    );
+    return r.data;
+  }
+
+  async cancelHandoff(delegationId: string): Promise<{ delegation_id: string; status: string }> {
+    const r = await this.client.post(`/handoffs/${encodeURIComponent(delegationId)}/cancel`);
+    return r.data;
+  }
+
   async getSessionUsage(sessionId: string): Promise<SessionUsage> {
     const r = await this.client.get<SessionUsage>(
       `/sessions/${encodeURIComponent(sessionId)}/usage`,

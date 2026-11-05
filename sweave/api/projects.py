@@ -186,6 +186,8 @@ def _session_summary(s) -> dict:
         "mode": getattr(s, "mode", "orchestrate"),
         "direct_worktree_path": getattr(s, "direct_worktree_path", None),
         "direct_branch": getattr(s, "direct_branch", None),
+        "handoff_of": getattr(s, "handoff_of", None),
+        "handoff_origin": getattr(s, "handoff_origin", None),
         "created_at": s.created_at.isoformat(),
         "updated_at": s.updated_at.isoformat(),
         "message_count": s.message_count,

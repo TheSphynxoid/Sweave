@@ -208,6 +208,7 @@ class HandoffService:
         name = (title or "").strip() or f"Handoff: {rec.task.strip()[:40]}"
         target = self._pm.create_session(origin.project_name, name)
         target.handoff_of = rec.delegation_id
+        target.handoff_origin = origin.id
         if mode is not None:
             target.mode = mode
         self._pm.save_session(target)
@@ -429,6 +430,33 @@ class HandoffService:
                 and d.report_seen_at is None
             )
         return out
+
+    async def session_view(self, session_id: str) -> dict[str, Any]:
+        """The UI's view of one session's handoffs.
+
+        ``incoming``: the handoff that created this session (with its
+        origin's id/name and whether the origin still exists), else None.
+        ``outgoing``: handoffs this session started, oldest first.
+        """
+        incoming: dict[str, Any] | None = None
+        outgoing: list[dict[str, Any]] = []
+        for project in self._pm.list_projects():
+            store = await self._stores.for_project(Path(project.path))
+            for rec in store.list():
+                if rec.kind != HANDOFF_KIND:
+                    continue
+                if rec.target_session_id == session_id:
+                    origin = self._pm.get_session_meta(rec.parent_session_id or "")
+                    incoming = {
+                        **rec.to_dict(),
+                        "origin_session_id": rec.parent_session_id,
+                        "origin_name": origin.name if origin is not None else None,
+                        "origin_exists": origin is not None,
+                    }
+                elif rec.parent_session_id == session_id and not rec.archived:
+                    outgoing.append(rec.to_dict())
+        outgoing.sort(key=lambda d: str(d.get("created_at") or ""))
+        return {"incoming": incoming, "outgoing": outgoing}
 
     async def mark_seen(self, delegation_ids: list[str]) -> None:
         now = datetime.now()

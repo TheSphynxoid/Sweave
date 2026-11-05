@@ -82,6 +82,11 @@ async def create_handoff(
     }
 
 
+@router.get("/api/sessions/{session_id}/handoffs")
+async def session_handoffs(session_id: str, state: AppState = Depends(get_state)):
+    return await _service(state).session_view(session_id)
+
+
 @router.post("/api/handoffs/{delegation_id}/report")
 async def report_handoff(
     delegation_id: str, body: ReportFields, state: AppState = Depends(get_state)

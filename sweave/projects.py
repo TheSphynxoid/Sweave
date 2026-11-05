@@ -184,11 +184,13 @@ class Session:
     direct_branch: str | None = None
     context: dict[str, Any] = field(default_factory=dict)
 
-    # Session handoff v1: ``handoff_of`` is the source session id this
-    # one was handed work from (None = not a handoff target);
-    # ``handoff_policy`` is the per-session override of auto/confirm/
-    # disabled (None = fall through to project/global config).
+    # Session handoff v1: ``handoff_of`` is the handoff delegation id
+    # that created this session and ``handoff_origin`` the session that
+    # handed off (both None = not a handoff target; both written once by
+    # HandoffService); ``handoff_policy`` is the per-session override of
+    # auto/confirm/disabled (None = fall through to project/global config).
     handoff_of: str | None = None
+    handoff_origin: str | None = None
     handoff_policy: str | None = None
 
     # Messages and children
@@ -301,6 +303,7 @@ class Session:
             "direct_worktree_path": self.direct_worktree_path,
             "direct_branch": self.direct_branch,
             "handoff_of": self.handoff_of,
+            "handoff_origin": self.handoff_origin,
             "handoff_policy": self.handoff_policy,
             "context": self.context,
             **({"messages": messages} if messages is not None else {}),
@@ -357,6 +360,7 @@ class Session:
             direct_worktree_path=data.get("direct_worktree_path"),
             direct_branch=data.get("direct_branch"),
             handoff_of=data.get("handoff_of"),
+            handoff_origin=data.get("handoff_origin"),
             handoff_policy=data.get("handoff_policy"),
             context=data.get("context", {}),
             memory_bank=data.get("memory_bank", ""),

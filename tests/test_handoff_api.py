@@ -200,3 +200,33 @@ def test_internal_report_from_non_handoff_session_rejected(monkeypatch, tmp_home
             headers=_token(),
         )
         assert r.json()["text"].startswith("queued:")
+
+
+def test_session_handoffs_view_and_origin_link(monkeypatch, tmp_home):
+    from sweave.web.server import app
+
+    with TestClient(app) as client:
+        state, _, origin_id, _ = _boot(client, tmp_home)
+        body = _human_handoff(client, origin_id)
+        _drain(state)
+        tid = body["target_session_id"]
+        r = client.get(f"/api/sessions/{origin_id}/handoffs")
+        assert r.status_code == 200, r.text
+        view = r.json()
+        assert view["incoming"] is None
+        assert [h["delegation_id"] for h in view["outgoing"]] == [body["delegation_id"]]
+        assert view["outgoing"][0]["target_session_id"] == tid
+        r = client.get(f"/api/sessions/{tid}/handoffs")
+        incoming = r.json()["incoming"]
+        assert incoming["delegation_id"] == body["delegation_id"]
+        assert incoming["task"] == "do the thing"
+        assert incoming["origin_session_id"] == origin_id
+        assert incoming["origin_exists"] is True
+        sessions = client.get("/api/sessions").json()
+        rows = sessions["sessions"] if isinstance(sessions, dict) else sessions
+        t_row = next(s for s in rows if s["id"] == tid)
+        assert t_row["handoff_of"] == body["delegation_id"]
+        assert t_row["handoff_origin"] == origin_id
+        r = client.post(f"/api/handoffs/{body['delegation_id']}/report", json=REPORT)
+        out = client.get(f"/api/sessions/{origin_id}/handoffs").json()["outgoing"][0]
+        assert out["status"] == "review" and out["report"]["summary"] == "did the thing"
