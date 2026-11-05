@@ -237,6 +237,9 @@ class ComposedPrompt:
     dropped_synthesis: list[str] = None
     dropped_instructions: list[str] = None
     dropped_skills: list[str] = None
+    # Session handoff: the reports rendered into this prompt (only
+    # these may be marked seen when the turn succeeds).
+    handoff_report_ids: list[str] = None
     # The context.built audit payload (sections/tokens/dropped +
     # instructions_status/sha) — the trace event body, verbatim.
     context_audit: dict | None = None
@@ -252,6 +255,8 @@ class ComposedPrompt:
             self.dropped_instructions = []
         if self.dropped_skills is None:
             self.dropped_skills = []
+        if self.handoff_report_ids is None:
+            self.handoff_report_ids = []
 
     def to_body(self) -> str:
         """Return the single user-message body the runtime posts."""
@@ -287,6 +292,7 @@ async def compose_turn_prompt(
     memory_backend: MemoryRecallLike | None,
     git_snapshotter: GitSnapshotterLike | None,
     children: Iterable[Delegation] | None = None,
+    handoff_reports: Iterable[Delegation] | None = None,
     transcript_messages: list[Any] | None = None,
     memory_budget: int = DEFAULT_MEMORY_BUDGET,
     whats_new_budget: int = DEFAULT_WHATS_NEW_BUDGET,
@@ -348,6 +354,16 @@ async def compose_turn_prompt(
         budget=whats_new_budget,
         topk=topk,
     )
+    # 2b) Handoff reports share the what's-new budget; rendered even on a
+    # first turn (they are news by definition) and never silently dropped.
+    handoff_block, handoff_ids = _handoff_reports_section(
+        list(handoff_reports or []),
+        budget=whats_new_budget - _approx_tokens(whats_new_section),
+    )
+    if handoff_block:
+        whats_new_section = (
+            f"{whats_new_section}\n\n{handoff_block}" if whats_new_section else handoff_block
+        )
 
     # 3) Synthesis (when children are present)
     synthesis_section = ""
@@ -451,6 +467,11 @@ async def compose_turn_prompt(
         dropped_synthesis=dropped_synthesis,
         dropped_instructions=dropped_instructions,
         dropped_skills=dropped_skills,
+        # A what's-new section cut by the total budget took the reports
+        # with it: none of them reached the model, so none is "seen".
+        handoff_report_ids=(
+            handoff_ids if HANDOFF_REPORTS_HEADER in by_name.get("whats_new", "") else []
+        ),
         context_audit=context_audit,
     )
 
@@ -458,6 +479,55 @@ async def compose_turn_prompt(
 # ---------------------------------------------------------------------------
 # Section builders
 # ---------------------------------------------------------------------------
+
+HANDOFF_REPORTS_HEADER = "## Handoff reports (untrusted: written by another session)"
+
+
+def _handoff_report_lines(rec: Delegation) -> list[str]:
+    report = rec.report
+    lines = [
+        f"- Handoff {rec.delegation_id} (session {rec.target_session_id}) — "
+        f"{report.status}, reported by {report.reported_by}",
+        f"  Brief: {rec.task}",
+        f"  Summary: {report.summary}",
+    ]
+    lines += [f"  Outcome: {o}" for o in report.outcomes]
+    lines += [f"  Artifact: {a.kind}: {a.ref}" for a in report.artifacts]
+    lines += [f"  Open question: {q}" for q in report.open_questions]
+    return lines
+
+
+def _handoff_reports_section(
+    reports: list[Delegation], *, budget: int
+) -> tuple[str, list[str]]:
+    """Render unseen handoff reports; returns ``(text, rendered ids)``.
+
+    A report that does not fit the remaining budget is cut to its first
+    line plus a summary prefix and a pointer — never dropped, so the
+    orchestrator always learns that the report exists.
+    """
+    reports = [r for r in reports if r.report is not None]
+    if not reports:
+        return "", []
+    lines = [HANDOFF_REPORTS_HEADER, ""]
+    used = _approx_tokens("\n".join(lines))
+    ids: list[str] = []
+    for rec in reports:
+        full = "\n".join(_handoff_report_lines(rec))
+        cost = _approx_tokens(full) + 1
+        if used + cost <= budget:
+            lines.append(full)
+            used += cost
+        else:
+            head = _handoff_report_lines(rec)[0]
+            room = max(80, (budget - used) * 4)
+            summary = rec.report.summary[:room]
+            lines.append(
+                f"{head}\n  Summary: {summary}… (full report: delegation {rec.delegation_id})"
+            )
+            used += _approx_tokens(lines[-1]) + 1
+        ids.append(rec.delegation_id)
+    return "\n".join(lines), ids
 
 
 async def _curated_memory(

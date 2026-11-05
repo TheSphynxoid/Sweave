@@ -390,6 +390,10 @@ class ChatLoop:
         self.synthesis_token_cap = synthesis_token_cap
         # M1.7 step 4 transcript hooks
         self.memory_recall = memory_recall
+        # Session handoff: set by the server lifespan once the service
+        # exists; reports rendered per running turn, consumed at finalise.
+        self.handoff_service: Any = None
+        self._turn_handoff_ids: dict[str, list[str]] = {}
         self.memory_bank_id_resolver = memory_bank_id_resolver
         # memory_whats_new_recall(query, bank_id, since_ts, limit) ->
         # list of entries with ts > since_ts. Distinct from
@@ -1152,6 +1156,8 @@ class ChatLoop:
         """
         from sweave.chat.transcript import compose_turn_prompt
 
+        service = getattr(self, "handoff_service", None)
+        handoff_reports = service.unseen_reports(session.id) if service is not None else None
         bank_id: str | None = None
         if self.memory_bank_id_resolver is not None:
             try:
@@ -1160,7 +1166,7 @@ class ChatLoop:
                 )
             except Exception:  # noqa: BLE001
                 bank_id = None
-        return await compose_turn_prompt(
+        composed = await compose_turn_prompt(
             session=session,
             user_message=user_content,
             project_dir=project_dir,
@@ -1170,7 +1176,26 @@ class ChatLoop:
             children=children,
             transcript_messages=list(session.messages),
             synthesis_budget=self.synthesis_token_cap,
+            handoff_reports=handoff_reports,
         )
+        rendered = self._turn_handoff_ids.setdefault(session.id, [])
+        rendered += [i for i in composed.handoff_report_ids if i not in rendered]
+        return composed
+
+    async def _consume_handoff_reports(self, session_id: str, *, success: bool) -> None:
+        """Mark the handoff reports this turn rendered as seen — only on success.
+
+        Reports that arrived after the turn composed its prompt were never
+        rendered, so they stay unseen for the next turn.
+        """
+        ids = self._turn_handoff_ids.pop(session_id, [])
+        service = getattr(self, "handoff_service", None)
+        if not success or not ids or service is None:
+            return
+        try:
+            await service.mark_seen(ids)
+        except Exception:
+            logger.exception("ChatLoop: marking handoff reports seen failed for %s", session_id)
 
     async def _emit(self, event: str, data: dict[str, Any]) -> None:
         if self.event_bus is not None:
@@ -4518,6 +4543,8 @@ class ChatLoop:
         # chain resident in the DelegationManager for the life of the
         # process (2026-10-06 audit).
         self._release_chat_chain(delegation_id, store)
+        if turn_final:
+            await self._consume_handoff_reports(session_id, success=final_status == "done")
         await self._emit(
             "delegation.status_changed",
             {

@@ -621,6 +621,7 @@ async def lifespan(app: FastAPI):
         publish=state.publish,
         traces_dir=state.traces_dir,
     )
+    state.chat_loop.handoff_service = state.handoff_service
 
     app.state.app_state = state
     logger.info(
