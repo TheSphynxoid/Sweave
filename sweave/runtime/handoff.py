@@ -300,6 +300,34 @@ class HandoffService:
         )
         await self._deliver(store, rec, rec.parent_session_id, report, status="failed")
 
+    async def on_confirm_answer(self, delegation_id: str, response: str) -> None:
+        """Act on the human's answer to a handoff-confirm escalation.
+
+        Only the exact option "approve" launches; "decline" and any
+        free-text answer abandon (a free-text answer is not an approval).
+        """
+        if (response or "").strip().lower() == "approve":
+            await self.approve(delegation_id)
+        else:
+            await self.abandon(delegation_id, "declined by human")
+
+    async def on_session_deleted(self, session_id: str) -> None:
+        """Session-delete cascade (call BEFORE the session row is removed).
+
+        Handoffs whose target T is the deleted session are abandoned (the
+        origin gets the report); handoffs the deleted session originated are
+        archived in place. T keeps running when its origin is deleted.
+        """
+        for project in self._pm.list_projects():
+            store = await self._stores.for_project(Path(project.path))
+            records = [r for r in store.list() if r.kind == HANDOFF_KIND]
+            for rec in records:
+                if rec.target_session_id == session_id:
+                    await self.abandon(rec.delegation_id, "target session deleted")
+            await store.archive_many(
+                [r.delegation_id for r in records if r.parent_session_id == session_id]
+            )
+
     async def _deliver(
         self, store: Any, rec: Delegation, origin_id: str | None,
         report: HandoffReport, *, status: str,

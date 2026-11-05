@@ -923,6 +923,19 @@ async def answer_delegation(
         except Exception:
             pass
         break
+    # Session handoff: a resolved handoff-confirm escalation acts on the
+    # human's answer (partial batch posts do not resolve, so never act).
+    if (
+        state.handoff_service is not None
+        and rec.get("resolved")
+        and (rec.get("metadata") or {}).get("handoff") is True
+    ):
+        try:
+            await state.handoff_service.on_confirm_answer(
+                delegation_id, str(rec.get("response") or "")
+            )
+        except Exception:
+            logger.exception("handoff confirm answer failed for %s", delegation_id)
     return rec
 
 
