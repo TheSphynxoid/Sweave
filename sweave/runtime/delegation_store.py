@@ -46,6 +46,11 @@ Schema history
   (pointer ``{path, bytes, truncated, scope}`` at the transition-
   time diff artifact; None for pre-change records and degraded
   captures without a diff file).
+* **v14** (session handoff v1): adds ``target_session_id`` (the
+  session a ``kind="handoff"`` record hands work to), ``report`` (the
+  structured :class:`HandoffReport` it sends back) and
+  ``report_seen_at`` (when the source session first saw it); None for
+  pre-change records.
 """
 
 from __future__ import annotations
@@ -54,17 +59,19 @@ import asyncio
 import json
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, TypedDict
 
+from sweave.runtime.handoff_types import HANDOFF_KIND, HandoffReport
 from sweave.runtime.locking import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 SCHEMA_VERSION_PREP = 1  # M1.prep records
 SCHEMA_VERSION_V2 = 2  # M1.1 records
 SCHEMA_VERSION_V3 = 3  # M1.6 records
@@ -78,6 +85,7 @@ SCHEMA_VERSION_V10 = 10  # Review Phase 1 records (review_bundle)
 SCHEMA_VERSION_V11 = 11  # per-specialist worktree policy (worktree_owned)
 SCHEMA_VERSION_V12 = 12  # M2.2 records (verdict)
 SCHEMA_VERSION_V13 = 13  # M2.2 follow-up records (fix_of + fix_round)
+SCHEMA_VERSION_V14 = 14  # session handoff records (target_session_id + report)
 
 # Status transitions (closed set; JobRunner enforces them):
 #   queued   -> running
@@ -161,12 +169,12 @@ def is_ceiling_trip_error(error_text: Any | None) -> bool:
     return "max_steps" in error_text and "max loop iterations" in error_text
 
 
-def read_handoff(trace: Any, reason: str = "max_steps") -> dict[str, Any]:
+def read_resume_note(trace: Any, reason: str = "max_steps") -> dict[str, Any]:
     """Best-effort: the latest ``step.boundary`` handoff payload for
     *reason* from the trace file behind *trace* (a ``TraceLog`` or
     duck-typed double with ``delegation_id`` / ``base_dir``), or {}.
 
-    The handoff (iterations + tool calls + files touched) is what a
+    The resume note (iterations + tool calls + files touched) is what a
     keep/stop question quotes so the human decides on evidence, and
     what a continuation turn resumes from. Never raises: callers
     fall back to generic question text.
@@ -187,20 +195,20 @@ def read_handoff(trace: Any, reason: str = "max_steps") -> dict[str, Any]:
             and event.get("event") == "step.boundary"
             and event.get("reason") == reason
         ):
-            handoff = event.get("handoff")
-            return dict(handoff) if isinstance(handoff, dict) else {}
+            payload = event.get("handoff")
+            return dict(payload) if isinstance(payload, dict) else {}
     return {}
 
 
-def ceiling_question_text(agent_name: str, handoff: dict[str, Any]) -> str:
+def ceiling_question_text(agent_name: str, resume_note: dict[str, Any]) -> str:
     """Keep/stop question text for an iteration-ceiling hold.
 
-    Quotes the handoff (iterations + tool calls + files) so the
+    Quotes the resume note (iterations + tool calls + files) so the
     human decides on evidence. Shared by the runner and chat
     conversions — one wording, one card.
     """
-    iterations = handoff.get("iterations")
-    tool_calls = handoff.get("toolCalls")
+    iterations = resume_note.get("iterations")
+    tool_calls = resume_note.get("toolCalls")
     if isinstance(iterations, int) and iterations > 0:
         detail = (
             f"reached the iteration ceiling "
@@ -209,7 +217,7 @@ def ceiling_question_text(agent_name: str, handoff: dict[str, Any]) -> str:
         )
     else:
         detail = "reached the iteration ceiling"
-    files = handoff.get("filesTouched") or []
+    files = resume_note.get("filesTouched") or []
     files_bit = (
         f" Files touched so far: {', '.join(str(f) for f in files[:8])}."
         if isinstance(files, list) and files
@@ -392,7 +400,7 @@ class Delegation:
     # delegation (M1.1-M1.6); "chat" is an orchestrator conversation
     # turn. Additive; from_dict falls back to "task" when the field
     # is absent (pre-M1.7 v3 records).
-    kind: str = "task"  # "task" | "chat"
+    kind: str = "task"  # "task" | "chat" | "handoff"
     # M1.9 step 3: ask_human escalation lane. True iff an
     # ``ask_human`` call is currently pending for this delegation.
     # The Children tab surfaces needs-attention delegations in the
@@ -457,12 +465,23 @@ class Delegation:
     # review ping-pong is the failure mode.
     fix_of: str | None = None
     fix_round: int = 0
+    # Session handoff v1: a ``kind="handoff"`` record hands work to
+    # ``target_session_id``; ``report`` is the one structured report
+    # that session sends back, ``report_seen_at`` when the source
+    # session first saw it. None on every other kind / pre-v14 record.
+    target_session_id: str | None = None
+    report: HandoffReport | None = None
+    report_seen_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
-        for k in ("created_at", "updated_at", "started_at", "completed_at", "archived_at"):
+        for k in (
+            "created_at", "updated_at", "started_at", "completed_at", "archived_at",
+            "report_seen_at",
+        ):
             if d[k] is not None:
                 d[k] = d[k].isoformat()
+        d["report"] = self.report.to_dict() if self.report is not None else None
         return d
 
     @classmethod
@@ -498,8 +517,10 @@ class Delegation:
             d = _migrate_v10_to_v11(d)
         if schema_version < SCHEMA_VERSION_V12:
             d = _migrate_v11_to_v12(d)
-        if schema_version < SCHEMA_VERSION:
+        if schema_version < SCHEMA_VERSION_V13:
             d = _migrate_v12_to_v13(d)
+        if schema_version < SCHEMA_VERSION:
+            d = _migrate_v13_to_v14(d)
         # Always normalise to the current version on the record. The
         # migration step brings the field set up; this stamps the
         # version so the in-memory object matches what a fresh record
@@ -507,10 +528,15 @@ class Delegation:
         # current SCHEMA_VERSION.)
         d["schema_version"] = SCHEMA_VERSION
         # Datetime parsing
-        for k in ("created_at", "updated_at", "started_at", "completed_at", "archived_at"):
+        for k in (
+            "created_at", "updated_at", "started_at", "completed_at", "archived_at",
+            "report_seen_at",
+        ):
             v = d.get(k)
             if isinstance(v, str):
                 d[k] = datetime.fromisoformat(v)
+        if isinstance(d.get("report"), dict):
+            d["report"] = HandoffReport.from_dict(d["report"])
         # Drop unknown fields silently so a future version with extra
         # fields doesn't poison current code.
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
@@ -675,6 +701,18 @@ def _migrate_v12_to_v13(d: dict[str, Any]) -> dict[str, Any]:
     return d
 
 
+def _migrate_v13_to_v14(d: dict[str, Any]) -> dict[str, Any]:
+    """Bring a v13 record forward to the v14 field set (session handoff).
+
+    v13 records predate handoffs: no ``target_session_id`` / ``report``
+    / ``report_seen_at``. Nothing pre-change was a handoff — all None.
+    """
+    d.setdefault("target_session_id", None)
+    d.setdefault("report", None)
+    d.setdefault("report_seen_at", None)
+    return d
+
+
 class DelegationStore:
     """In-memory + on-disk store of :class:`Delegation` records for one project.
 
@@ -689,7 +727,9 @@ class DelegationStore:
     *separate* in-process asyncio lock for status-transition atomicity.
     Two locks is fine: the registry lock serialises *disk writes* (so
     we don't fsync-stomp), the store lock serialises *in-memory state*
-    (so :meth:`update` is a compare-and-set under contention).
+    (so :meth:`update` applies fields atomically, and :meth:`update_if`
+    is a true compare-and-set: its precondition is checked under the
+    same lock that applies the change).
 
     Crash recovery: a partial/truncated JSON file is loaded as
     ``{"delegations": []}`` with a warning logged; the API never 500s
@@ -786,6 +826,31 @@ class DelegationStore:
             await self._persist()
             return rec
 
+    async def update_if(
+        self,
+        delegation_id: str,
+        expect: Callable[[Delegation], bool],
+        **fields: Any,
+    ) -> Delegation | None:
+        """Compare-and-set: apply *fields* only if ``expect(record)`` holds.
+
+        ``expect`` runs under the store lock, so two racing callers cannot
+        both see the old state. Returns the updated record, or None when
+        the id is unknown or the precondition failed (nothing written).
+        """
+        async with self._lock:
+            rec = self._records.get(delegation_id)
+            if rec is None or not expect(rec):
+                return None
+            if "status" in fields and fields["status"] not in VALID_STATUSES:
+                raise ValueError(f"invalid status: {fields['status']!r}")
+            for k, v in fields.items():
+                if hasattr(rec, k):
+                    setattr(rec, k, v)
+            rec.updated_at = _now()
+            await self._persist()
+            return rec
+
     async def archive_many(self, delegation_ids: list[str]) -> int:
         """M1.13 cleanup (ruling 2026-09-11): bulk-archive records.
 
@@ -836,6 +901,10 @@ class DelegationStore:
             for rec in list(self._records.values()):
                 if rec.status not in ("running", "queued"):
                     continue
+                # Handoff records are owned by HandoffService, which
+                # reconciles them against the target session itself.
+                if rec.kind == HANDOFF_KIND:
+                    continue
                 rec.status = "failed"
                 if not rec.error:
                     rec.error = f"[chat error: interrupted by {reason}]"
@@ -885,6 +954,15 @@ class PerProjectDelegationStores:
                 existing = DelegationStore(project_dir)
                 self._stores[key] = existing
             return existing
+
+    def for_project_now(self, project_dir: Path) -> DelegationStore:
+        """Synchronous :meth:`for_project` (no await points, so no race)."""
+        key = str(Path(project_dir).resolve())
+        store = self._stores.get(key)
+        if store is None:
+            store = DelegationStore(project_dir)
+            self._stores[key] = store
+        return store
 
     def known_projects(self) -> list[str]:
         return list(self._stores.keys())

@@ -24,6 +24,15 @@
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
 ### What Works (Verified - focused gates)
+- ✅ **Session handoff + report v1 (2026-11-05)**: a session (human
+  `Hand off…` action or orchestrator `hand_off` tool, gated by
+  `handoff_policy`, default `confirm`) starts a new session from a brief;
+  that session sends ONE structured report back (`report_back` tool or
+  **Send report**), which reaches the origin as a system message and a
+  what's-new block in its next turn. `runtime/handoff.py` owns it; design:
+  `docs/superpowers/specs/2026-11-04-session-handoff-design.md`; DESIGN §4
+  row. Live engine gate NOT run yet: it needs a real provider and the
+  user's server, so it is the user's step (spec §5).
 - ✅ **Security pass landed (2026-10-02)**: audit + live pentest +
   fixes, all gates green. Live-confirmed before: unauthenticated
   arbitrary `*.jsonl` read via `%5C` traversal on

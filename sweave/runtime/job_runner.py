@@ -49,8 +49,9 @@ from sweave.runtime.delegation_store import (
     in_join_set,
     is_ceiling_trip_error,
     is_join_settled,
-    read_handoff,
+    read_resume_note,
 )
+from sweave.runtime.handoff_types import HANDOFF_KIND
 from sweave.runtime.review_bundle import (
     build_review_bundle,
     write_bundle_artifact,
@@ -913,9 +914,15 @@ class JobRunner:
                 if rec.status in self.CANCELABLE_STATUSES:
                     hits.append((store, rec))
                 # Descend regardless of the parent's own status (a
-                # terminal parent may still own live children).
+                # terminal parent may still own live children). A handoff
+                # is a link to another session, not subtree work: Stop on
+                # the turn that started it must not sever the link.
                 for child in store.list():
-                    if child.parent_task_id == did and child.delegation_id not in seen:
+                    if (
+                        child.parent_task_id == did
+                        and child.delegation_id not in seen
+                        and child.kind != HANDOFF_KIND
+                    ):
                         queue.append(child.delegation_id)
                 break
         if not hits:
@@ -1638,12 +1645,12 @@ class JobRunner:
                 # overwrite a live ask.
                 return "bypass"
         else:
-            handoff = read_handoff(trace)
+            resume_note = read_resume_note(trace)
             try:
                 await store.create(
                     delegation_id=delegation.delegation_id,
                     question=ceiling_question_text(
-                        delegation.agent, handoff
+                        delegation.agent, resume_note
                     ),
                     options=list(SOFT_LIMIT_OPTIONS),
                     kind="question",
@@ -1666,8 +1673,8 @@ class JobRunner:
                 "turn_ceiling_asked",
                 {
                     "reason": "max_steps",
-                    "iterations": handoff.get("iterations"),
-                    "tool_calls": handoff.get("toolCalls"),
+                    "iterations": resume_note.get("iterations"),
+                    "tool_calls": resume_note.get("toolCalls"),
                 },
             )
         verdict = await self._await_soft_verdict(delegation)

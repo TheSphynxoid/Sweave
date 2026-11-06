@@ -514,6 +514,14 @@ async def api_delete_session(
                 "Session delete cascade failed for '%s': %s",
                 session_id, cascade_err,
             )
+    service = getattr(state, "handoff_service", None)
+    if service is not None:
+        try:
+            await service.on_session_deleted(session_id)
+        except Exception as handoff_err:  # noqa: BLE001
+            logger.warning(
+                "Handoff delete cascade failed for '%s': %s", session_id, handoff_err
+            )
     result = await delete_session(session_id)
     await state.publish(
         "session.deleted",

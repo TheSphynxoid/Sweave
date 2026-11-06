@@ -198,6 +198,13 @@ class RoutingConfig(BaseModel):
             )
         return v
 
+    # Session handoff v1: whether a session may hand work off to a new
+    # session. auto = hand off without asking; confirm = ask the human
+    # first (default); disabled = the hand_off tool is refused. Resolved
+    # session -> project -> global -> default (sweave/runtime/handoff.py).
+    # Human-initiated handoffs bypass this policy.
+    handoff_policy: Literal["auto", "confirm", "disabled"] = "confirm"
+
 
 class ServerConfig(BaseModel):
     """Server configuration."""

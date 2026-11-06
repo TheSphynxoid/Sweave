@@ -135,9 +135,104 @@ export const SWEAVE_TOOL_DEFS = [
 ];
 
 /** Role gate (structural, never a deny-list): specialists reach only escalate. */
-export function sweaveToolsFor(role) {
-  if (role === "orchestrator") return SWEAVE_TOOL_DEFS;
-  return SWEAVE_TOOL_DEFS.filter((t) => t.name === "escalate");
+// Session handoff (orchestrator-only). report_back is offered only on a
+// turn whose run request carries handoff_id: the session was started by
+// a handoff and owes its origin exactly one report.
+export const HANDOFF_TOOL_DEFS = [
+  {
+    name: "hand_off",
+    description: "Start a NEW session for a separate stream of work you will not wait on (defer is for work this turn needs). Returns `queued: <id> session <sid>`, `escalated:` (the human must approve) or `rejected: <reason>`. Its report arrives in a later turn.",
+    parameters: {
+      type: "object",
+      properties: {
+        brief: { type: "string", description: "Everything the new session needs; it has no other context." },
+        title: { type: "string", description: "Short session name." },
+        reason: { type: "string", description: "Why a separate session (shown to the human)." },
+      },
+      required: ["brief", "reason"],
+    },
+  },
+];
+
+export const REPORT_BACK_TOOL_DEF = {
+  name: "report_back",
+  description: "Send this handed-off session's ONE report to the session that handed off. Call it when the brief is done (completed), partly done (partial) or impossible (abandoned).",
+  parameters: {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: ["completed", "partial", "abandoned"] },
+      summary: { type: "string", description: "What happened, at most 2000 chars." },
+      outcomes: { type: "array", items: { type: "string" } },
+      artifacts: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            kind: { type: "string", enum: ["branch", "pr", "file", "delegation"] },
+            ref: { type: "string" },
+          },
+          required: ["kind", "ref"],
+        },
+      },
+      open_questions: { type: "array", items: { type: "string" } },
+    },
+    required: ["status", "summary"],
+  },
+};
+
+export function sweaveToolsFor(role, { handoffId = null } = {}) {
+  if (role !== "orchestrator") return SWEAVE_TOOL_DEFS.filter((t) => t.name === "escalate");
+  const defs = [...SWEAVE_TOOL_DEFS, ...HANDOFF_TOOL_DEFS];
+  if (typeof handoffId === "string" && handoffId) defs.push(REPORT_BACK_TOOL_DEF);
+  return defs;
+}
+
+function noIdentity() {
+  return {
+    ok: false,
+    text: "rejected: no delegation identity on this turn (runtime wiring — end your turn and report it; do not invent an id)",
+  };
+}
+
+// The server answers with one contract line; only queued:/escalated: are ok.
+async function postHandoff(path, body, runCtx) {
+  try {
+    const data = await post(path, body, runCtx.signal);
+    const text = String(data.text || "error: empty response");
+    return { ok: text.startsWith("queued:") || text.startsWith("escalated:"), text };
+  } catch (e) {
+    rethrowAbort(e);
+    return { ok: false, text: `error: ${e}` };
+  }
+}
+
+export async function callHandOff(args, runCtx) {
+  const a = args || {};
+  if (typeof a.brief !== "string" || !a.brief.trim()) {
+    return { ok: false, text: "rejected: 'brief' is required and must be a non-empty string" };
+  }
+  const caller = runCtx.delegationId;
+  if (!caller) return noIdentity();
+  return postHandoff("/api/mcp/handoffs", {
+    brief: a.brief.trim(),
+    title: typeof a.title === "string" ? a.title : null,
+    reason: String(a.reason || ""),
+    caller_delegation_id: caller.trim(),
+  }, runCtx);
+}
+
+export async function callReportBack(args, runCtx) {
+  const a = args || {};
+  const caller = runCtx.delegationId;
+  if (!caller) return noIdentity();
+  return postHandoff("/api/mcp/handoffs/report", {
+    status: a.status,
+    summary: a.summary,
+    outcomes: a.outcomes || [],
+    artifacts: a.artifacts || [],
+    open_questions: a.open_questions || [],
+    caller_delegation_id: caller.trim(),
+  }, runCtx);
 }
 
 function rejectedPrefix(msg) {
@@ -426,6 +521,10 @@ export async function callSweaveTool(name, args, runCtx) {
       return callAskHuman(args, runCtx);
     case "escalate":
       return callEscalate(args, runCtx);
+    case "hand_off":
+      return callHandOff(args, runCtx);
+    case "report_back":
+      return callReportBack(args, runCtx);
     default:
       return { ok: false, text: `rejected: unknown sweave tool: ${name}` };
   }

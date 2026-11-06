@@ -96,7 +96,7 @@ def test_v1_record_loads_as_v7_with_estimate_none():
     M2.2 update: schema is now v12 (verdict).
     M2.2 follow-up update: schema is now v13 (fix lineage)."""
     d = Delegation.from_dict(_minimal_record(1))
-    assert d.schema_version == 13
+    assert d.schema_version == 14
     assert d.estimate is None
     assert d.kind == "task"
     assert d.needs_attention is False
@@ -119,7 +119,7 @@ def test_v6_record_loads_as_v7_with_estimate_none():
     M2.2 update: lands at v12 now.
     M2.2 follow-up update: lands at v13 now."""
     d = Delegation.from_dict(_minimal_record(6))
-    assert d.schema_version == 13
+    assert d.schema_version == 14
     assert d.estimate is None
 
 
@@ -135,7 +135,7 @@ def test_v7_estimate_round_trips():
     assert data["estimate"] == {"tokens": 1500, "seconds": 90.5}
     back = Delegation.from_dict(data)
     assert back.estimate == {"tokens": 1500, "seconds": 90.5}
-    assert back.schema_version == 13
+    assert back.schema_version == 14
 
 
 def test_estimate_defaults_to_none():

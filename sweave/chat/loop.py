@@ -66,8 +66,9 @@ from sweave.runtime.delegation_store import (
     PerProjectDelegationStores,
     in_join_set,
     is_join_settled,
-    read_handoff,
+    read_resume_note,
 )
+from sweave.runtime.handoff_types import HANDOFF_KIND
 from sweave.runtime.specialist_runtime import SpecialistRuntime, write_policy_for_mode
 from sweave.runtime.specialist_store import Specialist
 from sweave.security import slugify
@@ -390,6 +391,10 @@ class ChatLoop:
         self.synthesis_token_cap = synthesis_token_cap
         # M1.7 step 4 transcript hooks
         self.memory_recall = memory_recall
+        # Session handoff: set by the server lifespan once the service
+        # exists; reports rendered per running turn, consumed at finalise.
+        self.handoff_service: Any = None
+        self._turn_handoff_ids: dict[str, list[str]] = {}
         self.memory_bank_id_resolver = memory_bank_id_resolver
         # memory_whats_new_recall(query, bank_id, since_ts, limit) ->
         # list of entries with ts > since_ts. Distinct from
@@ -611,6 +616,8 @@ class ChatLoop:
             record
             for record in store.list()
             if record.status in {"queued", "running"}
+            # A handoff links to another session; it is not this turn's work.
+            and record.kind != HANDOFF_KIND
             and (
                 record.delegation_id in turn_set
                 or record.parent_task_id in turn_set
@@ -1152,6 +1159,8 @@ class ChatLoop:
         """
         from sweave.chat.transcript import compose_turn_prompt
 
+        service = getattr(self, "handoff_service", None)
+        handoff_reports = service.unseen_reports(session.id) if service is not None else None
         bank_id: str | None = None
         if self.memory_bank_id_resolver is not None:
             try:
@@ -1160,7 +1169,7 @@ class ChatLoop:
                 )
             except Exception:  # noqa: BLE001
                 bank_id = None
-        return await compose_turn_prompt(
+        composed = await compose_turn_prompt(
             session=session,
             user_message=user_content,
             project_dir=project_dir,
@@ -1170,7 +1179,26 @@ class ChatLoop:
             children=children,
             transcript_messages=list(session.messages),
             synthesis_budget=self.synthesis_token_cap,
+            handoff_reports=handoff_reports,
         )
+        rendered = self._turn_handoff_ids.setdefault(session.id, [])
+        rendered += [i for i in composed.handoff_report_ids if i not in rendered]
+        return composed
+
+    async def _consume_handoff_reports(self, session_id: str, *, success: bool) -> None:
+        """Mark the handoff reports this turn rendered as seen — only on success.
+
+        Reports that arrived after the turn composed its prompt were never
+        rendered, so they stay unseen for the next turn.
+        """
+        ids = self._turn_handoff_ids.pop(session_id, [])
+        service = getattr(self, "handoff_service", None)
+        if not success or not ids or service is None:
+            return
+        try:
+            await service.mark_seen(ids)
+        except Exception:
+            logger.exception("ChatLoop: marking handoff reports seen failed for %s", session_id)
 
     async def _emit(self, event: str, data: dict[str, Any]) -> None:
         if self.event_bus is not None:
@@ -1408,7 +1436,7 @@ class ChatLoop:
         from sweave.runtime.delegation_store import (
             ceiling_question_text,
             is_ceiling_trip_error,
-            read_handoff,
+            read_resume_note,
         )
 
         if not is_ceiling_trip_error(error_text):
@@ -1426,12 +1454,12 @@ class ChatLoop:
         else:
             from sweave.runtime.job_runner import SOFT_LIMIT_OPTIONS
 
-            handoff = read_handoff(trace)
+            resume_note = read_resume_note(trace)
             try:
                 await store.create(
                     delegation_id=delegation_id,
                     question=ceiling_question_text(
-                        "orchestrator", handoff
+                        "orchestrator", resume_note
                     ),
                     options=list(SOFT_LIMIT_OPTIONS),
                     kind="question",
@@ -1450,8 +1478,8 @@ class ChatLoop:
                     "turn_ceiling_asked",
                     {
                         "reason": "max_steps",
-                        "iterations": handoff.get("iterations"),
-                        "tool_calls": handoff.get("toolCalls"),
+                        "iterations": resume_note.get("iterations"),
+                        "tool_calls": resume_note.get("toolCalls"),
                     },
                 )
             except Exception:  # noqa: BLE001
@@ -3687,7 +3715,7 @@ class ChatLoop:
             if first_turn_text.startswith("[chat error:"):
                 # Soft cap (2026-09-16): an iteration-ceiling trip
                 # asks instead of failing. Keep runs a continuation
-                # turn in the SAME session (handoff resume note —
+                # turn in the SAME session (resume note —
                 # history intact, no restart) and the turn proceeds
                 # below as if the first turn had succeeded; stop
                 # keeps today's failure path.
@@ -3697,11 +3725,11 @@ class ChatLoop:
                     error_text=first_turn_text,
                 )
                 if ceiling_verdict == "keep":
-                    handoff = read_handoff(trace)
-                    iterations = handoff.get("iterations")
+                    resume_note = read_resume_note(trace)
+                    iterations = resume_note.get("iterations")
                     summary = (
                         f"after {iterations} iterations "
-                        f"({handoff.get('toolCalls')} tool calls)"
+                        f"({resume_note.get('toolCalls')} tool calls)"
                         if isinstance(iterations, int)
                         else "at the iteration ceiling"
                     )
@@ -3733,7 +3761,7 @@ class ChatLoop:
                     )
                     trace.append(
                         "turn_ceiling_keep_rerun",
-                        {"iterations": handoff.get("iterations")},
+                        {"iterations": resume_note.get("iterations")},
                     )
             if first_turn_text.startswith("[chat error:"):
                 if delegation.delegation_id in self._cancel_requested:
@@ -3873,9 +3901,12 @@ class ChatLoop:
                     escalation_note = self._escalation_note(esc_rec)
 
             # 6) Scan for children the orchestrator spawned via defer
+            # (a handoff is a link to another session, never a child: it
+            # owes this turn no wait, no synthesis round and no note).
             children = [
                 r for r in store.list()
                 if r.parent_task_id == delegation.delegation_id
+                and r.kind != HANDOFF_KIND
             ]
             if children:
                 # Transparency (2026-09-11): one persisted assistant
@@ -3941,21 +3972,22 @@ class ChatLoop:
             # M2.1 follow-up §A step 3 (backend half): empty join set
             # with still-running fire-and-forget children. The
             # synthesis turn would otherwise see an empty result set
-            # that reads as a stall, so a server-built handoff note
+            # that reads as a stall, so a server-built skip note
             # names the running children + the settle-time delivery
             # contract (the wait_set_scoped event above is the audit
             # record; this is the orchestrator-facing half).
-            handoff_note: str | None = None
+            skip_note: str | None = None
             if not children:
-                from sweave.chat.synthesis import fire_and_forget_handoff
+                from sweave.chat.synthesis import fire_and_forget_skip_note
 
                 skipped = [
                     r for r in store.list()
                     if r.parent_task_id == delegation.delegation_id
+                    and r.kind != HANDOFF_KIND
                     and not in_join_set(r)
                 ]
-                handoff_note = fire_and_forget_handoff(skipped)
-                if handoff_note is not None:
+                skip_note = fire_and_forget_skip_note(skipped)
+                if skip_note is not None:
                     try:
                         trace.append(
                             "handoff_note",
@@ -3987,8 +4019,8 @@ class ChatLoop:
             extra_sections: list[str] = []
             if escalation_note is not None:
                 extra_sections.append(escalation_note)
-            if handoff_note is not None:
-                extra_sections.append(handoff_note)
+            if skip_note is not None:
+                extra_sections.append(skip_note)
             if self.escalation_store is not None and children:
                 for child in children:
                     try:
@@ -4518,6 +4550,8 @@ class ChatLoop:
         # chain resident in the DelegationManager for the life of the
         # process (2026-10-06 audit).
         self._release_chat_chain(delegation_id, store)
+        if turn_final:
+            await self._consume_handoff_reports(session_id, success=final_status == "done")
         await self._emit(
             "delegation.status_changed",
             {

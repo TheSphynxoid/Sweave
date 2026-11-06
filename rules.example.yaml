@@ -18,3 +18,10 @@ routes:
   agent: backend
   model: deepseek-coder
 fallback: llm
+
+# Session handoff: may the orchestrator start a new session on its own?
+#   confirm  (default) ask the human first
+#   auto     start immediately
+#   disabled reject hand_off (human-started handoffs still work)
+# A project can override this in {project}/.sweave/config.yaml under routing.
+# handoff_policy: confirm

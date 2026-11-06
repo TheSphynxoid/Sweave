@@ -36,6 +36,32 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import type { ProjectSummary, SessionSummary } from "@/types";
 
+/** Tree order: each handed-off session right under its origin, one level
+ * deeper (recursively); a session whose origin is not listed stays at the
+ * top level. Top-level order is the server's. */
+export function orderSessionsForTree(
+  sessions: SessionSummary[],
+): Array<{ session: SessionSummary; depth: number }> {
+  const ids = new Set(sessions.map((s) => s.id));
+  const children = new Map<string, SessionSummary[]>();
+  const roots: SessionSummary[] = [];
+  for (const s of sessions) {
+    const origin = s.handoff_origin;
+    if (origin && origin !== s.id && ids.has(origin)) {
+      children.set(origin, [...(children.get(origin) ?? []), s]);
+    } else {
+      roots.push(s);
+    }
+  }
+  const out: Array<{ session: SessionSummary; depth: number }> = [];
+  const visit = (s: SessionSummary, depth: number) => {
+    out.push({ session: s, depth });
+    for (const c of children.get(s.id) ?? []) visit(c, depth + 1);
+  };
+  roots.forEach((s) => visit(s, 0));
+  return out;
+}
+
 export function ProjectSessionTree() {
   const { activeProject, activeSession, setActiveProject, setActiveSession, pushNotification } =
     useApp();
@@ -415,7 +441,7 @@ function ProjectSessions({
       {!isLoading && sessions.length === 0 && (
         <p className="py-1 pl-9 text-xs text-muted-foreground">No sessions yet</p>
       )}
-      {sessions.map((s) => {
+      {orderSessionsForTree(sessions).map(({ session: s, depth }) => {
         const isActive = activeSessionId === s.id;
         return (
           <div key={s.id} className="group relative">
@@ -424,6 +450,8 @@ function ProjectSessions({
               type="button"
               onClick={() => onPickSession(s.id)}
               data-testid={`session-tree-item-${s.id}`}
+              data-handoff-depth={depth || undefined}
+              style={depth ? { paddingLeft: `${2.25 + depth}rem` } : undefined}
               className={cn(
                 "flex w-full items-center gap-2 rounded-md py-1.5 pl-9 pr-8 text-sm text-left transition-colors",
                 isActive

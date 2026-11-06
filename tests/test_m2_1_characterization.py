@@ -47,7 +47,7 @@ def test_schema_is_v7_with_no_waitset_fields():
     M2.2 update: schema is now v12 WITH verdict.
     M2.2 follow-up update: schema is now v13 WITH fix lineage.
     """
-    assert SCHEMA_VERSION == 13
+    assert SCHEMA_VERSION == 14
     fields = set(Delegation.__dataclass_fields__)  # type: ignore[attr-defined]
     assert "blocking" in fields
     assert "review_request" in fields

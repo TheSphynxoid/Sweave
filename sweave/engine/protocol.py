@@ -68,6 +68,7 @@ SWEAVE_NATIVE_TOOLS: tuple[str, ...] = (
     "list_specialists",
     "ask_human",
     "escalate",
+    "hand_off",
 )
 
 #: Exact SSE event vocabulary. ``token`` is the only engine-native
@@ -125,6 +126,7 @@ RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "write_scope",
     "turn_id",
     "mode",
+    "handoff_id",
 )
 ROLE_ORCHESTRATOR = "orchestrator"
 ROLE_SPECIALIST = "specialist"
@@ -193,6 +195,8 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("bad:mode (must be orchestrate|direct when present)")
     if "write_scope" in body and not isinstance(body["write_scope"], str):
         raise ValueError("bad:write_scope (must be a string when present)")
+    if "handoff_id" in body and not isinstance(body["handoff_id"], str):
+        raise ValueError("bad:handoff_id (must be a string when present)")
     if "role" in body and body["role"] not in (ROLE_ORCHESTRATOR, ROLE_SPECIALIST):
         raise ValueError("bad:role (must be orchestrator|specialist when present)")
     if "max_retries" in body and (

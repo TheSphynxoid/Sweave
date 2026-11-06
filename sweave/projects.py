@@ -19,7 +19,9 @@ from sweave.runtime.locking import (
 #: ``{id}.messages.jsonl`` (one ``Message.to_dict()`` per line) and fault
 #: in on ``get_session``. v1 files (embedded ``"messages"`` array)
 #: migrate once on load.
-SESSION_SCHEMA_VERSION = 2
+#: v3 (session handoff v1): adds ``handoff_of`` / ``handoff_policy``;
+#: additive, v2 files load with both None.
+SESSION_SCHEMA_VERSION = 3
 SESSION_MODE_ORCHESTRATE = "orchestrate"
 SESSION_MODE_DIRECT = "direct"
 SESSION_MODES = (SESSION_MODE_ORCHESTRATE, SESSION_MODE_DIRECT)
@@ -182,6 +184,15 @@ class Session:
     direct_branch: str | None = None
     context: dict[str, Any] = field(default_factory=dict)
 
+    # Session handoff v1: ``handoff_of`` is the handoff delegation id
+    # that created this session and ``handoff_origin`` the session that
+    # handed off (both None = not a handoff target; both written once by
+    # HandoffService); ``handoff_policy`` is the per-session override of
+    # auto/confirm/disabled (None = fall through to project/global config).
+    handoff_of: str | None = None
+    handoff_origin: str | None = None
+    handoff_policy: str | None = None
+
     # Messages and children
     messages: list[Message] = field(default_factory=list)
     children: list[ChildSession] = field(default_factory=list)
@@ -291,6 +302,9 @@ class Session:
             "mode": self.mode,
             "direct_worktree_path": self.direct_worktree_path,
             "direct_branch": self.direct_branch,
+            "handoff_of": self.handoff_of,
+            "handoff_origin": self.handoff_origin,
+            "handoff_policy": self.handoff_policy,
             "context": self.context,
             **({"messages": messages} if messages is not None else {}),
             "children": [c.to_dict() for c in self.children],
@@ -345,6 +359,9 @@ class Session:
             mode=mode,
             direct_worktree_path=data.get("direct_worktree_path"),
             direct_branch=data.get("direct_branch"),
+            handoff_of=data.get("handoff_of"),
+            handoff_origin=data.get("handoff_origin"),
+            handoff_policy=data.get("handoff_policy"),
             context=data.get("context", {}),
             memory_bank=data.get("memory_bank", ""),
             schema_version=data.get("schema_version", 1),

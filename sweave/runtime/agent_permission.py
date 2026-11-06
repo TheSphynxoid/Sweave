@@ -105,13 +105,15 @@ def orchestrator_mode_notice(
 
 
 # Specialist-explicit denies (M1.11). Replaces the old ``sweave_*``
-# wildcard: defer / list / ask_human stay denied (orchestration
-# only), escalate stays allowed (blocked specialists must reach
+# wildcard: defer / list / ask_human / hand_off / report_back stay
+# denied (orchestration only), escalate stays allowed (blocked specialists must reach
 # the orchestrator).
 SPECIALIST_SWEAVE_DENIES: tuple[str, ...] = (
     "sweave_defer",
     "sweave_list_specialists",
     "sweave_ask_human",
+    "sweave_hand_off",
+    "sweave_report_back",
 )
 
 

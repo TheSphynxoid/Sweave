@@ -114,6 +114,9 @@ class AppState:
     # when handling ``POST /api/delegations/{id}/escalate`` and
     # ``POST /api/delegations/{id}/answer``. ``None`` before lifespan.
     escalation_store: Any = None  # type: ignore[assignment]
+    # Session handoff: HandoffService (sole writer of handoff links and
+    # reports). Built in lifespan after the ChatLoop; ``None`` before.
+    handoff_service: Any = None  # type: ignore[assignment]
     # M1.13 cleanup (ruling 2026-09-11): persisted archive aggregate
     # index (``~/.sweave/archived``). Built in the lifespan boot sweep
     # so the Children tab's compact Archived group survives disk
