@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -9,6 +10,8 @@ from pydantic import BaseModel
 
 from sweave.web.deps import get_state
 from sweave.web.state import AppState
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -289,6 +292,67 @@ async def get_harnesses():
     }
 
 
+def _still_selected(state: AppState, removed_models: dict[str, list[str]]) -> list[dict]:
+    """Saved selections naming a model this sync removed, in every project.
+
+    Sync never rewrites a selection, so the person has to choose again. A
+    failed lookup yields no warning for that part: the sync already succeeded.
+    """
+    from pathlib import Path
+
+    from sweave.models_sync import _row_sort_key
+    from sweave.projects import project_manager
+    from sweave.web.routers.specialists import _resolver
+
+    gone = {f"{provider}/{row}" for provider, rows in removed_models.items() for row in rows}
+    if not gone:
+        return []
+    found: list[dict] = []
+
+    def check_default(used_by: str, default: str | None) -> None:
+        if default and _row_sort_key(default)[0] in gone:
+            found.append({"used_by": used_by, "model": default})
+
+    def check_specialists(specialists: list, suffix: str = "") -> None:
+        for specialist in specialists:
+            ref = specialist.model_ref
+            model = f"{ref.get('provider')}/{ref.get('model_id')}" if ref else None
+            if model in gone:
+                found.append({"used_by": f"{specialist.name}{suffix}", "model": model})
+
+    check_default("Default model", state.config_manager.get_models().default)
+    try:
+        resolver = _resolver(state)
+        check_specialists(resolver.list_resolved(project_dir=None, include_seeds=True))
+    except Exception:  # noqa: BLE001
+        logger.warning("model sync: could not check global specialists", exc_info=True)
+        resolver = None
+    for project in project_manager.list_projects():
+        try:
+            project_dir = Path(project.path)
+            check_default(
+                f"Default model ({project.name})",
+                state.config_manager.project_default_model(project_dir),
+            )
+            if resolver is not None:
+                # Global and seed specialists were checked above.
+                check_specialists(
+                    [
+                        s
+                        for s in resolver.list_resolved(
+                            project_dir=project_dir, include_seeds=False
+                        )
+                        if s.scope == "project"
+                    ],
+                    f" ({project.name})",
+                )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "model sync: could not check project %s", project.name, exc_info=True
+            )
+    return found
+
+
 @router.post("/api/models/regenerate")
 def api_regenerate_models(state: AppState = Depends(get_state)):
     """Regenerate models.yaml from models.dev + the serve overlay.
@@ -315,12 +379,24 @@ def api_regenerate_models(state: AppState = Depends(get_state)):
     except RuntimeError as e:
         raise HTTPException(500, f"models regenerate failed: {e}")
     state.config_manager._sync_reload()
+    # models.custom.yaml merges back at load: a row kept there is not removed.
+    available = set(state.config_manager.get_all_models())
+    removed_models = {
+        provider: rows
+        for provider, change in report.get("diff", {}).items()
+        if (rows := [r for r in change["removed"] if f"{provider}/{r}" not in available])
+    }
     return {
         "success": True,
         "providers": report["providers"],
         "models": report["models"],
         "added": report["added"],
-        "removed": report["removed"],
+        "removed": sum(len(rows) for rows in removed_models.values())
+        if "diff" in report
+        else report["removed"],
+        "removed_models": removed_models,
+        "excluded": report.get("excluded", {}),
+        "still_selected": _still_selected(state, removed_models),
         "source": report["source"],
         "overlay_skipped": report.get("overlay_skipped", False),
         "path": report["path"],

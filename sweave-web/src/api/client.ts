@@ -41,6 +41,7 @@ import type {
   TurnSnapshot,
   VersionMatrix,
   Worktree,
+  ModelSyncReport,
 } from "@/types";
 
 const API_BASE_URL =
@@ -555,24 +556,10 @@ class ApiClient {
    * Slow (network fetch + scratch-serve boot, often past the 30s
    * default timeout), so this call carries its own 5-minute budget.
    */
-  async regenerateModels(): Promise<{
-    success: boolean;
-    providers: number;
-    models: number;
-    added: number;
-    removed: number;
-    source: string;
-    path: string;
-  }> {
-    const r = await this.client.post<{
-      success: boolean;
-      providers: number;
-      models: number;
-      added: number;
-      removed: number;
-      source: string;
-      path: string;
-    }>("/models/regenerate", {}, { timeout: 300_000 });
+  async regenerateModels(): Promise<ModelSyncReport> {
+    const r = await this.client.post<ModelSyncReport>("/models/regenerate", {}, {
+      timeout: 300_000,
+    });
     return r.data;
   }
 

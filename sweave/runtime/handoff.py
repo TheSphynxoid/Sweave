@@ -328,7 +328,14 @@ class HandoffService:
             status="abandoned", summary=reason, reported_by="human",
             cost=self._rollup_cost(store, rec.target_session_id),
         )
-        await self._deliver(store, rec, rec.parent_session_id, report, status="failed")
+        if not await self._deliver(store, rec, rec.parent_session_id, report, status="failed"):
+            return
+        # A closed handoff can't be approved: don't leave the question open.
+        # The report is already delivered, so a failure here must not undo it.
+        try:
+            await self._escalations.skip(delegation_id=delegation_id, reason=reason)
+        except Exception:  # noqa: BLE001
+            logger.exception("handoff: closing the question for %s failed", delegation_id)
 
     async def on_confirm_answer(self, delegation_id: str, response: str) -> None:
         """Act on the human's answer to a handoff-confirm escalation.
@@ -465,7 +472,14 @@ class HandoffService:
                         "suggested_summary": self._last_assistant_text(session_id),
                     }
                 elif rec.parent_session_id == session_id and not rec.archived:
-                    outgoing.append(rec.to_dict())
+                    target = rec.target_session_id
+                    outgoing.append(
+                        {
+                            **rec.to_dict(),
+                            "target_exists": bool(target)
+                            and self._pm.get_session_meta(target) is not None,
+                        }
+                    )
         outgoing.sort(key=lambda d: str(d.get("created_at") or ""))
         return {"incoming": incoming, "outgoing": outgoing}
 

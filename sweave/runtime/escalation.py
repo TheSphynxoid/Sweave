@@ -621,6 +621,7 @@ class EscalationStore:
         self,
         *,
         delegation_id: str,
+        reason: str | None = None,
     ) -> dict[str, Any] | None:
         """Record an explicit human skip (the opencode-Esc equivalent).
 
@@ -628,7 +629,9 @@ class EscalationStore:
         confirm before calling; the store itself just needs the
         pending record. Emits ``specialist.escalation_resolved``
         with ``status=skipped`` so waiters unblock and the audit
-        lane clears. Returns the updated record or None.
+        lane clears. Returns the updated record or None. ``reason``
+        replaces the "best judgment" wording for a question that was
+        withdrawn, where nothing is left to judge.
         """
         async with self._lock:
             rec = self._records.get(delegation_id)
@@ -653,6 +656,9 @@ class EscalationStore:
                     "all questions skipped by user — "
                     "proceed with best judgment"
                 )
+            if reason:
+                rec["answers"] = [reason for _ in _qs]
+                rec["response"] = reason
             rec["answered_at"] = _now_iso()
             await self._persist(delegation_id)
         await self._emit(

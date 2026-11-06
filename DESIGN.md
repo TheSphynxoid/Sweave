@@ -837,7 +837,9 @@ effort-derived variant rows) + serve overlay (custom providers,
 serve-only models, extra variants the serve invents that upstream
 never declares; verified 87% exact parity, all mismatches in the
 serve-knows-more direction) + hand-maintained `models.custom.yaml`
-merged at load (never overwritten). Full expansion (10 providers,
+merged at load (never overwritten). Deprecated and non-chat models
+(2026-11-06) stay out of `models.yaml` but keep sidecar entries for
+pricing. Full expansion (10 providers,
 1726 rows, 1062 variant rows); `--all` dumps the 213-provider
 universe instead of the curated scope. A `models.meta.json`
 sidecar carries per-id variants/reasoning_options/limits/

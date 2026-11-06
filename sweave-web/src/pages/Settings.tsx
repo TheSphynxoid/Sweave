@@ -21,7 +21,7 @@ import { CustomColorEditor } from "@/components/CustomColorEditor";
 import { ModelWithEffort } from "@/components/EffortSelect";
 import { VersionMatrix } from "@/components/VersionMatrix";
 import { cn } from "@/utils/cn";
-import type { HarnessInfo, ModelsConfig, ProviderAvailability } from "@/types";
+import type { HarnessInfo, ModelSyncReport, ModelsConfig, ProviderAvailability } from "@/types";
 
 export function SettingsPage() {
   const { activeProject } = useApp();
@@ -347,16 +347,79 @@ function ProjectSettings() {
   );
 }
 
+/** What the last sync changed: a toast can't hold the removed names. */
+function ModelSyncResult({ report }: { report: ModelSyncReport }) {
+  const removed = Object.entries(report.removed_models ?? {});
+  const deprecated = report.excluded?.deprecated ?? 0;
+  const nonChat = report.excluded?.non_chat ?? 0;
+  const stillSelected = report.still_selected ?? [];
+  return (
+    <div data-testid="models-sync-result" className="mt-3 space-y-2 border-t border-border/60 pt-3 text-xs">
+      <p>
+        <span className="font-medium">Last sync:</span> {report.added} added, {report.removed} removed.
+        {deprecated + nonChat > 0 && (
+          <span className="text-muted-foreground">
+            {" "}
+            Left out from models.dev: {deprecated} deprecated, {nonChat} non-chat (image, embedding,
+            speech and similar).
+          </span>
+        )}
+      </p>
+      {report.source === "serve-only-fallback" && (
+        <p className="text-amber-600 dark:text-amber-400">
+          models.dev could not be reached, so your existing models were kept and only opencode's
+          additions were applied. Sync again when you are back online.
+        </p>
+      )}
+      {stillSelected.length > 0 && (
+        <div
+          data-testid="models-sync-still-selected"
+          className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-amber-700 dark:text-amber-300"
+        >
+          <p className="font-medium">Removed but still selected. Choose another model for:</p>
+          <ul className="mt-1 space-y-0.5">
+            {stillSelected.map((s) => (
+              <li key={`${s.used_by}:${s.model}`}>
+                {s.used_by}: <span className="font-mono">{s.model}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {removed.length > 0 && (
+        <details data-testid="models-sync-removed">
+          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+            Show removed models
+          </summary>
+          <ul className="mt-1.5 max-h-48 space-y-0.5 overflow-y-auto font-mono text-[10px] scrollbar-thin">
+            {removed.flatMap(([provider, rows]) =>
+              rows.map((row) => <li key={`${provider}/${row}`}>{provider}/{row}</li>),
+            )}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
 export function ModelsSettings({ models }: { models?: ModelsConfig }) {
   const qc = useQueryClient();
   const { pushNotification } = useApp();
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [lastSync, setLastSync] = useState<ModelSyncReport | null>(null);
 
   const setDefault = async (model: string) => {
     setSaving(true);
     try {
       await api.setDefaultModel(model);
+      // The last sync's "choose another default" warning is now answered.
+      setLastSync((last) =>
+        last && {
+          ...last,
+          still_selected: last.still_selected?.filter((s) => s.used_by !== "Default model"),
+        },
+      );
       await qc.invalidateQueries({ queryKey: ["models"] });
       pushNotification("success", `Default model set to ${model}.`);
     } catch (err) {
@@ -370,7 +433,10 @@ export function ModelsSettings({ models }: { models?: ModelsConfig }) {
     setSyncing(true);
     try {
       const report = await api.regenerateModels();
+      setLastSync(report);
       await qc.invalidateQueries({ queryKey: ["models"] });
+      // The Providers tab counts catalog rows from the same registry.
+      await qc.invalidateQueries({ queryKey: ["providers"] });
       pushNotification(
         "success",
         `Models synced: +${report.added}/−${report.removed} across ${report.providers} providers (${report.source}).`,
@@ -406,7 +472,8 @@ export function ModelsSettings({ models }: { models?: ModelsConfig }) {
       </div>
     );
   }
-  const providers = Object.entries(models.providers);
+  // An empty provider only holds its place in the sync scope.
+  const providers = Object.entries(models.providers).filter(([, rows]) => rows.length > 0);
   const allModels = (models.all_models ?? []).length
     ? (models.all_models ?? [])
     : providers.flatMap(([provider, modelList]) =>
@@ -432,7 +499,7 @@ export function ModelsSettings({ models }: { models?: ModelsConfig }) {
                 onClick={() => void syncModels()}
                 disabled={syncing || saving}
                 data-testid="models-sync"
-                title="Regenerate the model registry from models.dev (the canonical source; the live serve overlay is added when opencode is installed). Takes a minute; your default is preserved."
+                title="Regenerate the model registry from models.dev (the canonical source; the live serve overlay is added when opencode is installed). Deprecated and non-chat models are left out. Takes a minute."
                 className="rounded-md border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50"
               >
                 {syncing ? "Syncing…" : "Sync models"}
@@ -452,6 +519,7 @@ export function ModelsSettings({ models }: { models?: ModelsConfig }) {
             effortClassName="h-9 text-xs"
             testId="model-picker-default"
           />
+          {lastSync && <ModelSyncResult report={lastSync} />}
         </CardContent>
       </Card>
     <div className="grid gap-3 sm:grid-cols-2">

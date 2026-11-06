@@ -693,12 +693,33 @@ export interface HandoffReport {
   reported_at: string;
 }
 
+/** POST /api/models/regenerate. Optional fields: a stale server omits them. */
+export interface ModelSyncReport {
+  success: boolean;
+  providers: number;
+  models: number;
+  added: number;
+  removed: number;
+  /** Removed rows by provider, for this sync only. */
+  removed_models?: Record<string, string[]>;
+  /** Models models.dev lists that sync leaves out, by reason. */
+  excluded?: { deprecated?: number; non_chat?: number };
+  /** Saved selections naming a model this sync removed. */
+  still_selected?: { used_by: string; model: string }[];
+  source: string;
+  path: string;
+}
+
 export interface HandoffRecord {
   delegation_id: string;
   task: string;
   status: string;
   target_session_id: string | null;
   report: HandoffReport | null;
+  /** Set once a turn in the origin session has read the report. */
+  report_seen_at?: string | null;
+  /** Outgoing only: the target session still exists. A stale server omits it. */
+  target_exists?: boolean;
 }
 
 export interface IncomingHandoff extends HandoffRecord {

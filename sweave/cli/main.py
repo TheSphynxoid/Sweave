@@ -173,6 +173,10 @@ def _sync_models(include_all_upstream: bool = False, include_variant_rows: bool 
         f"source={report['source']})[/green]"
     )
     console.print(f"+{report['added']} added, -{report['removed']} removed")
+    excluded = report["excluded"]
+    console.print(
+        f"left out: {excluded['deprecated']} deprecated, {excluded['non_chat']} non-chat"
+    )
     for provider, change in report["diff"].items():
         if not change["added"] and not change["removed"]:
             continue

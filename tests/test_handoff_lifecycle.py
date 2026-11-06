@@ -112,6 +112,43 @@ def test_free_text_answer_is_not_approval(monkeypatch, tmp_home):
         assert rec.status == "failed" and turns == []
 
 
+def test_cancelling_a_queued_request_closes_its_question(monkeypatch, tmp_home):
+    from sweave.web.server import app
+
+    with TestClient(app) as client:
+        state, workdir, origin_id, turns = _boot(client, tmp_home)
+        out = _confirm(state, origin_id)
+        assert _rec(state, workdir, out.delegation_id).needs_attention is True
+        r = client.post(f"/api/handoffs/{out.delegation_id}/cancel")
+        assert r.status_code == 200, r.text
+
+        esc = client.get(f"/api/delegations/{out.delegation_id}/escalation").json()
+        assert esc["status"] == "skipped"
+        assert esc["response"] == "cancelled by user"
+        rec = _rec(state, workdir, out.delegation_id)
+        assert rec.status == "failed" and rec.needs_attention is False
+
+        # A late approve from a page still showing the buttons does nothing.
+        r = client.post(
+            f"/api/delegations/{out.delegation_id}/answer", json={"response": "approve"}
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["resolved"] is False
+        rec = _rec(state, workdir, out.delegation_id)
+        assert rec.target_session_id is None and turns == []
+
+
+def test_answering_keeps_its_own_response_when_the_handoff_closes(monkeypatch, tmp_home):
+    from sweave.web.server import app
+
+    with TestClient(app) as client:
+        state, _workdir, origin_id, _turns = _boot(client, tmp_home)
+        out = _confirm(state, origin_id)
+        client.post(f"/api/delegations/{out.delegation_id}/answer", json={"response": "decline"})
+        esc = client.get(f"/api/delegations/{out.delegation_id}/escalation").json()
+        assert esc["status"] == "answered" and esc["response"] == "decline"
+
+
 def test_delete_target_session_abandons_handoff(monkeypatch, tmp_home):
     from sweave.web.server import app
 

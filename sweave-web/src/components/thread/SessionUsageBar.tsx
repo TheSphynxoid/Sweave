@@ -99,7 +99,14 @@ function ItemIcon({ itemKey }: { itemKey: string }) {
   }
 }
 
-export function SessionUsageBar({ sessionId }: { sessionId: string | null }) {
+export function SessionUsageBar({
+  sessionId,
+  actions,
+}: {
+  sessionId: string | null;
+  /** Session actions at the row's end. They stay when usage can't load. */
+  actions?: React.ReactNode;
+}) {
   const qc = useQueryClient();
   const [expanded, setExpanded] = useState(false);
   const { data, isLoading, error } = useQuery<SessionUsage>({
@@ -141,7 +148,8 @@ export function SessionUsageBar({ sessionId }: { sessionId: string | null }) {
   }, [sessionId]);
 
   if (!sessionId) return null;
-  if (error || (!isLoading && !data)) return null;
+  const usageFailed = !!error || (!isLoading && !data);
+  if (usageFailed && !actions) return null;
 
   const items = data?.items ?? [];
   const pct = data?.context.pct ?? null;
@@ -153,7 +161,7 @@ export function SessionUsageBar({ sessionId }: { sessionId: string | null }) {
       className="flex shrink-0 flex-col border-b border-border/60 bg-background/80 backdrop-blur"
     >
       <div className="flex items-center gap-1.5 overflow-x-auto px-4 py-1.5 scrollbar-thin">
-        {isLoading || !data ? (
+        {usageFailed ? null : isLoading || !data ? (
           <div data-testid="session-usage-skeleton" aria-busy="true" className="flex items-center gap-1.5">
             {[0, 1, 2].map((i) => (
               <span key={i} className="h-6 w-24 animate-pulse rounded-full bg-muted/60" />
@@ -219,8 +227,9 @@ export function SessionUsageBar({ sessionId }: { sessionId: string | null }) {
             </button>
           </>
         )}
+        {actions}
       </div>
-      {expanded && data && <DetailPanel usage={data} />}
+      {expanded && data && !usageFailed && <DetailPanel usage={data} />}
     </div>
   );
 }

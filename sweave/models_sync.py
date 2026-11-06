@@ -7,7 +7,10 @@ Layered sources (neutrality first, so the registry — and our
   ``effort`` contributes its values as ``{id}+{variant}`` rows
   (verified 1:1 against serve-advertised variants where both
   declare them). ``toggle``/``budget_tokens`` types carry no
-  variant names — they ride along as metadata only.
+  variant names — they ride along as metadata only. Rows a person
+  cannot chat with are left out (:func:`exclusion_reason`): models.dev
+  still lists deprecated and image/embedding/speech models, and being
+  listed is not being available.
 * **Serve overlay** (scratch ``opencode serve``): the local layer
   models.dev can never see — custom providers (``gmi``), built-ins
   (``ollama``), models the serve adds under known providers, and
@@ -24,13 +27,14 @@ Plus a metadata sidecar (``models.meta.json``) per qualified id —
 flat-string registry stays the picker/wire contract; metadata is
 additive and optional.
 
-``sweave models sync`` orchestrates: fetch models.dev (falls back
-to serve-only generation with a warning when offline), scratch
+``sweave models sync`` orchestrates: fetch models.dev (when offline,
+keeps the existing rows and adds the serve's, with a warning), scratch
 serve when the binary exists (skipped with a warning when it does
 not — models.dev is the canonical source, the overlay only adds
 local-only rows), merge, diff, write. Output is deterministic;
 re-syncs are no-op diffs. Refuses to write an empty registry.
-models.yaml is read at server startup — restart afterwards.
+The Settings button reloads the registry in place; after a CLI sync,
+restart the server.
 """
 
 from __future__ import annotations
@@ -61,12 +65,19 @@ HEADER_COMMENT = """\
 # models.custom.yaml (merged at load, never overwritten).
 # Variant rows (`model+variant`, e.g. `inkling:free+low`) select an
 # opencode reasoning-effort preset per turn; unsuffixed rows use the
-# provider default. The running server reads this file at startup —
-# restart it after syncing.
+# provider default. Deprecated and non-chat models are left out; put one
+# in models.custom.yaml to keep it. The Settings button reloads this file;
+# after a CLI sync, restart the server.
 """
 
 CUSTOMS_FILENAME = "models.custom.yaml"
 META_FILENAME = "models.meta.json"
+
+# models.dev ``type`` values that cannot serve a chat turn. A denylist, so
+# a type this list has not met yet stays visible rather than vanishing.
+NON_CHAT_TYPES = frozenset(
+    {"embedding", "image", "realtime", "reranking", "speech", "transcription", "video"}
+)
 
 SCRATCH_PORT_START = 18792
 SCRATCH_PORT_TRIES = 8
@@ -217,12 +228,39 @@ def serve_variants(entry: Any) -> list[str]:
     return []
 
 
+def exclusion_reason(entry: Any) -> str | None:
+    """Why a model entry stays out of the registry: None when it belongs.
+
+    The metadata sidecar keeps excluded models, so past turns on them
+    stay priced.
+    """
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("status") == "deprecated":
+        return "deprecated"
+    if entry.get("type") in NON_CHAT_TYPES:
+        return "non_chat"
+    return None
+
+
+def count_exclusions(models_dev: dict[str, Any]) -> dict[str, int]:
+    """How many upstream models :func:`exclusion_reason` left out, by reason."""
+    counts = {"deprecated": 0, "non_chat": 0}
+    for models in models_dev.values():
+        if isinstance(models, dict):
+            for entry in models.values():
+                reason = exclusion_reason(entry)
+                if reason:
+                    counts[reason] += 1
+    return counts
+
+
 def build_upstream_registry(models_dev: dict[str, Any]) -> dict[str, list[str]]:
     """Build the deterministic base registry from models.dev.
 
     Pure function: providers sorted, models sorted, effort-derived
     variant rows appended per model (sorted). Non-dict entries
-    contribute the base row only.
+    contribute the base row only; excluded models contribute nothing.
     """
     registry: dict[str, list[str]] = {}
     for provider_id in sorted(models_dev):
@@ -231,6 +269,8 @@ def build_upstream_registry(models_dev: dict[str, Any]) -> dict[str, list[str]]:
             continue
         rows: list[str] = []
         for model_id in sorted(models):
+            if exclusion_reason(models[model_id]):
+                continue
             rows.append(model_id)
             for variant in effort_variants(models[model_id]):
                 rows.append(f"{model_id}+{variant}")
@@ -253,6 +293,8 @@ def build_registry(providers: dict[str, Any]) -> dict[str, list[str]]:
             continue
         rows: list[str] = []
         for model_id in sorted(models):
+            if exclusion_reason(models[model_id]):
+                continue
             rows.append(model_id)
             for variant in serve_variants(models[model_id]):
                 rows.append(f"{model_id}+{variant}")
@@ -328,6 +370,66 @@ def apply_serve_overlay(
     # re-sort so provider order is deterministic AND alphabetical
     # (otherwise every sync shows a relocation diff).
     return {pid: merged[pid] for pid in sorted(merged)}, overlay
+
+
+def _serve_rows_allowed(
+    serve_models: dict[str, Any], models_dev: dict[str, Any]
+) -> dict[str, Any]:
+    """Serve models the overlay may add: what upstream excluded stays out.
+
+    The overlay appends anything upstream did not list, so without this an
+    excluded model the serve still reports would come straight back.
+    """
+    allowed: dict[str, Any] = {}
+    for provider_id, models in serve_models.items():
+        if not isinstance(models, dict):
+            continue
+        upstream = models_dev.get(provider_id)
+        upstream = upstream if isinstance(upstream, dict) else {}
+        kept = {
+            model_id: entry
+            for model_id, entry in models.items()
+            if not exclusion_reason(entry) and not exclusion_reason(upstream.get(model_id))
+        }
+        if kept:
+            allowed[provider_id] = kept
+    return allowed
+
+
+def merge_serve_fallback(
+    old_registry: dict[str, list[str]],
+    serve_registry: dict[str, list[str]],
+    old_meta: dict[str, Any],
+) -> dict[str, list[str]]:
+    """The registry for a sync that could not reach models.dev.
+
+    An outage says nothing about which models went away, so every existing
+    row stays and the serve only adds. Serve entries carry no ``type``, so
+    the old sidecar decides: a model it knows but the registry doesn't list
+    was left out on purpose and stays out.
+    """
+    merged = {pid: list(rows) for pid, rows in old_registry.items()}
+    for provider_id, rows in serve_registry.items():
+        current = merged.setdefault(provider_id, [])
+        listed = {_row_sort_key(row)[0] for row in current}
+        known = set(current)
+        for row in rows:
+            base = _row_sort_key(row)[0]
+            if row in known or (f"{provider_id}/{base}" in old_meta and base not in listed):
+                continue
+            current.append(row)
+            known.add(row)
+        current.sort(key=_row_sort_key)
+    return {pid: rows for pid, rows in merged.items() if rows or pid in old_registry}
+
+
+def _read_metadata(path: Path) -> dict[str, Any]:
+    """The existing sidecar, or {} when absent or unreadable."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _row_sort_key(row: str) -> tuple[str, str]:
@@ -503,17 +605,22 @@ def sync_registry(
     (``--with-variants``) to restore the expanded rows. The sidecar
     always carries the full variant lists either way.
 
+    When models.dev is unreachable but the serve answers, existing rows
+    stay and the serve only adds (:func:`merge_serve_fallback`).
+
     Returns a report dict (providers, models, variant_rows, added,
-    removed, source, overlay, overlay_skipped, meta). Raises on
+    removed, excluded, source, overlay, overlay_skipped, meta). Raises on
     serve failures; the registry file is only touched after
     a successful fetch + build + non-empty guard. When models.dev
-    is unreachable, falls back to serve-only generation (the old
-    behaviour) with a warning instead of failing. When the opencode
+    is unreachable, keeps the existing rows and adds the serve's, with a
+    warning instead of failing. When the opencode
     binary is absent, the serve overlay is skipped (models.dev is
     the canonical source — the overlay only appends local-only
     rows) with an honest ``source`` instead of failing.
     """
     emit = on_event or (lambda _msg: None)
+    excluded = {"deprecated": 0, "non_chat": 0}
+    still_listed_upstream: set[str] = set()
     binary = resolve_opencode_binary()
     serve_models: dict[str, Any] = {}
     overlay_skipped = False
@@ -565,7 +672,11 @@ def sync_registry(
             models_dev = {pid: models_dev[pid] for pid in sorted(scope) if pid in models_dev}
             serve_models = {pid: serve_models[pid] for pid in sorted(scope) if pid in serve_models}
         upstream_registry = build_upstream_registry(models_dev)
-        new_registry, overlay = apply_serve_overlay(upstream_registry, serve_models)
+        new_registry, overlay = apply_serve_overlay(
+            upstream_registry, _serve_rows_allowed(serve_models, models_dev)
+        )
+        excluded = count_exclusions(models_dev)
+        still_listed_upstream = {pid for pid in old_registry if models_dev.get(pid)}
         meta = build_metadata(models_dev, serve_models)
         source = (
             "models.dev-only (no serve overlay: opencode not found)"
@@ -573,15 +684,26 @@ def sync_registry(
             else "models.dev+serve"
         )
     except Exception as exc:  # noqa: BLE001
-        emit(f"warning: models.dev unreachable ({exc}); falling back to serve-only")
-        new_registry = build_registry(serve_models)
+        emit(f"warning: models.dev unreachable ({exc}); keeping existing rows, adding the serve's")
+        serve_registry = build_registry(serve_models)
+        # No source answered at all: fail loud rather than report a sync.
+        ensure_nonempty(serve_registry)
+        old_meta = _read_metadata(registry_path.with_name(META_FILENAME))
+        new_registry = merge_serve_fallback(old_registry, serve_registry, old_meta)
         overlay = {}
-        meta = build_metadata({}, serve_models)
+        # Old entries win: they hold upstream's rates and reasoning options.
+        meta = {**build_metadata({}, serve_models), **old_meta}
         source = "serve-only-fallback"
     ensure_nonempty(new_registry)
     if not include_variant_rows:
         new_registry = strip_variant_rows(new_registry)
         ensure_nonempty(new_registry)
+    # The registry's provider keys are the sync scope. A provider whose rows
+    # are all excluded stays as an empty key, or it would leave scope for
+    # good: its sidecar rates would go next sync, and a new model never return.
+    for provider_id in still_listed_upstream:
+        new_registry.setdefault(provider_id, [])
+    new_registry = dict(sorted(new_registry.items()))
 
     diff = diff_registries(old_registry, new_registry)
     added = sum(len(v["added"]) for v in diff.values())
@@ -601,6 +723,7 @@ def sync_registry(
         "variant_rows": n_variants,
         "added": added,
         "removed": removed,
+        "excluded": excluded,
         "diff": diff,
         "overlay_rows": overlay_rows,
         "overlay": overlay,

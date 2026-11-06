@@ -770,6 +770,15 @@ class ConfigManager:
             return {}
         return data
 
+    def project_default_model(self, project_dir: Path | str | None) -> str | None:
+        """The default a project's own overlay stores, if it sets one."""
+        overlay = self._read_project_overlay(
+            Path(project_dir) if project_dir is not None else None
+        )
+        models = overlay.get("models")
+        default = models.get("default") if isinstance(models, dict) else None
+        return default if isinstance(default, str) and default else None
+
     def overlay_sections_for(
         self, project_dir: Path | str | None
     ) -> list[str]:

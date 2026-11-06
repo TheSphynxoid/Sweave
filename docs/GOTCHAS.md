@@ -1046,6 +1046,21 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
     prefer the server `detail` over `(err as Error).message`
     (axios names only the status). Pinned by
     `tests/test_models_sync_overlay.py` + `ModelsSync.test.tsx`.
+
+    **Listed is not available** (2026-11-06: 97 deprecated and 23 non-chat
+    rows stayed listed while the sync toast said `−0`). `exclusion_reason`
+    keeps them out of `models.yaml`. Anything that adds rows must respect it:
+    the serve overlay appends whatever upstream did not list, so a filter on
+    the base alone lets excluded rows straight back in
+    (`_serve_rows_allowed`). The sidecar keeps them so past turns stay priced.
+    Pinned by `tests/test_models_sync_exclusions.py`.
+
+    **An outage is not a removal.** When models.dev is unreachable, sync keeps
+    every existing row and the serve only adds (`merge_serve_fallback`). Serve
+    entries carry no `type`, so a model the old sidecar knows but the registry
+    doesn't list was left out on purpose and stays out. The old sidecar wins
+    over serve metadata because it holds upstream's rates. With no serve either,
+    sync still refuses to report success.
 24. **Search path authorization is separate from tool authorization** (2026-09-24). `grep`/`glob` evaluate the tool key against the pattern, then the resolved `path` against `external_directory`; a primary `ask` can be followed by a second external ask. The worker receives only the resulting outside authorization and restricts followed symlinks to the authorized target boundary. Do not pass a blanket `allowOutside` through a new caller without that boundary, or a symlink can escape an approved directory. Hard exclusions are checked against the resolved real path, not only the display alias. Match counts continue past the 500-row presentation cap; never derive them from formatted output.
 25. **A specialist's durable context belongs to the chat Session, not to
     the Specialist record** (incident 2026-09-27, delegation
@@ -1799,7 +1814,11 @@ writes, or subprocess env in the engine.
    (`cancel_subtree`) and the undo guard all filter `kind == "handoff"` out, while
    `TurnDelegations` deliberately keeps it (that surfaces the confirm question).
    A new scan needs the same decision.
-7. **"handoff" no longer means the resume note.** The max-steps note is
+7. **Closing a handoff closes its question.** `abandon` skips a pending
+   confirm escalation with the reason as its response, so a cancelled request
+   can't keep live approve and decline buttons. The answer and skip routes
+   resolve the escalation first, so their `abandon` finds nothing to do.
+8. **"handoff" no longer means the resume note.** The max-steps note is
    `read_resume_note`, the synthesis note `fire_and_forget_skip_note`. The
    on-disk trace event `handoff_note` and the engine's `handoffPayload` keep
    their names because they are persisted / wire data.
