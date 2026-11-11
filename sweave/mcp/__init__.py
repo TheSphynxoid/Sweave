@@ -599,7 +599,7 @@ async def _escalate(ctx: Any, params: types.CallToolRequestParams) -> types.Call
 def _handoff_text(data: dict[str, Any]) -> types.CallToolResult:
     """The server's single contract line; ``rejected:`` lines are errors."""
     text = str(data.get("text") or "error: empty response")
-    return _result_text(text, is_error=not text.startswith(("queued:", "escalated:")))
+    return _result_text(text, is_error=not text.startswith(("queued:", "escalated:", "reported:")))
 
 
 async def _hand_off(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:

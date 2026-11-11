@@ -97,7 +97,7 @@ def test_human_report_endpoint_409_on_second(monkeypatch, tmp_home):
         _drain(state)
         r = client.post(f"/api/handoffs/{body['delegation_id']}/report", json=REPORT)
         assert r.status_code == 200, r.text
-        assert r.json()["status"] == "queued"
+        assert r.json()["status"] == "reported"
         r = client.post(f"/api/handoffs/{body['delegation_id']}/report", json=REPORT)
         assert r.status_code == 409
         assert "already reported" in r.json()["detail"]
@@ -199,7 +199,8 @@ def test_internal_report_from_non_handoff_session_rejected(monkeypatch, tmp_home
             json={"caller_delegation_id": t_turn, **REPORT},
             headers=_token(),
         )
-        assert r.json()["text"].startswith("queued:")
+        assert r.json()["text"].startswith(f"reported: {body['delegation_id']} ")
+        assert "do not call report_back again" in r.json()["text"]
 
 
 def test_session_handoffs_view_and_origin_link(monkeypatch, tmp_home):

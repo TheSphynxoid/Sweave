@@ -182,7 +182,8 @@ export const REPORT_BACK_TOOL_DEF = {
 
 export function sweaveToolsFor(role, { handoffId = null } = {}) {
   if (role !== "orchestrator") return SWEAVE_TOOL_DEFS.filter((t) => t.name === "escalate");
-  const defs = [...SWEAVE_TOOL_DEFS, ...HANDOFF_TOOL_DEFS];
+  // No escalate: from the orchestrator it would be a notice to itself.
+  const defs = [...SWEAVE_TOOL_DEFS.filter((t) => t.name !== "escalate"), ...HANDOFF_TOOL_DEFS];
   if (typeof handoffId === "string" && handoffId) defs.push(REPORT_BACK_TOOL_DEF);
   return defs;
 }
@@ -194,12 +195,13 @@ function noIdentity() {
   };
 }
 
-// The server answers with one contract line; only queued:/escalated: are ok.
+// The server answers with one contract line; only queued:/escalated:/reported: are ok.
 async function postHandoff(path, body, runCtx) {
   try {
     const data = await post(path, body, runCtx.signal);
     const text = String(data.text || "error: empty response");
-    return { ok: text.startsWith("queued:") || text.startsWith("escalated:"), text };
+    const ok = ["queued:", "escalated:", "reported:"].some((p) => text.startsWith(p));
+    return { ok, text };
   } catch (e) {
     rethrowAbort(e);
     return { ok: false, text: `error: ${e}` };

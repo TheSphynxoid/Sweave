@@ -25,6 +25,21 @@ test("orchestrator with handoffId has report_back", () => {
   assert.ok(!names(sweaveToolsFor("orchestrator", { handoffId: "" })).includes("report_back"));
 });
 
+test("orchestrator is not offered escalate: it would be a notice to itself", () => {
+  assert.ok(!names(sweaveToolsFor("orchestrator")).includes("escalate"));
+  assert.ok(!names(sweaveToolsFor("orchestrator", { handoffId: "h1" })).includes("escalate"));
+});
+
+test("a reported: line counts as success", async () => {
+  const line = "reported: h9 (delivered to the session that handed off; do not call report_back again)";
+  await withStub({ text: line }, async () => {
+    const out = await callSweaveTool(
+      "report_back", { status: "completed", summary: "done" }, { delegationId: "t" },
+    );
+    assert.deepEqual(out, { ok: true, text: line });
+  });
+});
+
 test("specialist gets escalate only, handoffId or not", () => {
   assert.deepEqual(names(sweaveToolsFor("specialist", { handoffId: "h1" })), ["escalate"]);
 });

@@ -1822,3 +1822,18 @@ writes, or subprocess env in the engine.
    `read_resume_note`, the synthesis note `fire_and_forget_skip_note`. The
    on-disk trace event `handoff_note` and the engine's `handoffPayload` keep
    their names because they are persisted / wire data.
+9. **The owed-report note must match what `report` accepts.** A handed-off
+   session's prompt says it owes a report on every turn, so the model can't lose
+   it to compaction. `owed_report_origin` applies the same conditions as `report`
+   (running, unreported, origin exists); change them together, or the prompt asks
+   for a report that gets rejected. The note sits outside the context budget.
+10. **A turn must not wait on its own notice.** `_wait_for_escalation` waits with
+    no deadline on any pending record keyed to the turn, and only a person can end
+    it. An orchestrator's `escalate` has no reader, so the engine doesn't offer it
+    and the chat loop marks one seen before that wait (opencode still lists the
+    tool). Live gate 2026-11-06: the turn stayed `running`, its answer was never
+    saved and the origin never read the report.
+11. **A report's cost is recounted when the turn ends.** `report_back` runs inside
+    a turn whose tokens are recorded only as it ends, so `refresh_report_cost` runs
+    after each final round in the target session. Later turns there count too. The
+    count only goes up, because a failed rollup reads as zero.

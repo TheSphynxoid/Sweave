@@ -9,6 +9,7 @@ HandoffService, the single writer of the handoff link (``target_session_id``
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -57,7 +58,7 @@ def resolve_handoff_policy(
 
 @dataclass
 class HandoffOutcome:
-    status: Literal["queued", "escalated", "rejected"]
+    status: Literal["queued", "escalated", "reported", "rejected"]
     delegation_id: str | None = None
     target_session_id: str | None = None
     reason: str | None = None
@@ -280,7 +281,37 @@ class HandoffService:
         )
         if not await self._deliver(store, rec, origin.id, report, status="review"):
             return _rejected("already reported", delegation_id)
-        return HandoffOutcome("queued", delegation_id, tid, None)
+        return HandoffOutcome("reported", delegation_id, tid, None)
+
+    async def refresh_report_cost(self, session_id: str) -> None:
+        """Recount a handed-off session's filed report once a turn has ended.
+
+        ``report_back`` runs inside a turn whose tokens are recorded only as
+        it ends, so the count taken at report time misses that turn. A count
+        that doesn't grow changes nothing (a failed rollup reads as zero).
+        """
+        session = self._pm.get_session_meta(session_id)
+        if session is None or not session.handoff_of:
+            return
+        found = await self._find(session.handoff_of)
+        if found is None:
+            return
+        store, rec = found
+        if rec.report is None:
+            return
+        cost = self._rollup_cost(store, rec.target_session_id)
+        if cost["tokens"] <= rec.report.cost.get("tokens", 0):
+            return
+        won = await store.update_if(
+            rec.delegation_id,
+            lambda r: r.report is not None,
+            report=dataclasses.replace(rec.report, cost=cost),
+        )
+        if won is not None and rec.parent_session_id:
+            await self._publish(
+                "handoff.reported",
+                {"session_id": rec.parent_session_id, "delegation_id": rec.delegation_id},
+            )
 
     async def report_for_session(
         self, *, target_session_id: str, fields: dict, reported_by: str
@@ -440,6 +471,23 @@ class HandoffService:
                 and d.report_seen_at is None
             )
         return out
+
+    async def owed_report_origin(self, session_id: str) -> Session | None:
+        """The origin this session still owes a report, else None.
+
+        Mirrors what ``report`` accepts, so the prompt never asks for a
+        report that would be rejected.
+        """
+        session = self._pm.get_session_meta(session_id)
+        if session is None or not session.handoff_of:
+            return None
+        found = await self._find(session.handoff_of)
+        if found is None:
+            return None
+        _, rec = found
+        if rec.report is not None or rec.status != "running":
+            return None
+        return self._pm.get_session_meta(rec.parent_session_id or "")
 
     def _last_assistant_text(self, session_id: str) -> str:
         session = self._pm.get_session(session_id)

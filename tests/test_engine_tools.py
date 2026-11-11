@@ -826,11 +826,35 @@ async def test_orchestrator_sweave_tools_end_to_end(sidecar, worktree):
     assert STUB["tasks"][0]["agent"] == "backend"
     assert STUB["tasks"][0]["parent_task_id"] == "dlg-1"
     # ask_human waited and returned the human answer as the result.
-    assert len(STUB["escalations"]) == 2  # ask_human + escalate
+    assert len(STUB["escalations"]) == 1  # ask_human; escalate never left the engine
     completed = {p["tool"]: p["state"].get("output") for p in trace.of("tool.completed")}
     assert completed["defer"] == "queued: d-stub-1 (target=backend)"
     assert completed["list_specialists"] == "backend -- Builds APIs"
     assert completed["ask_human"] == "Human answer: Yes, proceed"
+    # A notice to the orchestrator from the orchestrator has no reader.
+    failed = trace.of("tool.failed")
+    assert [p["tool"] for p in failed] == ["escalate"]
+    assert "unknown tool" in failed[0]["state"]["error"]
+
+
+@needs_node
+async def test_specialist_escalate_end_to_end(sidecar, worktree):
+    _reset_stub()
+    STUB["script"] = [
+        {"calls": [_call("escalate", {"message": "blocked on schema"})]},
+        {"text": "BLOCKED"},
+    ]
+    from sweave.harness.engine import SweaveEngineHarness
+
+    proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["bash"]))
+    trace = _FakeTrace()
+    result = await proc.send(
+        _message("do it", metadata={"role": "specialist", "delegation_id": "dlg-2"}),
+        trace=trace,
+    )
+    assert result.success
+    assert len(STUB["escalations"]) == 1
+    completed = {p["tool"]: p["state"].get("output") for p in trace.of("tool.completed")}
     assert completed["escalate"].startswith("escalated: esc-1 (to orchestrator;")
 
 

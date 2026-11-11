@@ -380,6 +380,78 @@ def test_answered_question_forces_synthesis_with_answer(tmp_path):
     assert len(bodies) == 1
 
 
+def test_orchestrators_own_notice_does_not_hold_its_turn(tmp_path):
+    """Live gate 2026-11-06: nobody can answer a notice the turn sent itself."""
+    import re
+
+    from sweave.projects import ProjectManager
+    from sweave.runtime.delegation_store import PerProjectDelegationStores
+    from sweave.runtime.escalation import EscalationStore
+
+    pm = ProjectManager(base_path=tmp_path / "projects")
+    pm.create_project("demo", path=tmp_path)
+    session = pm.create_session("demo", session_name="s1")
+    esc = EscalationStore(base_dir=tmp_path / "esc")
+    loop = _build_loop_with_store(pm, PerProjectDelegationStores(), esc, [], [])
+    filed: list[str] = []
+
+    async def send_filing_a_notice(self, body=None, trace=None, on_chunk=None,
+                                   on_reasoning=None, **kwargs):
+        text = str(body.get("parts", [{}])[0].get("text", ""))
+        delegation_id = re.search(r"caller_delegation_id=([\w-]+)", text).group(1)
+        await esc.create(
+            delegation_id=delegation_id, question="waiting on approval",
+            kind="escalation", audience="orchestrator",
+        )
+        filed.append(delegation_id)
+        return "FINAL"
+
+    loop.runtime._send_message = send_filing_a_notice
+
+    async def _run():
+        out = await asyncio.wait_for(
+            loop.run_turn(session_id=session.id, user_content="hello"), timeout=10
+        )
+        return out, await esc.get(delegation_id=filed[0])
+
+    out, rec = asyncio.run(_run())
+    assert out["content"] == "FINAL"
+    assert rec["status"] == "seen"  # no stale card left for the human
+
+
+def test_finished_turn_recounts_the_handoff_report_cost(tmp_path):
+    from sweave.projects import ProjectManager
+    from sweave.runtime.delegation_store import PerProjectDelegationStores
+    from sweave.runtime.escalation import EscalationStore
+
+    pm = ProjectManager(base_path=tmp_path / "projects")
+    pm.create_project("demo", path=tmp_path)
+    session = pm.create_session("demo", session_name="s1")
+    esc = EscalationStore(base_dir=tmp_path / "esc")
+    stores = PerProjectDelegationStores()
+    loop = _build_loop_with_store(pm, stores, esc, [], ["done"])
+    loop.project_dir_resolver = lambda name: tmp_path  # so the store below is the turn's
+    settled: list[list[str]] = []
+
+    class Service:
+        def unseen_reports(self, session_id):
+            return []
+
+        async def owed_report_origin(self, session_id):
+            return None
+
+        async def refresh_report_cost(self, session_id):
+            # The turn must already be settled, or its tokens aren't counted.
+            store = stores.for_project_now(tmp_path)
+            settled.append([d.status for d in store.list() if d.kind == "chat"])
+            raise RuntimeError("a failed recount must not fail the turn")
+
+    loop.handoff_service = Service()
+    out = asyncio.run(loop.run_turn(session_id=session.id, user_content="hello"))
+    assert out["content"] == "done"
+    assert settled == [["done"]]
+
+
 def test_skipped_question_note_format():
     from sweave.chat.loop import ChatLoop
 

@@ -198,7 +198,7 @@ async def test_report_moves_to_review_and_notifies_origin(tmp_path):
     res = await env.svc.report(
         delegation_id=out.delegation_id, fields=dict(REPORT), reported_by="orchestrator"
     )
-    assert res.status == "queued"
+    assert res.status == "reported"
     d = await env.record(out.delegation_id)
     assert d.status == "review"
     assert d.report.summary == "did it" and d.report.reported_by == "orchestrator"
@@ -251,7 +251,7 @@ async def test_report_for_session_looks_up_handoff_of(tmp_path):
     res = await env.svc.report_for_session(
         target_session_id=out.target_session_id, fields=dict(REPORT), reported_by="human"
     )
-    assert res.status == "queued"
+    assert res.status == "reported"
     none = await env.svc.report_for_session(
         target_session_id="nope", fields=dict(REPORT), reported_by="human"
     )
@@ -285,6 +285,29 @@ async def test_unseen_and_mark_seen(tmp_path):
     assert (await env.record(out.delegation_id)).report_seen_at is not None
 
 
+async def test_owed_report_origin_only_while_report_back_would_succeed(tmp_path):
+    env = Env(tmp_path)
+    origin, out = await _running(env)
+    tid = out.target_session_id
+    assert (await env.svc.owed_report_origin(tid)).id == origin.id
+    # An ordinary session owes nothing, and neither does the origin.
+    assert await env.svc.owed_report_origin(origin.id) is None
+    await env.svc.report(delegation_id=out.delegation_id, fields=dict(REPORT),
+                         reported_by="orchestrator")
+    assert await env.svc.owed_report_origin(tid) is None
+
+
+async def test_nothing_owed_after_cancel_or_when_origin_is_gone(tmp_path):
+    env = Env(tmp_path)
+    _, cancelled = await _running(env)
+    await env.svc.abandon(cancelled.delegation_id, "cancelled")
+    assert await env.svc.owed_report_origin(cancelled.target_session_id) is None
+
+    origin, orphaned = await _running(env)
+    env.pm.delete_session(origin.id)
+    assert await env.svc.owed_report_origin(orphaned.target_session_id) is None
+
+
 async def test_report_cost_rolls_up_target_chat_turns(tmp_path):
     import json
 
@@ -311,6 +334,58 @@ async def test_report_cost_rolls_up_target_chat_turns(tmp_path):
     assert d.report.cost["price"] is None  # no rates for x/y: never invented
 
 
+async def test_report_cost_counts_the_turn_that_filed_it(tmp_path):
+    """report_back runs inside a turn whose tokens land only as it ends."""
+    import json
+
+    from sweave.runtime.delegation_store import Delegation
+
+    env = Env(tmp_path)
+    origin, out = await _running(env)
+    store = await env.stores.for_project(env.proj_dir)
+    turn = Delegation(
+        agent="orchestrator", kind="chat", status="running", model="x/y",
+        parent_session_id=out.target_session_id,
+    )
+    await store.add(turn)
+    await env.svc.report(delegation_id=out.delegation_id, fields=dict(REPORT),
+                         reported_by="orchestrator")
+    assert (await env.record(out.delegation_id)).report.cost["tokens"] == 0
+    summary_before = (await env.record(out.delegation_id)).report.summary
+
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    (traces / f"{turn.delegation_id}.jsonl").write_text(
+        json.dumps({"event": "tokens_used", "input": 100, "output": 20}) + "\n",
+        encoding="utf-8",
+    )
+    await store.update(turn.delegation_id, status="done")
+    env.events.clear()
+    await env.svc.refresh_report_cost(out.target_session_id)
+
+    d = await env.record(out.delegation_id)
+    assert d.report.cost["tokens"] == 120
+    assert d.report.summary == summary_before and d.status == "review"
+    assert env.events == [
+        ("handoff.reported", {"session_id": origin.id, "delegation_id": out.delegation_id})
+    ]
+    # Nothing new to count: no write, no event, and the origin gets no second note.
+    env.events.clear()
+    messages = len(env.pm.get_session(origin.id).messages)
+    await env.svc.refresh_report_cost(out.target_session_id)
+    assert env.events == []
+    assert len(env.pm.get_session(origin.id).messages) == messages
+
+
+async def test_refresh_report_cost_ignores_sessions_with_no_report(tmp_path):
+    env = Env(tmp_path)
+    origin, out = await _running(env)
+    await env.svc.refresh_report_cost(out.target_session_id)  # owed, not filed
+    await env.svc.refresh_report_cost(origin.id)  # not a handed-off session
+    await env.svc.refresh_report_cost("nope")
+    assert (await env.record(out.delegation_id)).report is None
+
+
 async def _hold_lock_then(env: Env, coros):
     """Run *coros* concurrently while another writer holds the store lock."""
     store = await env.stores.for_project(env.proj_dir)
@@ -328,7 +403,7 @@ async def test_concurrent_reports_accept_exactly_one(tmp_path):
                        reported_by="human")
         for _ in range(2)
     ])
-    assert sorted(r.status for r in results) == ["queued", "rejected"]
+    assert sorted(r.status for r in results) == ["rejected", "reported"]
     assert [r.reason for r in results if r.status == "rejected"] == [
         "rejected: already reported"
     ]

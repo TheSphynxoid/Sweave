@@ -1161,6 +1161,9 @@ class ChatLoop:
 
         service = getattr(self, "handoff_service", None)
         handoff_reports = service.unseen_reports(session.id) if service is not None else None
+        handoff_owed_to = (
+            await service.owed_report_origin(session.id) if service is not None else None
+        )
         bank_id: str | None = None
         if self.memory_bank_id_resolver is not None:
             try:
@@ -1180,6 +1183,7 @@ class ChatLoop:
             transcript_messages=list(session.messages),
             synthesis_budget=self.synthesis_token_cap,
             handoff_reports=handoff_reports,
+            handoff_owed_to=handoff_owed_to,
         )
         rendered = self._turn_handoff_ids.setdefault(session.id, [])
         rendered += [i for i in composed.handoff_report_ids if i not in rendered]
@@ -1199,6 +1203,16 @@ class ChatLoop:
             await service.mark_seen(ids)
         except Exception:
             logger.exception("ChatLoop: marking handoff reports seen failed for %s", session_id)
+
+    async def _refresh_handoff_cost(self, session_id: str) -> None:
+        """Recount a filed report's cost now this turn's tokens are recorded."""
+        service = getattr(self, "handoff_service", None)
+        if service is None:
+            return
+        try:
+            await service.refresh_report_cost(session_id)
+        except Exception:
+            logger.exception("ChatLoop: refreshing handoff cost failed for %s", session_id)
 
     async def _emit(self, event: str, data: dict[str, Any]) -> None:
         if self.event_bus is not None:
@@ -3697,6 +3711,7 @@ class ChatLoop:
                     "memory_chars": len(composed.memory_section),
                     "whats_new_chars": len(composed.whats_new_section),
                     "synthesis_chars": len(composed.synthesis_section),
+                    "handoff_owed_chars": len(composed.handoff_owed_section),
                     "transcript_ref_chars": len(composed.transcript_ref),
                     "instructions_chars": len(composed.instructions_section),
                     "skills_chars": len(composed.skills_section),
@@ -3869,6 +3884,9 @@ class ChatLoop:
             # open (no assistant persisted) until the human answers
             # or explicitly skips. No deadline by user ruling.
             escalation_note: str | None = None
+            # A notice this turn sent itself has no reader, so nothing would
+            # ever resolve it. Its text is in the reply: clear it, don't hold.
+            await self._mark_child_notices_seen([delegation], trace)
             # Question flag on the turn registry BEFORE waiting: a
             # refresh during a blocking question must show that the
             # turn is asking the human, not "waiting for the model".
@@ -4552,6 +4570,7 @@ class ChatLoop:
         self._release_chat_chain(delegation_id, store)
         if turn_final:
             await self._consume_handoff_reports(session_id, success=final_status == "done")
+            await self._refresh_handoff_cost(session_id)
         await self._emit(
             "delegation.status_changed",
             {

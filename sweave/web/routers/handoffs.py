@@ -56,7 +56,15 @@ def _line(out: HandoffOutcome) -> str:
     if out.status == "rejected":
         return out.reason or "rejected: unknown error"
     if out.status == "escalated":
-        return f"escalated: awaiting human confirmation (handoff {out.delegation_id})"
+        return (
+            f"escalated: awaiting human confirmation (handoff {out.delegation_id}); "
+            "nothing else to call, say so in your reply and end your turn"
+        )
+    if out.status == "reported":
+        return (
+            f"reported: {out.delegation_id} (delivered to the session that handed off; "
+            "do not call report_back again)"
+        )
     return f"queued: {out.delegation_id} session {out.target_session_id}"
 
 
