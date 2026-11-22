@@ -59,8 +59,7 @@ async def test_sidecar_spawn_passes_no_window_flag(monkeypatch, tmp_path):
     if os.name == "nt":
         assert captured["creationflags"] != 0
     # The pid-gated tracking fired for the real-int pid.
-    import json
 
-    tracked = json.loads((tmp_path / "engine-sidecar.json").read_text(encoding="utf-8"))
+    (tracked,) = eng._read_sidecar_entries(tmp_path / "engine-sidecar.json").values()
     assert tracked["pid"] == 4242
     assert tracked["port"] == 4567

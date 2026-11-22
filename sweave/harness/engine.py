@@ -152,51 +152,111 @@ def _check_version(headers: Any) -> None:
 # never-kill-foreign-process rule).
 # ---------------------------------------------------------------------------
 
-#: PID tracking file for the shared sidecar (``~/.sweave/``).
+#: PID tracking file for the shared sidecars (``~/.sweave/``).
 ENGINE_SIDECAR_TRACKING_FILENAME = "engine-sidecar.json"
+
+# One slot per callback URL (2026-11-22). A sidecar's callback URL is fixed
+# at spawn -- ``sweave.js`` reads ``SWEAVE_API_URL`` (else SWEAVE_HOST/PORT)
+# from the env it inherited -- so a sidecar belongs to the server listening
+# there and to no other. The slot key IS that URL; the sweep adopts only
+# the slot matching this server's own (live incident: a :8088 server
+# adopted the :8100 server's sidecar and every ``defer`` 404'd on 8100).
+# A pre-slot flat file reads as one slot with an unknown URL ("").
+_TRACKING_VERSION = 2
+
+
+def _callback_url() -> str:
+    """Where a sidecar spawned by this process calls back. Mirrors
+    ``sweaveApiBase()`` in ``sweave-engine/src/sweave.js``."""
+    explicit = os.environ.get("SWEAVE_API_URL")
+    if explicit:
+        return explicit.rstrip("/")
+    host = os.environ.get("SWEAVE_HOST") or "127.0.0.1"
+    port = os.environ.get("SWEAVE_PORT") or "8100"
+    return f"http://{host}:{port}"
 
 
 def _sidecar_tracking_path() -> Path:
     return Path.home() / ".sweave" / ENGINE_SIDECAR_TRACKING_FILENAME
 
 
-def _write_sidecar_tracking(pid: int, base_url: str) -> None:
-    """Record our sidecar (best-effort; a missing file just skips the sweep)."""
-    try:
-        from sweave.runtime.locking import atomic_write_text_sync
-
-        port = int(base_url.rsplit(":", 1)[1].rstrip("/"))
-        atomic_write_text_sync(
-            _sidecar_tracking_path(),
-            json.dumps({"pid": pid, "port": port, "owner_pid": os.getpid()}),
-        )
-    except Exception as track_err:  # noqa: BLE001
-        logger.warning("sidecar tracking write failed: %s", track_err)
-
-
-def _read_sidecar_tracking(tracking_path: Path | None = None) -> dict[str, Any] | None:
-    """Parse the tracking file, or None when absent/unusable."""
+def _read_sidecar_entries(
+    tracking_path: Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Slots by callback URL; {} when absent/unusable. A legacy flat
+    entry is one slot keyed "" (callback unknown)."""
     path = Path(tracking_path) if tracking_path is not None else _sidecar_tracking_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    slots = data.get("sidecars")
+    if isinstance(slots, dict):
+        return {str(k): v for k, v in slots.items() if isinstance(v, dict)}
+    if "pid" in data:
+        return {str(data.get("api_url") or ""): data}
+    return {}
+
+
+def _store_sidecar_entries(
+    entries: dict[str, dict[str, Any]], tracking_path: Path | None = None
+) -> None:
+    """Write the slots back; an empty set removes the file."""
+    path = Path(tracking_path) if tracking_path is not None else _sidecar_tracking_path()
+    if not entries:
+        path.unlink(missing_ok=True)
+        return
+    from sweave.runtime.locking import atomic_write_text_sync
+
+    atomic_write_text_sync(
+        path, json.dumps({"version": _TRACKING_VERSION, "sidecars": entries}),
+    )
+
+
+def _write_sidecar_tracking(pid: int, base_url: str) -> None:
+    """Record our sidecar in our slot (best-effort; a missing file just
+    skips the sweep). Other servers' slots are kept. Two servers spawning
+    in the same instant can lose one slot (read-modify-write, no lock):
+    the cost is one untracked sidecar, which the stop reaps by handle."""
+    try:
+        port = int(base_url.rsplit(":", 1)[1].rstrip("/"))
+        api_url = _callback_url()
+        entries = _read_sidecar_entries()
+        entries[api_url] = {
+            "pid": pid, "port": port, "owner_pid": os.getpid(), "api_url": api_url,
+        }
+        _store_sidecar_entries(entries)
+    except Exception as track_err:  # noqa: BLE001
+        logger.warning("sidecar tracking write failed: %s", track_err)
 
 
 def _prune_sidecar_tracking(
     tracking_path: Path | None = None, *, expected_pid: int | None = None
 ) -> None:
-    """Delete the tracking file (only when it still names our pid, when given)."""
+    """Drop the slot(s) naming *expected_pid*; with no pid, drop the file."""
     path = Path(tracking_path) if tracking_path is not None else _sidecar_tracking_path()
     try:
-        if expected_pid is not None:
-            current = _read_sidecar_tracking(path)
-            if not isinstance(current, dict) or int(current.get("pid", -1)) != expected_pid:
-                return  # another run already rewrote it; leave it alone
-        path.unlink(missing_ok=True)
+        if expected_pid is None:
+            path.unlink(missing_ok=True)
+            return
+        entries = _read_sidecar_entries(path)
+        kept = {
+            k: v for k, v in entries.items()
+            if _as_int(v.get("pid")) != expected_pid
+        }
+        if kept != entries:
+            _store_sidecar_entries(kept, path)
     except (OSError, ValueError):
         pass
+
+
+def _as_int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _pid_alive(pid: int) -> bool:
@@ -332,24 +392,22 @@ def sweep_stale_sidecar(
     _cmdline: Any | None = None,
     _kill: Any | None = None,
 ) -> str | None:
-    """Adopt or reap the previous run's sidecar. Returns an adopted base_url or None.
+    """Adopt or reap tracked sidecars. Returns an adopted base_url or None.
 
-    Read the PID tracking file left by the last server run that
-    spawned a sidecar:
+    Each slot of the tracking file is one sidecar, keyed by the callback
+    URL it was spawned with:
 
-    * no/invalid file → None (nothing to do; the next engine turn
-      spawns fresh).
-    * recorded port serves ``/health`` at our protocol version → adopt
-      it (return the base URL; the caller caches it as the shared
-      sidecar). Covers crash survivors AND a concurrent live server's
-      sidecar — one sidecar per home dir, never two, and never a
-      kill of a process another run still uses.
-    * owner server alive (and not us) but the port doesn't serve us →
-      None (their process, their problem — spawn our own, touch nothing).
-    * otherwise, pid alive AND its command line is our serve script →
-      kill the stale predecessor, prune the file, return None.
-    * pid dead, recycled (cmdline is something else), or unreadable →
-      prune-or-leave without killing: never kill on pid alone.
+    * slot is OUR callback URL and its port serves ``/health`` at our
+      protocol version -> adopt it (a crash survivor of a previous run on
+      this address) and take ownership of the slot.
+    * owner server alive (and not us) -> leave it alone: its process, its
+      callbacks. That includes a healthy sidecar calling back to another
+      server -- adopting it would send our callbacks there.
+    * otherwise (owner dead/unknown), pid alive AND its command line is
+      our serve script -> kill it and drop the slot. A sidecar whose
+      server is gone answers nobody, so it is reaped, never adopted.
+    * pid dead, recycled (cmdline is something else), or unreadable ->
+      drop the slot without killing: never kill on pid alone.
 
     stdlib only. The ``_*`` kwargs are test seams. Safe to call at
     every boot before the first engine turn.
@@ -359,63 +417,63 @@ def sweep_stale_sidecar(
     health = _health or _sidecar_health
     cmdline = _cmdline or _sidecar_cmdline
     kill = _kill or _kill_sidecar_pid
-    entry = _read_sidecar_tracking(path)
-    if entry is None:
+    entries = _read_sidecar_entries(path)
+    if not entries:
         # Absent, corrupt, or non-mapping: nothing adoptable. Prune a
         # corrupt file so every boot doesn't re-read it (atomic
         # writes mean a torn file can't be a concurrent writer).
         _prune_sidecar_tracking(path)
         return None
-    try:
-        pid = int(entry.get("pid"))  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        _prune_sidecar_tracking(path)
-        return None
-    port = entry.get("port")
-    base_url = (
-        f"http://127.0.0.1:{int(port)}"
-        if isinstance(port, int) or (isinstance(port, str) and str(port).isdigit())
-        else None
-    )
-    if base_url is not None:
-        healthy, version = health(port)
-        if healthy and version == PROTOCOL_VERSION:
-            logger.info(
-                "sidecar sweep: adopting live sidecar pid=%d on %s",
-                pid, base_url,
-            )
-            _adopt_sidecar(base_url)
-            return base_url
-    try:
-        owner = entry.get("owner_pid")
-        owner_int = int(owner) if owner is not None else None
-    except (TypeError, ValueError):
-        owner_int = None
-    if (
-        owner_int is not None
-        and owner_int != os.getpid()
-        and is_alive(owner_int)
-    ):
-        return None  # a live server still owns it; touch nothing
-    if is_alive(pid):
-        cmd = cmdline(pid)
-        ours = bool(cmd) and _serve_script().name in cmd
-        if ours:
-            try:
-                kill(pid)
-                logger.info("sidecar sweep: reaped stale sidecar pid=%d", pid)
-            except Exception as kill_err:  # noqa: BLE001
-                logger.warning(
-                    "sidecar sweep: kill failed for pid=%d: %s", pid, kill_err
+    ours = _callback_url()
+    adopted: str | None = None
+    kept: dict[str, dict[str, Any]] = {}
+    for key, entry in entries.items():
+        pid = _as_int(entry.get("pid"))
+        if pid is None:
+            continue
+        port = entry.get("port")
+        base_url = f"http://127.0.0.1:{port}" if _as_int(port) is not None else None
+        if key == ours and base_url is not None and adopted is None:
+            healthy, version = health(port)
+            if healthy and version == PROTOCOL_VERSION:
+                logger.info(
+                    "sidecar sweep: adopting live sidecar pid=%d on %s", pid, base_url,
                 )
-                return None
-        else:
-            logger.warning(
-                "sidecar sweep: pid=%d alive but not our sidecar; leaving it alone",
-                pid,
-            )
-    _prune_sidecar_tracking(path)
-    return None
+                _adopt_sidecar(base_url)
+                adopted = base_url
+                kept[key] = {**entry, "owner_pid": os.getpid(), "api_url": ours}
+                continue
+        owner = _as_int(entry.get("owner_pid"))
+        if owner is not None and owner != os.getpid() and is_alive(owner):
+            if key != ours:
+                logger.info(
+                    "sidecar sweep: pid=%d calls back to %s, not %s; leaving "
+                    "it to its live owner", pid, key or "<unknown>", ours,
+                )
+            kept[key] = entry  # a live server still owns it; touch nothing
+            continue
+        if is_alive(pid):
+            cmd = cmdline(pid)
+            if bool(cmd) and _serve_script().name in cmd:
+                try:
+                    kill(pid)
+                    logger.info("sidecar sweep: reaped stale sidecar pid=%d", pid)
+                except Exception as kill_err:  # noqa: BLE001
+                    logger.warning(
+                        "sidecar sweep: kill failed for pid=%d: %s", pid, kill_err
+                    )
+                    kept[key] = entry
+            else:
+                logger.warning(
+                    "sidecar sweep: pid=%d alive but not our sidecar; leaving it alone",
+                    pid,
+                )
+    if kept != entries:
+        try:
+            _store_sidecar_entries(kept, path)
+        except OSError as store_err:
+            logger.warning("sidecar sweep: tracking rewrite failed: %s", store_err)
+    return adopted
 
 
 def _adopt_sidecar(base_url: str) -> None:

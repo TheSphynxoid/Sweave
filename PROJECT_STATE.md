@@ -2489,16 +2489,20 @@ files the uncommitted security pass touched:
   (pre- and post-flip turns), byte-exact, flip-back names its loss. Three
   other free models were refused upstream first; one more defect was fixed
   on the way (a redo capture counted as a flip-back loss). No real project
-  is flipped; `auto_flip` waits on Phase B through ordinary use.
-- 🐞 **Open defect: a server adopts another live server's engine sidecar**
-  (found 2026-11-22). `_sweep_sidecar` (`sweave/harness/engine.py`) adopts any
-  healthy sidecar in `~/.sweave/engine-sidecar.json`, "a concurrent live
+  is flipped; `auto_flip` waits on Phase B through ordinary use. Pytest 1908.
+  Close: plan "Step 4 close".
+- ✅ **Fixed 2026-11-22: a server adopted another live server's engine sidecar**
+  (found and fixed the same day). Now the tracking file holds one slot per
+  callback URL (`api_url`, the owner of "who answers this sidecar"), and the
+  sweep adopts only its own slot; a dead owner's sidecar is reaped, never
+  adopted; a legacy flat entry is never adopted from a live owner
+  (`tests/test_engine_sidecar_callback.py`). Before the fix:
+  `sweep_stale_sidecar` (`sweave/harness/engine.py`) adopted any healthy sidecar in `~/.sweave/engine-sidecar.json`, "a concurrent live
   server's" included -- but the sidecar's callback URL is fixed at spawn from
   its parent's `SWEAVE_API_URL`. Two servers on one home dir: the second
   one's `defer` / `ask_human` / escalations / permission asks go to the
   first server (seen live: `defer` -> 404 "parent delegation not found").
-  Workaround: run one server per home dir, or restart the second after the
-  first stops. Pytest 1908. Close: plan "Step 4 close".
+  A running server picks the fix up on restart. Pytest 1916.
 - ⏸ **Review feature: open, owed a re-plan** (`docs/REVIEW_FEATURE_PLAN.md`,
   stalled 2026-09-18/19). Built for real gaps: verdicts are recorded and
   rendered nowhere, there is no human request-review flow, and the diff is

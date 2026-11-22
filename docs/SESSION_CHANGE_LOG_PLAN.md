@@ -1194,9 +1194,9 @@ user's second server (`run.py --port 8088`) adopted the engine sidecar this
 session's server (:8100) had spawned. The sidecar's callback URL is fixed at
 spawn from its parent's `SWEAVE_API_URL`, so every `defer` from the 8088
 session went to 8100 and 404'd ("parent delegation not found"). The cause is
-`_sweep_sidecar` in `sweave/harness/engine.py`, which adopts "a concurrent
-live server's sidecar" by design. Recorded in PROJECT_STATE as an open
-defect.
+`sweep_stale_sidecar` in `sweave/harness/engine.py`, which adopts "a concurrent
+live server's sidecar" by design. Fixed the same day outside this plan
+(sidecar slots keyed by callback URL; see PROJECT_STATE).
 
 Executor deviations (one block, per the method):
 

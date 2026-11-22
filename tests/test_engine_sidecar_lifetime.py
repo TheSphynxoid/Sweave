@@ -57,9 +57,13 @@ def test_sweep_malformed_file_prunes(tracking: Path):
 
 
 def test_sweep_adopts_healthy_matching_sidecar(
-    tracking: Path, clean_sidecar: None
+    tracking: Path, clean_sidecar: None, monkeypatch: pytest.MonkeyPatch
 ):
-    _write(tracking, {"pid": 1111, "port": 57259, "owner_pid": 9999})
+    # Matching = same callback URL (2026-11-22; see
+    # test_engine_sidecar_callback.py for the other-server cases).
+    monkeypatch.setenv("SWEAVE_API_URL", "http://127.0.0.1:8100")
+    _write(tracking, {"pid": 1111, "port": 57259, "owner_pid": 9999,
+                      "api_url": "http://127.0.0.1:8100"})
     kills: list[int] = []
     out = eng.sweep_stale_sidecar(
         tracking,
