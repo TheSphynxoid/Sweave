@@ -24,6 +24,10 @@ transaction):
 * a crash during the commit-on-next-message replays the engine cut (a
   pointer set, so idempotent) and clears the staged state;
 * the recovery/conflict events land in the session's own trace file.
+
+Every test runs over BOTH worktree backends (change-log 3b.3): the copy store
+and the change log, selected by the project's phase switch
+(``tests/undo_backends.py``).
 """
 
 from __future__ import annotations
@@ -44,7 +48,27 @@ from sweave.projects import ProjectManager
 from sweave.runtime.delegation_store import PerProjectDelegationStores
 from sweave.runtime.specialist_store import Specialist
 from sweave.runtime.trace_log import read_trace
+from sweave.workspace.changes import ChangeLogBackend
 from sweave.workspace.snapshots import WorktreeSnapshotStore
+from tests.undo_backends import (
+    BACKENDS,
+    DualCapture,
+    forbid_copy_store,
+    select_backend,
+)
+
+# Which backend this test runs on; set by the autouse fixture below so the
+# shared fixture builder needs no extra argument.
+_BACKEND = {"kind": "snapshot"}
+
+
+@pytest.fixture(params=BACKENDS, autouse=True)
+def backend(request: Any, monkeypatch: Any) -> str:
+    _BACKEND["kind"] = request.param
+    if request.param == "log":
+        forbid_copy_store(monkeypatch)
+    yield request.param
+    _BACKEND["kind"] = "snapshot"
 
 
 def _git(path: Path, *args: str) -> str:
@@ -102,9 +126,19 @@ class _ExplodingStore:
         _ExplodingStore._maybe_die(None)
         return _real_aremove(store, *args, **kwargs)
 
+    def log_restore(backend: Any, *args: Any, **kwargs: Any) -> Any:
+        _ExplodingStore._maybe_die(None)
+        return _real_log_restore(backend, *args, **kwargs)
+
+    def log_remove(backend: Any, *args: Any, **kwargs: Any) -> Any:
+        _ExplodingStore._maybe_die(None)
+        return _real_log_remove(backend, *args, **kwargs)
+
 
 _real_arestore = WorktreeSnapshotStore.arestore
 _real_aremove = WorktreeSnapshotStore.aremove
+_real_log_restore = ChangeLogBackend.restore
+_real_log_remove = ChangeLogBackend.remove
 
 
 def _crash_on_apply(monkeypatch: Any, nth: int) -> None:
@@ -112,12 +146,16 @@ def _crash_on_apply(monkeypatch: Any, nth: int) -> None:
     _ExplodingStore.seen = 0
     monkeypatch.setattr(WorktreeSnapshotStore, "arestore", _ExplodingStore.arestore)
     monkeypatch.setattr(WorktreeSnapshotStore, "aremove", _ExplodingStore.aremove)
+    monkeypatch.setattr(ChangeLogBackend, "restore", _ExplodingStore.log_restore)
+    monkeypatch.setattr(ChangeLogBackend, "remove", _ExplodingStore.log_remove)
 
 
 def _heal_apply(monkeypatch: Any) -> None:
     _ExplodingStore.fail_on = 0
     monkeypatch.setattr(WorktreeSnapshotStore, "arestore", _real_arestore)
     monkeypatch.setattr(WorktreeSnapshotStore, "aremove", _real_aremove)
+    monkeypatch.setattr(ChangeLogBackend, "restore", _real_log_restore)
+    monkeypatch.setattr(ChangeLogBackend, "remove", _real_log_remove)
 
 
 def _make_chat(pm: ProjectManager, project: Path, runtime: Any) -> ChatLoop:
@@ -162,6 +200,7 @@ async def _one_turn_with_a_child(tmp_path: Path) -> dict[str, Any]:
 
     pm = ProjectManager(base_path=tmp_path / "state")
     pm.create_project("demo", path=project)
+    select_backend(_BACKEND["kind"], pm, "demo")
     session = pm.create_session("demo", session_name="s1")
     session.direct_worktree_path = str(direct)
     session.direct_branch = "sweave/direct/s"
@@ -180,7 +219,7 @@ async def _one_turn_with_a_child(tmp_path: Path) -> dict[str, Any]:
 
     # The child pair, as a delegation would have written it: created in
     # the turn, worked, then retired after settle.
-    store = WorktreeSnapshotStore(project)
+    store = DualCapture(project, pm, "demo")
     store.capture(
         session_id=session.id,
         turn_id=turn_id,

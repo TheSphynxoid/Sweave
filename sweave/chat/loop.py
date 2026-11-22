@@ -578,10 +578,31 @@ class ChatLoop:
         """Which store answers for this project. The ONE reader decision.
 
         Phase A: the copy-based ledger. Phase B (the log) is selected here and
-        nowhere else. Never both, never merged -- a merged read is two answers
-        wearing one API, and the disagreement is invisible exactly when it
-        matters.
+        nowhere else, by the project's own phase switch
+        (``ChangeLog.is_authoritative``). Never both, never merged, and no
+        fallback from one to the other -- a merged read is two answers wearing
+        one API, and the disagreement is invisible exactly when it matters.
+
+        The switch lives with the project's change log, so the project is
+        found by its directory. A directory that is no project's, or more
+        than one project's, has no switch to read and stays on Phase A.
         """
+        from sweave.workspace.changes import ChangeLog, ChangeLogBackend, _path_key
+
+        want = _path_key(project_dir)
+        names = [
+            project.name
+            for project in self.project_manager.list_projects()
+            if getattr(project, "path", None) and _path_key(project.path) == want
+        ]
+        if len(names) == 1:
+            log = ChangeLog(
+                names[0],
+                project_dir,
+                metadata_dir=self.project_manager.change_log_dir(names[0]),
+            )
+            if log.is_authoritative():
+                return ChangeLogBackend(log)
         return SnapshotStoreBackend.for_project(project_dir)
 
     def _rollback(self) -> RollbackTransaction:

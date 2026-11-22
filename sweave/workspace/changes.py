@@ -46,9 +46,11 @@ because those flags cannot switch that file off.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -1115,6 +1117,321 @@ class ChangeLog:
             sessions_missing_records=missing_sessions,
             boundaries_missing_from_log=missing_boundaries,
         )
+
+
+#: A log-backed state id: ``cl1:<session_id>:<hash>``. The session id is in
+#: the id so a lookup reads ONE session log; the hash is over the row's own
+#: identifying fields, so it is deterministic and old rows need no migration.
+_STATE_PREFIX = "cl1"
+
+
+def state_id_for(change: SessionChange) -> str:
+    """The deterministic id of one recorded row.
+
+    Hashes ``(session, turn, phase, worktree, captured_at)``. ``captured_at``
+    is in it because one key can repeat: an undo after a redo captures the
+    same worktree under the same ``<turn>:undo-current`` id again, and the
+    two captures are different states. Never a bare tree sha either -- two
+    worktrees can share one.
+    """
+    digest = hashlib.sha256(
+        "|".join(
+            (
+                change.session_id,
+                change.turn_id,
+                change.phase,
+                _path_key(change.worktree_path),
+                change.captured_at.isoformat(),
+            )
+        ).encode()
+    ).hexdigest()[:20]
+    return f"{_STATE_PREFIX}:{change.session_id}:{digest}"
+
+
+class ChangeLogBackend:
+    """The Phase B worktree backend: undo/redo applied over the change log.
+
+    Implements :class:`sweave.workspace.transaction.WorktreeBackend` for a
+    project whose phase switch is set. The transaction half drives it exactly
+    as it drives the copy store; only the vocabulary under ``state_id``
+    differs (a row here, a manifest there).
+
+    Ownership: the main-checkout protect is the TRANSACTION's
+    (``RollbackTransaction._apply_pair``); the check here is defence in depth.
+    Ignored files are out of scope in both directions (lifecycle ruling 18),
+    because the capture never records them and the restore only writes paths
+    that differ between two recorded trees.
+    """
+
+    def __init__(self, log: ChangeLog) -> None:
+        self.log = log
+
+    # -- lookup ----------------------------------------------------------
+
+    def _row(self, state_id: str) -> SessionChange:
+        from sweave.workspace.transaction import UndoNotAvailable
+
+        parts = str(state_id).split(":", 2)
+        if len(parts) != 3 or parts[0] != _STATE_PREFIX:
+            raise UndoNotAvailable(f"Unknown change-log state: {state_id}")
+        for change in self.log.changes(parts[1]):
+            if state_id_for(change) == state_id:
+                return change
+        raise UndoNotAvailable(f"Unknown change-log state: {state_id}")
+
+    def list_for_turn(self, turn_id: str) -> list[dict[str, Any]]:
+        """Every restorable before/after row for a turn, across sessions.
+
+        Turn ids are globally unique delegation ids, so a scan over the
+        project's session logs finds a turn's rows whichever session wrote
+        them. O(sessions) per undo: acceptable at today's scale, recorded as
+        a known cost rather than indexed in advance. A row that is not
+        restorable (incomplete, or written before raw capture) is left out,
+        so the plan reports the worktree as incomplete instead of restoring
+        something it cannot restore exactly.
+        """
+        out: list[dict[str, Any]] = []
+        for session_id in self.log.sessions():
+            for change in self.log.changes(session_id):
+                if change.turn_id != turn_id or change.phase not in ("before", "after"):
+                    continue
+                if not change.is_restorable:
+                    continue
+                out.append(
+                    {
+                        "state_id": state_id_for(change),
+                        "worktree_path": change.worktree_path,
+                        "phase": change.phase,
+                        "branch": change.branch,
+                        "created": change.created,
+                    }
+                )
+        return out
+
+    # -- state checks ------------------------------------------------------
+
+    def _branch_head(self, branch: str) -> str | None:
+        try:
+            out = _git_text(
+                ["rev-parse", "-q", "--verify", f"refs/heads/{branch}"],
+                cwd=self.log.project_dir,
+            ).strip()
+        except Exception:  # noqa: BLE001 - a missing branch is a state
+            return None
+        return out or None
+
+    def matches(self, state_id: str) -> bool:
+        """Is the worktree exactly at this recorded state?
+
+        The tree, the branch position and the staged state, because the copy
+        store's fingerprint covers all three (HEAD, status, both diffs); a
+        tree-only check would call a worktree whose branch moved "matched".
+        """
+        change = self._row(state_id)
+        target = Path(change.worktree_path)
+        if not target.exists():
+            return False
+        if self.log.capture_tree(target) != change.tree_sha:
+            return False
+        if self.log._head(target) != change.base_commit:
+            return False
+        if change.index_tree and self.log.index_tree(target) != change.index_tree:
+            return False
+        return True
+
+    def at_target(self, state_id: str, *, removed: bool = False) -> bool:
+        """A removal's target is BOTH halves: checkout gone and branch back
+        at the row's ``base_commit`` (the copy store's rule)."""
+        change = self._row(state_id)
+        if not removed:
+            return self.matches(state_id)
+        if Path(change.worktree_path).exists():
+            return False
+        if not change.branch:
+            return True
+        head = self._branch_head(change.branch)
+        return head is not None and head == change.base_commit
+
+    # -- mutations ---------------------------------------------------------
+
+    def _refuse_main(self, target: Path) -> None:
+        from sweave.workspace.transaction import MAIN_CHECKOUT_PROTECTED, UndoConflict
+
+        if _path_key(target) == _path_key(self.log.project_dir):
+            raise UndoConflict(MAIN_CHECKOUT_PROTECTED)
+
+    def _git(self, cwd: Path, *args: str) -> None:
+        _run(list(args), cwd=cwd, env=None)
+
+    def _recreate(self, change: SessionChange, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # A registration whose checkout is gone blocks `worktree add`.
+        self._git(self.log.project_dir, "worktree", "prune")
+        if change.branch:
+            self._git(self.log.project_dir, "worktree", "add", "-B",
+                      change.branch, str(target), str(change.base_commit))
+        else:
+            self._git(self.log.project_dir, "worktree", "add", "--detach",
+                      str(target), str(change.base_commit))
+
+    def _write_tree(self, change: SessionChange, target: Path) -> None:
+        """Make the worktree's in-scope files exactly the recorded tree.
+
+        Diff the tree on disk against the target, delete what the target
+        lacks, and write what it adds or changes with ``checkout-index``
+        under the raw flags (ruling 7) -- O(changed paths), not O(tree). The
+        write goes through a TEMPORARY index holding the target, so the
+        persisted shadow index keeps its stat cache; the final capture then
+        re-reads only the files this wrote.
+        """
+        current = self.log.capture_tree(target)
+        if current == change.tree_sha:
+            return
+        status = self.log._diff_name_status(
+            SessionChange(session_id="", turn_id="", worktree_path="",
+                          phase="", tree_sha=current),
+            SessionChange(session_id="", turn_id="", worktree_path="",
+                          phase="", tree_sha=change.tree_sha),
+        )
+        delete = sorted(p for p, s in status.items() if s.startswith("D") or s == "Rold")
+        write = sorted(p for p, s in status.items() if p not in delete)
+        pruned: set[Path] = set()
+        for relative in delete:
+            path = target / relative
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+                pruned.add(path.parent)
+            elif path.is_dir():
+                shutil.rmtree(path)
+                pruned.add(path.parent)
+        for directory in sorted(pruned, key=lambda d: len(str(d)), reverse=True):
+            current_dir = directory
+            while current_dir != target and target in current_dir.parents:
+                try:
+                    current_dir.rmdir()
+                except OSError:
+                    break
+                current_dir = current_dir.parent
+        if write:
+            temp = self.log.shadow_dir / (
+                self.log._shadow_key(target, str(target), mode="restore") + ".tmp"
+            )
+            try:
+                env = self.log._capture_env(target, temp)
+                raw = _raw_args()
+                _run([*raw, "read-tree", change.tree_sha], cwd=target, env=env)
+                # A file where the target needs a directory (or the reverse)
+                # was deleted above; a type change of one path is a write.
+                for relative in write:
+                    path = target / relative
+                    if path.is_dir() and not path.is_symlink():
+                        shutil.rmtree(path)
+                run_no_window(
+                    ["git", *raw, "checkout-index", "-f", "-z", "--stdin"],
+                    cwd=target, env=_merged_env(env), capture_output=True,
+                    check=True,
+                    input=b"".join(os.fsencode(p) + b"\0" for p in write),
+                )
+            finally:
+                temp.unlink(missing_ok=True)
+        landed = self.log.capture_tree(target)
+        if landed != change.tree_sha:
+            raise ChangeLogError(
+                f"restore of {target} landed on tree {landed}, "
+                f"not the recorded {change.tree_sha}"
+            )
+
+    def _restore_index(self, change: SessionChange, target: Path) -> None:
+        """Put the real index back (ruling 6), or HEAD for a row without one.
+
+        ``read-tree`` reads the recorded trees from the sidecar (an alternate
+        here); the blobs they name were staged by the user, so they are in
+        the user's repo already. The refresh uses the repo's OWN settings:
+        the real index is the user's, compared the user's way.
+        """
+        git_dir = _git_text(["rev-parse", "--absolute-git-dir"], cwd=target).strip()
+        env = {
+            "GIT_DIR": git_dir,
+            "GIT_WORK_TREE": str(target),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(self.log.store_path / "objects"),
+        }
+        source = change.index_tree or (change.base_commit or "")
+        if source:
+            _run(["read-tree", source], cwd=target, env=env)
+        _run(["update-index", "-q", "--refresh"], cwd=target, env=env, check=False)
+
+    def _restore_sync(
+        self, state_id: str, expected_state_id: str | None, allow_missing: bool,
+    ) -> Path:
+        from sweave.workspace.transaction import UndoConflict
+
+        change = self._row(state_id)
+        target = Path(change.worktree_path)
+        self._refuse_main(target)
+        if not change.is_restorable:
+            raise UndoConflict(f"Recorded state is not restorable: {target}")
+        if not target.exists():
+            if expected_state_id is not None and not allow_missing:
+                raise UndoConflict(
+                    "Worktree is missing but an expected snapshot exists"
+                )
+            self._recreate(change, target)
+        elif expected_state_id is None or not self.matches(expected_state_id):
+            raise UndoConflict("Worktree changed since the expected snapshot")
+        if change.base_commit:
+            self._git(target, "reset", "-q", "--hard", change.base_commit)
+            if change.branch:
+                self._git(target, "checkout", "-q", "-B", change.branch,
+                          change.base_commit)
+            else:
+                self._git(target, "checkout", "-q", "--detach", change.base_commit)
+        self._write_tree(change, target)
+        self._restore_index(change, target)
+        return target
+
+    def _remove_sync(self, state_id: str, expected_state_id: str | None) -> None:
+        from sweave.workspace.transaction import UndoConflict
+
+        change = self._row(state_id)
+        target = Path(change.worktree_path)
+        self._refuse_main(target)
+        if target.exists():
+            if expected_state_id is None or not self.matches(expected_state_id):
+                raise UndoConflict("Worktree changed since the expected snapshot")
+            self._git(self.log.project_dir, "worktree", "remove", "--force",
+                      str(target))
+        if change.branch and change.base_commit:
+            self._git(self.log.project_dir, "branch", "-f", change.branch,
+                      change.base_commit)
+        self._git(self.log.project_dir, "worktree", "prune")
+        self.log.sweep_shadow_indexes()
+
+    async def restore(
+        self, state_id: str, *, expected_state_id: str | None,
+        allow_missing: bool = False,
+    ) -> Path:
+        return await asyncio.to_thread(
+            self._restore_sync, state_id, expected_state_id, allow_missing
+        )
+
+    async def remove(self, state_id: str, *, expected_state_id: str | None) -> None:
+        await asyncio.to_thread(self._remove_sync, state_id, expected_state_id)
+
+    async def capture_current(
+        self, *, session_id: str, turn_id: str, worktree_path: Path,
+        branch: str | None,
+    ) -> str:
+        """The redo target. Raises on failure, as the copy store's does: an
+        undo with no way back is refused, not run."""
+        change = await asyncio.to_thread(
+            self.log.capture,
+            session_id=session_id,
+            turn_id=turn_id,
+            worktree_path=worktree_path,
+            phase="undo_current",
+            branch=branch,
+        )
+        return state_id_for(change)
 
 
 def change_log_for(

@@ -11,7 +11,12 @@ from sweave.projects import ProjectManager
 from sweave.runtime.delegation_store import Delegation, PerProjectDelegationStores
 from sweave.runtime.specialist_store import Specialist
 from sweave.web.routers.projects import MessageCreate, api_add_message
-from sweave.workspace.snapshots import WorktreeSnapshotStore
+from tests.undo_backends import (
+    BACKENDS,
+    DualCapture,
+    forbid_copy_store,
+    select_backend,
+)
 
 
 def _git(path: Path, *args: str) -> str:
@@ -39,7 +44,10 @@ class _Runtime:
 
 
 @pytest.mark.asyncio
-async def test_staged_undo_redo_and_replacement_message(tmp_path: Path):
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_staged_undo_redo_and_replacement_message(
+    tmp_path: Path, backend: str, monkeypatch: Any
+):
     project = tmp_path / "project"
     project.mkdir()
     _git(project, "init")
@@ -53,6 +61,9 @@ async def test_staged_undo_redo_and_replacement_message(tmp_path: Path):
 
     pm = ProjectManager(base_path=tmp_path / "state")
     pm.create_project("demo", path=project)
+    select_backend(backend, pm, "demo")
+    if backend == "log":
+        forbid_copy_store(monkeypatch)
     session = pm.create_session("demo", session_name="s1")
     session.direct_worktree_path = str(direct)
     session.direct_branch = "sweave/direct/session"
@@ -134,7 +145,10 @@ async def test_staged_undo_redo_and_replacement_message(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_undo_aggregates_later_turns_and_removes_created_worktrees(tmp_path: Path):
+@pytest.mark.parametrize("backend", BACKENDS)
+async def test_undo_aggregates_later_turns_and_removes_created_worktrees(
+    tmp_path: Path, backend: str, monkeypatch: Any
+):
     project = tmp_path / "project"
     project.mkdir()
     _git(project, "init")
@@ -155,6 +169,9 @@ async def test_undo_aggregates_later_turns_and_removes_created_worktrees(tmp_pat
 
     pm = ProjectManager(base_path=tmp_path / "state")
     pm.create_project("demo", path=project)
+    select_backend(backend, pm, "demo")
+    if backend == "log":
+        forbid_copy_store(monkeypatch)
     session = pm.create_session("demo", session_name="s1")
     session.direct_worktree_path = str(direct)
     session.direct_branch = "sweave/direct/session"
@@ -172,7 +189,7 @@ async def test_undo_aggregates_later_turns_and_removes_created_worktrees(tmp_pat
         metadata={"mode": "direct", "turn_id": "turn-2"},
     )
 
-    store = WorktreeSnapshotStore(project)
+    store = DualCapture(project, pm, "demo")
     store.capture(
         session_id=session.id,
         turn_id="turn-1",
