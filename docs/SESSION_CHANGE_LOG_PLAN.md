@@ -1029,8 +1029,8 @@ text once (1.57 MB / 1.8 s on this repo); a repo with
 readiness; a sha256 repo fails the raw capture (empty-tree id) and records
 incomplete rows — fail closed in both cases.
 
-**Step 4 — Hand off per project (4.1-4.3 DONE 2026-11-22, `2aa90c4`..`fb71200`;
-4.4's real-turn run PENDING a user ruling; close below. Was
+**Step 4 — Hand off per project (DONE 2026-11-22, `2aa90c4`..`9f9a030`; live
+gate ALL PASS on `opencode-go/beam-free`; close below. Was
 "Retire the copy store").** Renamed because the audit below showed the
 retirement cannot happen in this step: the copy store's code serves every
 project still in Phase A, so this step makes the handoff *possible and
@@ -1174,9 +1174,29 @@ passed: the flip backfilled 2 copy-store boundaries, Phase B wrote no
 copy-store snapshot, undo/redo across the flip were accepted (including a
 pre-flip turn answered by the log) with a mixed-endings file byte-exact, and
 flip-back was refused until the loss was accepted. It also found deviation 9
-below. **Still owed:** one run where the model actually edits files, which is
-what row 1 of the defaults table waits on before `auto_flip` is built. Every
-live project was flipped back; no real project has been flipped.
+below.
+
+**Fourth run, ALL PASS (2026-11-22, `opencode-go/beam-free`).** The three
+refusals were the models picked, not Sweave: the user's own sessions run on
+`opencode-go/beam-free`, which worked first time. Real Direct turns wrote
+`note1.txt` (Phase A) and `note2.txt` (Phase B); undo/redo of the post-flip
+turn and of the pre-flip turn (answered by the log) restored exactly, a
+mixed-endings file stayed byte-exact, Phase B wrote no copy-store snapshot,
+and flip-back named the one post-flip turn and needed `accept_loss`. After
+flip-back the copy store refuses the undo through that turn ("no worktree
+snapshot ledger") -- the declared loss, as designed. This is the first real
+Phase B run that row 1 of the defaults table asked for; `auto_flip` stays
+unbuilt until Phase B has also run through ordinary use. Every live project
+was flipped back; no real project has been flipped.
+
+**Side finding (not change-log, not fixed here):** while this ran, the
+user's second server (`run.py --port 8088`) adopted the engine sidecar this
+session's server (:8100) had spawned. The sidecar's callback URL is fixed at
+spawn from its parent's `SWEAVE_API_URL`, so every `defer` from the 8088
+session went to 8100 and 404'd ("parent delegation not found"). The cause is
+`_sweep_sidecar` in `sweave/harness/engine.py`, which adopts "a concurrent
+live server's sidecar" by design. Recorded in PROJECT_STATE as an open
+defect.
 
 Executor deviations (one block, per the method):
 

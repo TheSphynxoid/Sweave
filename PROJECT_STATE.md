@@ -2477,18 +2477,28 @@ files the uncommitted security pass touched:
   (ruling 6), child worktrees in the log, per-worktree readiness. No project
   is in Phase B. Step 4 next. Close: `docs/SESSION_CHANGE_LOG_PLAN.md`
   "Step 3b close". Pytest 1874.
-- ⚠️ **Change-log Step 4 (2026-11-22): 4.1-4.3 SHIPPED, 4.4 partial** —
+- ✅ **Change-log Step 4 (2026-11-22): SHIPPED, live gate ALL PASS** —
   backfill (`ChangeLog.import_snapshot`), the operator `sweave changes
   <project>` (dry run / `--flip` / `--unflip [--accept-loss]` / `--gc
   [--apply]`, `workspace/authority.py`), log GC. Fixed on the way: the
   sidecar's CRLF `alternates` (broken since Step 1, masked by env vars) and
   readiness refusing every chat-only session. Read-only dry run on the real
-  projects: all ready, 0 snapshots to backfill. Live run on a free model
-  (user-authorized, `scripts/change_log_step4_live.py`): the 3 free models
-  tried were refused upstream (429/400), so no turn edited a file; every
-  model-free check passed live and one more defect was fixed (a redo capture
-  counted as a flip-back loss). **Owed:** one live run where the model edits
-  files. No real project is flipped. Pytest 1908. Close: plan "Step 4 close".
+  projects: all ready, 0 snapshots to backfill. Live gate
+  (`scripts/change_log_step4_live.py`, user-authorized free model): ALL PASS
+  on `opencode-go/beam-free` -- real Direct turns, undo/redo across a flip
+  (pre- and post-flip turns), byte-exact, flip-back names its loss. Three
+  other free models were refused upstream first; one more defect was fixed
+  on the way (a redo capture counted as a flip-back loss). No real project
+  is flipped; `auto_flip` waits on Phase B through ordinary use.
+- 🐞 **Open defect: a server adopts another live server's engine sidecar**
+  (found 2026-11-22). `_sweep_sidecar` (`sweave/harness/engine.py`) adopts any
+  healthy sidecar in `~/.sweave/engine-sidecar.json`, "a concurrent live
+  server's" included -- but the sidecar's callback URL is fixed at spawn from
+  its parent's `SWEAVE_API_URL`. Two servers on one home dir: the second
+  one's `defer` / `ask_human` / escalations / permission asks go to the
+  first server (seen live: `defer` -> 404 "parent delegation not found").
+  Workaround: run one server per home dir, or restart the second after the
+  first stops. Pytest 1908. Close: plan "Step 4 close".
 - ⏸ **Review feature: open, owed a re-plan** (`docs/REVIEW_FEATURE_PLAN.md`,
   stalled 2026-09-18/19). Built for real gaps: verdicts are recorded and
   rendered nowhere, there is no human request-review flow, and the diff is
