@@ -36,6 +36,7 @@
 import { ENGINE_USER_AGENT, SESSION_HEADER } from "./providers.js";
 import { sanitizeHistory, capHistory, historyTruncationNote } from "./sessions.js";
 import { providerHttpError } from "./retry.js";
+import { providerFetch } from "./http-client.js";
 
 export const MESSAGES_DEFAULT_MAX_TOKENS = 32000;
 export const MESSAGES_MIN_MAX_TOKENS = 4096;
@@ -280,7 +281,7 @@ export async function providerMessagesStream({
       ? thinkingFor(modelId, modelVariant, maxTokens)
       : {};
     const sentThinking = Object.keys(thinking).length > 0;
-    const resp = await fetch(`${baseURL}/messages`, {
+    const resp = await providerFetch(`${baseURL}/messages`, {
       method: "POST",
       headers,
       body: JSON.stringify({

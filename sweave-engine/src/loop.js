@@ -16,6 +16,7 @@
 // direction; opencode routes this through a permission ask).
 
 import { newMessageId, sanitizeHistory, capHistory, historyTruncationNote, REASONING_MAX_CHARS } from "./sessions.js";
+import { providerFetch } from "./http-client.js";
 import { resolve as resolvePath, sep, dirname, relative } from "node:path";
 import {
   providerHttpError,
@@ -337,7 +338,7 @@ async function providerChatStream({ baseURL, key, provider, modelId, modelVarian
   // gateways that reject it.
   const effortReq = reasoningEffortFor(modelVariant);
   const doFetch = (withEffort) =>
-    fetch(`${baseURL}/chat/completions`, {
+    providerFetch(`${baseURL}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

@@ -11,6 +11,7 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { sseEvent } from "./sse.js";
+import { providerFetch } from "./http-client.js";
 import { join } from "node:path";
 import { withProviderRetry, providerHttpError, DEFAULT_MAX_RETRIES } from "./retry.js";
 import { SessionStore, newMessageId, capHistory, sanitizeHistory, historyTruncationNote, REASONING_MAX_CHARS } from "./sessions.js";
@@ -527,7 +528,7 @@ async function runTurn(sessionId, body, res) {
     // responses branch above on why this branch is not refactored).
     const ssEffortReq = reasoningEffortFor(body.model.variant);
     const ssFetchChat = (withEffort) =>
-      fetch(`${resolved.baseURL}/chat/completions`, {
+      providerFetch(`${resolved.baseURL}/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

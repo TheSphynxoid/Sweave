@@ -14,6 +14,7 @@
 import { ENGINE_USER_AGENT, SESSION_HEADER, reasoningEffortFor, shouldStripReasoningFeatures } from "./providers.js";
 import { sanitizeHistory, capHistory, historyTruncationNote } from "./sessions.js";
 import { providerHttpError } from "./retry.js";
+import { providerFetch } from "./http-client.js";
 
 export function historyToResponsesInput(entries) {
   // Cap FIRST, sanitize SECOND (sessions.js ordering rule): capping
@@ -171,7 +172,7 @@ async function providerResponsesAttempt({
   onChunk,
   reasoning,
 }) {
-  const resp = await fetch(`${baseURL}/responses`, {
+  const resp = await providerFetch(`${baseURL}/responses`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
