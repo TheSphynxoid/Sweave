@@ -85,7 +85,7 @@ Manifest  JSON self-report attached to a Delegation (files touched, intent,
 Resolution queue  async queue consumed by the Resolution Skill (conflict mediator:
             resolve / re-queue / escalate-human); keeps the orchestrator a router,
             not a chokepoint
-Memory    banks: global / project-{name} / session-{id} (local-first backend default per R4.4 re-cut; hindsight opt-in)
+Memory    banks: global / project-{name} / session-{id} (target: local-first default per R4.4 re-cut, deferred to M3; code today defaults to hindsight, which nothing starts, so memory is empty)
 Router    TEMPORARY hard-edge fallback: pattern → recommended (specialist, model).
           Primary routing authority is the orchestrator LLM via `defer` tool calls
           (M1.6/M1.7); the rule-router guarantees a result when the orchestrator is
@@ -203,8 +203,9 @@ The memory layer decomposes into three independently configurable parts; users p
 per part in config.yaml + Settings:
 1. **Embedder** — where vectors come from: Workers AI (`@cf/baai/*`), Ollama (local,
    free, private), OpenAI, or a custom endpoint.
-2. **Vector store** — where they live: local file backend (default as of R4.4
-   re-cut 2026-09-10: zero-infra naive recall; sqlite-vec later), hindsight
+2. **Vector store** — where they live: local file backend (target default per R4.4
+   re-cut 2026-09-10: zero-infra naive recall; sqlite-vec later; NOT BUILT -- deferred to M3,
+   ruled again 2026-11-22; until then `MemoryConfig.backend` defaults to hindsight), hindsight
    embedded/docker/cloud as opt-in whole-stack alternatives,
    **Cloudflare Vectorize** (free tier sufficient; REST via httpx; `namespace`
    == bank hierarchy) opt-in. Hindsight docker/cloud remain as whole-stack alternatives.
