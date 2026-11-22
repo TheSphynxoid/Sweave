@@ -171,7 +171,7 @@ def test_v1_file_migrates_once_on_load(
     assert mfile.exists()
     meta = json.loads((sessions_dir / "legacy-1.json").read_text(encoding="utf-8"))
     assert "messages" not in meta
-    assert meta["schema_version"] == 3
+    assert meta["schema_version"] == 4
     assert pm.get_session("legacy-1").messages[0].content == "hi"
 
 

@@ -97,7 +97,7 @@ async def _review_state(tmp_path: Path, mode="direct", max_rounds=2, **rec_kw):
 
 
 def test_schema_v13_fix_lineage_defaults():
-    assert SCHEMA_VERSION == 14
+    assert SCHEMA_VERSION == 15
     d = Delegation(agent="a", task="t")
     assert d.fix_of is None
     assert d.fix_round == 0
@@ -118,7 +118,7 @@ def test_v12_record_loads_as_v13():
         "updated_at": "2026-09-10T00:00:00",
     }
     d = Delegation.from_dict(rec)
-    assert d.schema_version == 14
+    assert d.schema_version == 15
     assert d.fix_of is None
     assert d.fix_round == 0
     assert d.verdict is None
