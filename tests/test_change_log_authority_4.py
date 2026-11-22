@@ -227,3 +227,17 @@ def test_the_dry_run_reports_readiness_as_the_flip_would_find_it(tmp_path):
     plan = plan_flip(ctx["pm"], "demo")
     assert plan.ready is False
     assert "not ready" in plan.summary()
+
+
+def test_a_redo_capture_is_not_an_undo_point_the_flip_back_loses(tmp_path):
+    """Found by the 4.4 live run: a Phase B undo of a PRE-flip turn writes a
+    ``<turn>:undo-current`` row, and flip-back counted it as lost -- the
+    operator would have been told to accept a loss that is not one. With no
+    undo in flight (a blocker), nothing can still need a redo capture."""
+    ctx = _setup(tmp_path)
+    _pre_3b_history(ctx)
+    flip(ctx["pm"], "demo")
+    _log(ctx).capture(session_id=ctx["sid"], turn_id="turn-1:undo-current",
+                      worktree_path=ctx["tree"], phase="undo_current")
+    assert unflip(ctx["pm"], "demo", accept_loss=False) == []
+    assert _log(ctx).phase() == PHASE_A

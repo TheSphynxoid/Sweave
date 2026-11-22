@@ -286,6 +286,11 @@ def flip_back_loss(project_manager: Any, project_name: str) -> list[str]:
     lost: set[str] = set()
     for sid in live:
         for row in log.changes(sid):
+            if row.phase == "undo_current":
+                # A redo capture, not an undo point. Flip-back refuses while
+                # an undo is in flight, so nothing can still need it (4.4
+                # live finding: it was reported as a loss).
+                continue
             base_turn = row.turn_id.split(":", 1)[0]
             if base_turn not in reachable.get(sid, set()):
                 continue
