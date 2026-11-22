@@ -447,13 +447,16 @@ class ChangeLog:
                 f"project object store not found: {target}"
             )
         alternates.parent.mkdir(parents=True, exist_ok=True)
-        desired = str(target)
-        current = (
-            alternates.read_text(encoding="utf-8").strip()
-            if alternates.exists() else None
-        )
+        # BYTES, LF-terminated (Step 4.3 finding): written in text mode the
+        # line ended CRLF on Windows and git read the path as ``objects\r``.
+        # Captures never noticed -- they pass the path in the environment --
+        # but every plain git command on the sidecar (prune, cat-file) lost
+        # the user's objects. Compared as bytes so a CRLF file an older build
+        # left behind is rewritten, not stripped into a false match.
+        desired = (str(target) + "\n").encode("utf-8")
+        current = alternates.read_bytes() if alternates.exists() else None
         if current != desired:
-            alternates.write_text(desired + "\n", encoding="utf-8")
+            alternates.write_bytes(desired)
         (self.store_path / "objects").mkdir(parents=True, exist_ok=True)
         self._store_ready = True
         return self.store_path
@@ -881,6 +884,63 @@ class ChangeLog:
             return ""
         finally:
             copy.unlink(missing_ok=True)
+
+    # -- retention (Step 4.3) -------------------------------------------
+
+    # A prune between a capture's object writes and its row append would take
+    # objects nothing references YET. One hour is far longer than any capture
+    # and short enough that a dropped session's bytes go the same day. Policy,
+    # so a parameter (AGENTS.md B2); the window it protects is the invariant.
+    GC_GRACE = "1.hour.ago"
+    _KEEP_PREFIX = "refs/sweave-keep/"
+
+    def plan_gc(self, existing_session_ids: Iterable[str]) -> dict[str, Any]:
+        """Which session logs a GC would drop. Writes nothing.
+
+        ``existing_session_ids`` must be the project's complete session list;
+        the caller raises rather than pass a partial one (an empty list from
+        an unloaded manager would read as "every session was deleted").
+        """
+        existing = set(existing_session_ids)
+        drop = [sid for sid in self.sessions() if sid not in existing]
+        keep = [sid for sid in self.sessions() if sid in existing]
+        return {"drop_sessions": drop, "keep_sessions": keep}
+
+    def run_gc(self, existing_session_ids: Iterable[str], *,
+               expire: str = GC_GRACE) -> dict[str, Any]:
+        """Drop deleted sessions' rows, then prune what no row reaches.
+
+        Rows hold bare shas, which git cannot see, so every tree a remaining
+        row names is pinned by a keep-ref before ``git prune`` runs in the
+        SIDECAR (prune only ever touches its own object dir; the user's
+        objects, reached through alternates, are never candidates).
+        """
+        plan = self.plan_gc(existing_session_ids)
+        for sid in plan["drop_sessions"]:
+            self._session_log(sid).unlink(missing_ok=True)
+        if not self.store_path.exists():
+            return {"dropped_sessions": plan["drop_sessions"], "kept_trees": 0}
+        keep: set[str] = set()
+        for sid in plan["keep_sessions"]:
+            for row in self.changes(sid):
+                keep.update(s for s in (row.tree_sha, row.index_tree) if s)
+        store = self.store_path
+        current = _git_text(
+            ["--git-dir", str(store), "for-each-ref", "--format=%(refname)",
+             self._KEEP_PREFIX], cwd=store,
+        ).split()
+        lines = [f"delete {ref}" for ref in current]
+        lines += [f"create {self._KEEP_PREFIX}{sha} {sha}" for sha in sorted(keep)]
+        if lines:
+            run_no_window(
+                ["git", "--git-dir", str(store), "update-ref", "--stdin"],
+                cwd=store, env=_merged_env(None),
+                input=("\n".join(lines) + "\n").encode("utf-8"),
+                capture_output=True, check=True,
+            )
+        _run(["--git-dir", str(store), "prune", f"--expire={expire}"],
+             cwd=store, env=None)
+        return {"dropped_sessions": plan["drop_sessions"], "kept_trees": len(keep)}
 
     # -- query ---------------------------------------------------------
 

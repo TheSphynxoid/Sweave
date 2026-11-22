@@ -934,6 +934,10 @@ def changes(
         False, "--accept-loss",
         help="With --unflip: give up undo for turns the copy store never saw",
     ),
+    gc: bool = typer.Option(
+        False, "--gc", help="Show (or with --apply, run) the change log's retention"
+    ),
+    apply: bool = typer.Option(False, "--apply", help="With --gc: actually delete"),
 ):
     """Show or change which store answers undo for one project.
 
@@ -942,16 +946,39 @@ def changes(
     own; this command is the only writer besides tests.
     """
     from sweave.projects import ProjectManager
-    from sweave.workspace.authority import FlipRefused, flip, plan_flip, unflip
+    from sweave.workspace.authority import (
+        FlipRefused,
+        flip,
+        plan_flip,
+        plan_log_gc,
+        run_log_gc,
+        unflip,
+    )
     from sweave.workspace.retention import RetentionUndecidable
 
-    if do_flip and do_unflip:
-        console.print("[red]--flip and --unflip are exclusive[/red]")
+    if sum((do_flip, do_unflip, gc)) > 1:
+        console.print("[red]--flip, --unflip and --gc are exclusive[/red]")
         raise typer.Exit(code=2)
     pm = ProjectManager()
     pm.load()
     try:
-        if do_flip:
+        if gc:
+            if apply:
+                done = run_log_gc(pm, project)
+                console.print(
+                    f"[green]dropped {len(done['dropped_sessions'])} deleted "
+                    f"session log(s); {done['kept_trees']} tree(s) kept[/green]"
+                )
+            else:
+                plan = plan_log_gc(pm, project)
+                for sid in plan["drop_sessions"]:
+                    console.print(f"  would drop: {sid}")
+                console.print(
+                    f"{len(plan['drop_sessions'])} deleted session log(s), "
+                    f"{len(plan['keep_sessions'])} kept"
+                )
+                console.print("[dim]dry run - pass --apply to delete[/dim]")
+        elif do_flip:
             report = flip(pm, project)
             console.print(f"[green]{project} is now Phase B[/green]: {report.summary()}")
         elif do_unflip:

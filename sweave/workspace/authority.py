@@ -219,6 +219,27 @@ def flip(project_manager: Any, project_name: str, *, note: str | None = None) ->
         raise FlipRefused(str(exc)) from exc
 
 
+def _all_session_ids(project_manager: Any, project_name: str) -> list[str]:
+    # Every session, with or without messages: a GC drops only what no longer
+    # exists. _sessions_with_bodies raises on an unloaded manager, which
+    # would otherwise read as "every session was deleted".
+    return [s.id for s in _sessions_with_bodies(project_manager, project_name)]
+
+
+def plan_log_gc(project_manager: Any, project_name: str) -> dict[str, Any]:
+    """Dry run of :func:`run_log_gc`. Writes nothing."""
+    log = _log(project_manager, project_name)
+    return log.plan_gc(_all_session_ids(project_manager, project_name))
+
+
+def run_log_gc(project_manager: Any, project_name: str, *,
+               expire: str = ChangeLog.GC_GRACE) -> dict[str, Any]:
+    """The log's retention (Step 4.3): drop deleted sessions, prune the rest."""
+    log = _log(project_manager, project_name)
+    return log.run_gc(_all_session_ids(project_manager, project_name),
+                      expire=expire)
+
+
 def flip_back_loss(project_manager: Any, project_name: str) -> list[str]:
     """``session:turn`` ids whose undo the copy store cannot answer.
 
