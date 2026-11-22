@@ -321,6 +321,7 @@ function summarizeProbes(probes, t0, t1, baselineRss) {
     peakRssMb: mb(peakRss),
     rssPerSessionKb: null,
     saves: { count: saves.count, totalMs: r1(saves.totalMs), maxMs: r1(saves.maxMs), maxKb: Math.round(saves.maxBytes / 1024) },
+    cpuMs: win.reduce((a, p) => a + (p.cpuMs || 0), 0),
     asyncSaves: win.reduce(
       (a, p) => ({ count: a.count + (p.asyncSaves?.count || 0), bytes: a.bytes + (p.asyncSaves?.bytes || 0) }),
       { count: 0, bytes: 0 },
@@ -414,6 +415,8 @@ async function scenarioA(rig, n) {
       saves: p.saves,
       asyncSavesPerTurn: r1(p.asyncSaves.count / (n * TURNS)),
       asyncSaveAvgKb: p.asyncSaves.count ? Math.round(p.asyncSaves.bytes / p.asyncSaves.count / 1024) : 0,
+      engineCpuS: r1(p.cpuMs / 1000),
+      cpuPerStepMs: reqStats.count ? r1(p.cpuMs / reqStats.count) : null,
       providerRequests: reqStats.count,
       requestAvgKb: reqStats.count ? Math.round(reqStats.bytes / reqStats.count / 1024) : 0,
       engineStderr: eng.otherErr.slice(0, 5),
@@ -508,7 +511,7 @@ function printA(r) {
     `A n=${String(r.sessions).padStart(4)}  failed=${r.failed}  turn p50/p95=${r.turnP50Ms}/${r.turnP95Ms}ms  engine share p50/p95/max=${r.engineShareP50Ms}/${r.engineShareP95Ms}/${r.engineShareMaxMs}ms` +
       `  loop p99/max=${r.loopP99Ms}/${r.loopMaxMs}ms (idle ${r.idleLoopP99Ms})  health p99=${r.healthP99Ms}ms` +
       `  rss=${r.peakRssMb}MB (~${r.rssPerSessionKb}KB/session)  sync saves=${r.saves.count} max ${r.saves.maxMs}ms/${r.saves.maxKb}KB` +
-      `  async saves/turn=${r.asyncSavesPerTurn} avg ${r.asyncSaveAvgKb}KB  requests=${r.providerRequests} avg ${r.requestAvgKb}KB`,
+      `  engine cpu=${r.engineCpuS}s (${r.cpuPerStepMs}ms/step)  async saves/turn=${r.asyncSavesPerTurn} avg ${r.asyncSaveAvgKb}KB  requests=${r.providerRequests} avg ${r.requestAvgKb}KB`,
   );
   if (r.firstError) console.log(`    first error: ${r.firstError}`);
 }

@@ -67,8 +67,11 @@ if (process.env.BENCH_CPU_PROF && process.send) {
   });
 }
 
+let lastCpu = process.cpuUsage();
 setInterval(() => {
   const m = process.memoryUsage();
+  const cpu = process.cpuUsage(lastCpu);
+  lastCpu = process.cpuUsage();
   const line = {
     t: Date.now(),
     rss: m.rss,
@@ -76,6 +79,9 @@ setInterval(() => {
     loopP50: loop.percentile(50) / 1e6,
     loopP99: loop.percentile(99) / 1e6,
     loopMax: loop.max / 1e6,
+    // Engine CPU in this window (user + system, ms): unlike latency, not
+    // inflated by other processes competing for the machine.
+    cpuMs: (cpu.user + cpu.system) / 1000,
     saves,
     asyncSaves,
   };
