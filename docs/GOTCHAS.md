@@ -1102,6 +1102,16 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
     amnesia-with-a-wrong-worktree — restore the charter on resume, or
     invalidate the id, not just the resume check.
 
+- **Engine session saves are per-session and async (2026-11-22).** `SessionStore`
+  (`sweave-engine/src/sessions.js`) is the one writer of shards; a caller names the
+  session it changed: `flush(id)` at turn end, `save(id)` after a direct mutation
+  (todos, the revert pointer). Never call `save()` with no id on a per-turn path: it
+  is the old full synchronous checkpoint, writes every loaded session, and froze all
+  50 sessions for 4.5 s in `sweave-engine/bench/load.mjs`. A shard can land a few ms
+  after the turn's `done` event; readers that need it on disk (tests) `await
+  store.idle()`. Re-run the bench (`node bench/load.mjs --scenario a`) after touching
+  the store or the turn loop.
+
 ## Paths & config
 
 1. The M1.prep-era `agents.yaml` was **CWD-relative** (`Path("agents.yaml")`) — M1.2

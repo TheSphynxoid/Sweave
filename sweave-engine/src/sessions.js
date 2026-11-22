@@ -5,8 +5,10 @@
 // call of every iteration blocked the whole sidecar on a 22MB sync
 // write). Sessions load lazily (boot indexes ids only) and appends
 // flush debounced (250ms); `ensure` still persists immediately (the
-// harness binding depends on it) and every turn end flushes
-// synchronously. A legacy single-file journal is imported once on
+// harness binding depends on it) and every turn end flushes the
+// turn's own session (async since 2026-11-22: writing every loaded
+// session synchronously at each turn end froze all of them, see
+// bench/load.mjs). A legacy single-file journal is imported once on
 // first boot (non-empty sessions only — 116 zero-msg dead entries
 // stayed behind in the live 22MB file) and renamed
 // `sessions.json.migrated`. History entries carry engine message ids
@@ -18,9 +20,11 @@
 // the reverted tail).
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, readdirSync, unlinkSync } from "node:fs";
+import { writeFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 let counter = 0;
+let tmpCounter = 0;
 
 export function newMessageId(prefix) {
   counter += 1;
@@ -40,14 +44,26 @@ export class SessionStore {
     this.known = new Set();
     // Shards with unwritten appends + the debounce timer. The timer
     // is unref'd: a pending flush never holds the process open, and
-    // every turn end flushes synchronously (serve.js finish()).
+    // every turn end flushes its session (serve.js finish()).
     this.dirty = new Set();
     this.saveTimer = null;
+    // Async shard writes in flight (id -> promise) and the ids whose
+    // state changed while theirs was in flight (see writeShardAsync).
+    this.writing = new Map();
+    this.again = new Set();
     try {
       mkdirSync(dataDir, { recursive: true });
       mkdirSync(this.shardDir, { recursive: true });
       this.migrateLegacy();
       for (const f of readdirSync(this.shardDir)) {
+        // A write cut by a crash leaves its temp file; the shard it
+        // was replacing is intact (temp + rename).
+        if (typeof f === "string" && f.endsWith(".tmp")) {
+          try {
+            unlinkSync(join(this.shardDir, f));
+          } catch {}
+          continue;
+        }
         if (typeof f === "string" && f.endsWith(".json")) {
           try {
             this.known.add(decodeURIComponent(f.slice(0, -5)));
@@ -67,31 +83,98 @@ export class SessionStore {
     return join(this.shardDir, `${encodeURIComponent(id)}.json`);
   }
 
+  // Unique temp name per write: a sync checkpoint and an in-flight
+  // async write of the same shard must never share a temp file.
+  tmpPath(id) {
+    tmpCounter += 1;
+    return `${this.shardPath(id)}.${process.pid}-${tmpCounter}.tmp`;
+  }
+
+  saveFailed(e) {
+    // Loud, not silent: a lost journal means turns succeed and
+    // then vanish on restart. The in-memory session still serves.
+    try {
+      process.stderr.write(`sweave-engine: journal save failed: ${(e && e.message) || e}\n`);
+    } catch {}
+  }
+
+  // Synchronous write: session creation (ensure) and the full
+  // checkpoint (save() with no id). Never on the per-turn path.
   writeShard(id) {
     const s = this.sessions.get(id);
     if (!s) return;
+    const tmp = this.tmpPath(id);
     try {
-      const tmp = `${this.shardPath(id)}.tmp`;
       writeFileSync(tmp, JSON.stringify(s), "utf8");
       renameSync(tmp, this.shardPath(id));
     } catch (e) {
-      // Loud, not silent: a lost journal means turns succeed and
-      // then vanish on restart. The in-memory session still serves.
       try {
-        process.stderr.write(`sweave-engine: journal save failed: ${(e && e.message) || e}\n`);
+        unlinkSync(tmp);
       } catch {}
+      this.saveFailed(e);
     }
+    // An async write already in flight holds an older snapshot and
+    // would rename it over this one: make it write once more.
+    if (this.writing.has(id)) this.again.add(id);
   }
 
-  // Immediate checkpoint (the old save() contract: saveSession
-  // callbacks, /revert, tests). Flushes dirty shards AND every
-  // in-memory session — direct mutations (todoWrite's `s.todos =`,
-  // the revert pointer) bypass append()'s dirty mark, so a
-  // dirty-only flush would silently drop them. Turn-hot appends
-  // still ride the debounced path; this runs at turn boundaries,
-  // reverts, and todo saves (rare, small loaded set — never the
-  // whole journal).
-  save() {
+  // Asynchronous write of one shard (load bench 2026-11-22: writing
+  // synchronously froze every session for the duration). One write
+  // per session in flight; a save requested meanwhile re-runs once
+  // after it, from the session's state at that moment, so the last
+  // write always carries the newest state. The serialize itself stays
+  // synchronous (one session, not the journal).
+  writeShardAsync(id) {
+    if (this.writing.has(id)) {
+      this.again.add(id);
+      return this.writing.get(id);
+    }
+    const run = async () => {
+      try {
+        do {
+          this.again.delete(id);
+          const s = this.sessions.get(id);
+          if (!s) break;
+          const tmp = this.tmpPath(id);
+          try {
+            await writeFile(tmp, JSON.stringify(s), "utf8");
+            await rename(tmp, this.shardPath(id));
+          } catch (e) {
+            await unlink(tmp).catch(() => {});
+            this.saveFailed(e);
+          }
+        } while (this.again.has(id));
+      } finally {
+        // Same synchronous step as the loop's last check: a save
+        // requested after this point starts a new write.
+        this.writing.delete(id);
+      }
+    };
+    const p = run();
+    this.writing.set(id, p);
+    return p;
+  }
+
+  /** Resolves once no shard write is in flight (tests, shutdown). */
+  async idle() {
+    while (this.writing.size > 0) await Promise.all([...this.writing.values()]);
+  }
+
+  // save(id): persist that session now, without blocking — the
+  // callers that mutate a session directly (todoWrite's `s.todos =`,
+  // /revert's pointer) name it, because a direct mutation bypasses
+  // append()'s dirty mark. The store is the one writer of shards;
+  // callers only say which session changed.
+  //
+  // save() with no id: full synchronous checkpoint of every loaded
+  // session (the pre-2026-11-22 contract). Kept for explicit callers
+  // and tests; no per-turn path uses it, because with N live sessions
+  // it writes N shards and freezes every one of them meanwhile.
+  save(id) {
+    if (id !== undefined) {
+      this.dirty.delete(id);
+      return this.writeShardAsync(id);
+    }
     if (this.saveTimer) {
       try {
         clearTimeout(this.saveTimer);
@@ -99,14 +182,24 @@ export class SessionStore {
       this.saveTimer = null;
     }
     const ids = new Set([...this.dirty, ...this.sessions.keys()]);
-    for (const id of ids) this.writeShard(id);
+    for (const sid of ids) this.writeShard(sid);
     this.dirty.clear();
   }
 
-  // Turn-end flush (serve.js finish() calls this on every turn end —
-  // the debounce window never outlives the turn that filled it).
-  flush() {
-    this.save();
+  // Turn-end flush (serve.js finish() calls this on every turn end
+  // with the turn's session — the debounce window never outlives the
+  // turn that filled it). Other sessions' appends stay on their own
+  // debounce.
+  flush(id) {
+    if (id === undefined) return this.save();
+    return this.save(id);
+  }
+
+  // Debounced write of the sessions append() marked dirty — only those.
+  saveDirty() {
+    const ids = [...this.dirty];
+    this.dirty.clear();
+    for (const id of ids) this.writeShardAsync(id);
   }
 
   scheduleSave() {
@@ -114,7 +207,7 @@ export class SessionStore {
     try {
       this.saveTimer = setTimeout(() => {
         this.saveTimer = null;
-        this.save();
+        this.saveDirty();
       }, 250);
       if (this.saveTimer && typeof this.saveTimer.unref === "function") {
         this.saveTimer.unref();
@@ -263,13 +356,17 @@ export class SessionStore {
       s = { id, messages: [], revert: null, created: Date.now() };
       this.sessions.set(id, s);
       this.known.add(id);
+      // Immediate (not debounced): the harness binding persists this
+      // id before the turn runs — a crash must not lose the creation.
+      // One small file, never the whole journal.
+      this.writeShard(id);
     } else if (s && typeof s === "object" && "approvals" in s) {
       delete s.approvals;
+      this.dirty.add(id);
+      this.scheduleSave();
     }
-    // Immediate (not debounced): the harness binding persists this
-    // id before the turn runs — a crash must not lose the creation.
-    // One small file, never the whole journal.
-    this.writeShard(id);
+    // An existing session is already on disk: rewriting it at every
+    // turn start was one more whole-session write per turn.
     return s;
   }
 
@@ -311,7 +408,7 @@ export class SessionStore {
     // iteration): mark dirty + debounced flush. A crash inside the
     // window loses at most 250ms of tail — the read-time sanitize
     // (not write-time repair) is the load-bearing poison fix, and
-    // every turn end flushes synchronously (serve.js finish()).
+    // every turn end flushes its session (serve.js finish()).
     if (session && session.id) {
       // Alias guard: persist the object the caller actually
       // mutated, never a stale stored twin.

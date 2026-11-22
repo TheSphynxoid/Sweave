@@ -180,7 +180,7 @@ async function runLoopTurn(sessionId, session, body, res, turn, finish, timer, u
     }
     const { output, usage, variantStripped } = await runLoop({
       session,
-      saveSession: () => store.save(),
+      saveSession: () => store.save(session.id),
       store,
       emit,
       body,
@@ -292,7 +292,7 @@ async function runTurn(sessionId, body, res) {
     // end path runs through here AFTER its journal writes (catch
     // sites append-then-finish, never the reverse).
     try {
-      store.flush();
+      store.flush(sessionId);
     } catch {}
   };
 
@@ -834,7 +834,7 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 400, { error: "unknown_message", reason: target });
       }
       session.revert = { to_message: target, exclusive: Boolean(body.before_message), at: Date.now() };
-      store.save();
+      store.save(body.session_id);
       return sendJson(res, 200, { ok: true, to_message: target });
     }
     return sendJson(res, 404, { error: "not_found", reason: url.pathname });
