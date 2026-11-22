@@ -25,6 +25,8 @@ import {
   Check,
   Loader2,
   FolderPlus,
+  Bot,
+  Unlink,
 } from "lucide-react";
 import { api } from "@/api/client";
 import { useApp } from "@/context/AppProvider";
@@ -34,7 +36,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
-import type { ProjectSummary, SessionSummary } from "@/types";
+import type { ConversationSummary, ProjectSummary, SessionSummary } from "@/types";
 
 /** Tree order: each handed-off session right under its origin, one level
  * deeper (recursively); a session whose origin is not listed stays at the
@@ -46,7 +48,8 @@ export function orderSessionsForTree(
   const children = new Map<string, SessionSummary[]>();
   const roots: SessionSummary[] = [];
   for (const s of sessions) {
-    const origin = s.handoff_origin;
+    // A detached sub-session's link is absent for the tree (spec §6).
+    const origin = s.handoff_detached_at ? null : s.handoff_origin;
     if (origin && origin !== s.id && ids.has(origin)) {
       children.set(origin, [...(children.get(origin) ?? []), s]);
     } else {
@@ -433,6 +436,30 @@ function ProjectSessions({
     activeRowRef.current?.scrollIntoView({ block: "nearest" });
   }, [activeSessionId, sessions.length]);
 
+  // Conversation rows load only while a session row is expanded, so the
+  // sidebar's list call stays as cheap as before (spec §3.1).
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const toggleExpanded = (id: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  // Detach: user-only, one-way, quiet (spec §6).
+  const qc = useQueryClient();
+  const [detachTarget, setDetachTarget] = useState<SessionSummary | null>(null);
+  const detach = useMutation({
+    mutationFn: (s: SessionSummary) => api.detachHandoff(s.handoff_of as string),
+    onSuccess: (_out, s) => {
+      setDetachTarget(null);
+      void qc.invalidateQueries({ queryKey: ["sessions", s.project_name] });
+    },
+  });
+  const originName = (s: SessionSummary | null) =>
+    sessions.find((o) => o.id === s?.handoff_origin)?.name ?? "its origin";
+
   return (
     <div className="mt-0.5 space-y-0.5 pb-1">
       {isLoading && (
@@ -443,8 +470,24 @@ function ProjectSessions({
       )}
       {orderSessionsForTree(sessions).map(({ session: s, depth }) => {
         const isActive = activeSessionId === s.id;
+        const isOpen = expanded.has(s.id);
+        const canDetach = depth > 0 && !!s.handoff_of && !s.handoff_detached_at;
         return (
-          <div key={s.id} className="group relative">
+          <div key={s.id}>
+          <div className="group relative">
+            <button
+              type="button"
+              aria-label={`${isOpen ? "Hide" : "Show"} specialists of ${s.name}`}
+              aria-expanded={isOpen}
+              onClick={() => toggleExpanded(s.id)}
+              style={{ left: `${1 + depth}rem` }}
+              className="absolute top-1/2 z-10 grid h-5 w-5 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:text-foreground"
+            >
+              <ChevronRight
+                size={12}
+                className={cn("transition-transform", isOpen && "rotate-90")}
+              />
+            </button>
             <button
               ref={isActive ? activeRowRef : undefined}
               type="button"
@@ -480,9 +523,36 @@ function ProjectSessions({
                 <Trash2 size={13} />
               )}
             </button>
+            {canDetach && (
+              <button
+                type="button"
+                aria-label={`Detach ${s.name}`}
+                onClick={() => setDetachTarget(s)}
+                className="absolute right-7 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
+              >
+                <Unlink size={13} />
+              </button>
+            )}
+          </div>
+          {isOpen && <SessionConversations session={s} depth={depth} />}
           </div>
         );
       })}
+
+      <ConfirmDeleteDialog
+        open={detachTarget !== null}
+        title="Detach this session?"
+        body={`It will stop reporting to ${originName(detachTarget)}. This can't be undone.`}
+        confirmLabel="Detach"
+        pending={detach.isPending}
+        onOpenChange={(open) => {
+          if (!open) setDetachTarget(null);
+        }}
+        onConfirm={() => {
+          if (detachTarget) detach.mutate(detachTarget);
+        }}
+        testId="confirm-detach-session-dialog"
+      />
 
       {creating ? (
         <div className="space-y-1 pl-9 pr-2 pt-1">
@@ -517,6 +587,75 @@ function ProjectSessions({
           New session
         </button>
       )}
+    </div>
+  );
+}
+
+/** The specialists' conversations of one session, keyed by engine session
+ * id (never the specialist's name; spec §3.2). Fetched while expanded. */
+export function SessionConversations({
+  session,
+  depth,
+  onPopOut,
+}: {
+  session: SessionSummary;
+  depth: number;
+  onPopOut?: (c: ConversationSummary) => void;
+}) {
+  const navigate = useNavigate();
+  const { data, isLoading } = useQuery({
+    queryKey: ["conversations", session.id],
+    queryFn: () => api.listConversations(session.id),
+  });
+  const indent = { paddingLeft: `${3.25 + depth}rem` };
+  if (isLoading) {
+    return (
+      <p className="py-1 text-xs text-muted-foreground" style={indent}>
+        Loading…
+      </p>
+    );
+  }
+  if (!data || data.length === 0) {
+    return (
+      <p className="py-1 text-xs text-muted-foreground" style={indent}>
+        No specialists yet
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-0.5">
+      {data.map((c) => (
+        <div key={c.conversation_id} className="group relative">
+          <button
+            type="button"
+            data-testid={`conversation-row-${c.conversation_id}`}
+            onClick={() =>
+              navigate(
+                `/chat/${encodeURIComponent(session.id)}/conversations/${encodeURIComponent(c.conversation_id)}`,
+              )
+            }
+            style={indent}
+            className="flex w-full items-center gap-2 rounded-md py-1 pr-8 text-left text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <Bot size={12} className="shrink-0" />
+            <span className="flex-1 truncate">
+              {c.agent}
+              {c.earlier ? " (earlier)" : ""}
+            </span>
+            <span className="shrink-0 text-[10px] uppercase tracking-wide">{c.latest_status}</span>
+          </button>
+          {onPopOut && (
+            <button
+              type="button"
+              aria-label={`Pop out ${c.agent}`}
+              onClick={() => onPopOut(c)}
+              className="absolute right-1.5 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
+            >
+              <ChevronRight size={12} />
+            </button>
+          )}
+        </div>
+      ))}
     </div>
   );
 }
