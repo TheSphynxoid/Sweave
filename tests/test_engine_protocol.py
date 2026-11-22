@@ -265,3 +265,23 @@ def test_revert_missing_field_is_named():
         validate_revert_request({"session_id": "eng_test_001"})
     with pytest.raises(ValueError, match="missing:session_id"):
         validate_revert_request({"to_message": "msg_42"})
+
+
+def test_engine_sidecar_declares_the_same_protocol_version():
+    """serve.js carries a literal projection of PROTOCOL_VERSION.
+
+    One owner (protocol.py), one projection (serve.js), the agreement
+    asserted here without spawning node. The engine used to read
+    ``SWEAVE_ENGINE_PROTOCOL_VERSION`` from the environment first, so it
+    could be told to report a version it does not speak.
+    """
+    import re
+    from pathlib import Path
+
+    serve = (
+        Path(__file__).resolve().parent.parent / "sweave-engine" / "src" / "serve.js"
+    ).read_text(encoding="utf-8")
+    m = re.search(r'^const PROTOCOL_VERSION = "([^"]+)";$', serve, re.M)
+    assert m, "serve.js must declare PROTOCOL_VERSION as a plain string literal"
+    assert m.group(1) == PROTOCOL_VERSION
+    assert "SWEAVE_ENGINE_PROTOCOL_VERSION" not in serve

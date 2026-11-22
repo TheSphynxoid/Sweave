@@ -24,7 +24,10 @@ import {
 } from "./messages.js";
 import { extractReasoningDelta, historyToProviderMessages, needsLoop, runLoop } from "./loop.js";
 
-const PROTOCOL_VERSION = process.env.SWEAVE_ENGINE_PROTOCOL_VERSION || "4";
+// Owner: sweave/engine/protocol.py PROTOCOL_VERSION. This literal is its
+// projection; tests/test_engine_protocol.py asserts they agree. No env
+// override: an engine must not be able to report a version it does not speak.
+const PROTOCOL_VERSION = "4";
 const VERSION_HEADER = "X-Sweave-Engine-Protocol";
 
 // Sidecar part version (versioning ruling 2026-09-20): read once at
