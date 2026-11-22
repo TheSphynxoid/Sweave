@@ -263,3 +263,17 @@ def fake_worktree_manager_factory(root: Path | None = None):
         return _FakeWorktrees()
 
     return _factory, calls
+
+
+def pytest_collection_modifyitems(config, items):
+    """Stamp each test with its tier marker (see ``tests/tiers.py``).
+
+    An explicit tier marker on the test wins over its file's tier.
+    """
+    from tests.tiers import TIERS, tier_for
+
+    for item in items:
+        if any(item.get_closest_marker(t) for t in TIERS):
+            continue
+        module = item.module.__name__.rsplit(".", 1)[-1] if item.module else ""
+        item.add_marker(getattr(pytest.mark, tier_for(module)))

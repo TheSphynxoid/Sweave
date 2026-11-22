@@ -279,13 +279,24 @@ python stop_server.py                   # ditto
 python run.py --check                   # 14 endpoint tests (SPA mounted from sweave-web/dist)
 cd sweave-web && npm test                # vitest unit suite (504 tests / 58 files; design + chat + tree)
 cd sweave-web && npm run test:e2e        # Playwright e2e (CI gate; needs chromium binary)
-python -m pytest tests/ -q               # 1526 tests; the source of truth for logic
+python -m pytest tests -n auto -q        # default: unit + integration, parallel (~1804 tests, ~80s)
+python -m pytest tests -n auto -m unit   # fast tier only (~1213 tests, ~35s)
+python -m pytest tests -n auto -m web    # the 13 npm-shelling tests the default skips
+cd sweave-engine && npm test             # engine node:test suite
 ruff check .                             # 0 errors as of 2026-09-27 — keep it that way
 ```
 `ruff` is not on the active interpreter's path: the binary lives at
 `C:\Users\user\AppData\Local\Programs\Python\Python312\Scripts\ruff.exe` (the repo
 runs Python 3.14). `mypy` is NOT installed, so `[tool.mypy] strict = true` is
 unenforced — do not claim type-clean.
+
+Test tiers (`tests/tiers.py`, stamped by `tests/conftest.py`): `unit` is the
+default for any file; a file that spawns git, node, npm, a subprocess or the
+sidecar goes in `INTEGRATION_FILES`; npm-shelling files go in `WEB_FILES`, which
+the default run skips (`addopts` in `pyproject.toml`). The suite runs in parallel
+under `pytest-xdist`, so a new test must not assert a wall-clock margin (use a
+barrier or an injected clock) and must not race a real background job (see
+`tests/jobs.py`). Single-file debugging: drop `-n auto`.
 
 Two traps that make a green-looking gate lie, both written up in
 `docs/GOTCHAS.md`: (1) an **unhandled** error fails `npm test` with exit 1 even

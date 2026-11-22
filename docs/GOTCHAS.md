@@ -1772,12 +1772,10 @@ writes, or subprocess env in the engine.
 
 ## Running the gates in this environment (2026-10-09)
 
-1. **The full pytest suite takes ~14-15 minutes and a direct long
-   run gets killed** by the shell harness mid-run
-   (`Unknown: ChildProcess.kill`, twice reproduced). Run it through
-   an isolated subprocess wrapper instead:
-   `python -c "import subprocess,sys; r=subprocess.run([sys.executable,'-m','pytest','tests/','-q','--tb=no'],capture_output=True,text=True)"`.
-   Single-file runs are unaffected (fast, fine directly).
+1. **Run the suite in parallel** (2026-11-22): `python -m pytest tests -n auto
+   -q` takes ~80s (serial was 11-15 minutes, long enough that a direct run
+   used to get killed by the shell harness mid-run). Tiers and commands are
+   in AGENTS.md "Running & testing".
 2. **The `.sweave` snapshot store contains full repo copies**
    (`snap_*/files/...`) and prunes nothing by name: a repo-wide
    scan/grep that only prunes `.git`/`.worktrees`/`node_modules`
@@ -1785,6 +1783,24 @@ writes, or subprocess env in the engine.
    they were source. Prune `.sweave` in any repo-wide scan. A
    scan timeout on this repo is the snapshot store until proven
    otherwise (C1: it was, twice, in the de-slop session).
+
+3. **Parallel workers turn timing assumptions into flakes** (2026-11-22).
+   Three tests failed under `-n auto` and never alone, each for a real reason
+   rather than "the machine" (C1):
+   - a wall-clock bound (`elapsed < 0.18s` for two 0.1s sleeps) missed under
+     CPU load. Prove concurrency with a barrier both sides must reach (see
+     `test_different_keys_run_in_parallel`), never with a time margin. One
+     such bound (`< 0.5s`) was also too loose to catch the serial case it
+     guarded.
+   - "specialist busy" tests raced the real background `JobRunner._run`, which
+     fails fast in a temp home (no git repo) and releases the reservation.
+     Park it with `tests.jobs.park_background_jobs` so the test owns when the
+     delegation settles.
+   - a time-window rule tested by waiting out the window (the engine burst
+     rule: 120s of real bash timeout). The loop takes `loopCtx.now`; drive the
+     window with a fake clock (`sweave-engine/test/burst-rule.test.mjs`).
+   Test fakes must also behave like the real thing: a fake process whose
+   `wait()` kept hanging after `kill()` cost a test 30s per run.
 
 ## Session handoff (2026-11-05)
 

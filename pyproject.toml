@@ -38,6 +38,7 @@ dev = [
     "pytest>=8.2",
     "pytest-asyncio>=0.23",
     "pytest-cov>=5.0",
+    "pytest-xdist>=3.6",
     "ruff>=0.5",
     "mypy>=1.10",
     "pre-commit>=3.7",
@@ -70,3 +71,11 @@ strict = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# Tiers (tests/tiers.py). The web tier repeats the sweave-web npm gate, so
+# the default run skips it; `-m web` (a later -m wins) runs it.
+addopts = "-m 'not web'"
+markers = [
+    "unit: in-process, no git/node/npm/subprocess (the default tier)",
+    "integration: real git, Node sidecar, subprocess or process boundary",
+    "web: shells the sweave-web npm toolchain (vitest, build, tsc, e2e)",
+]

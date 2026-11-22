@@ -981,6 +981,7 @@ runtimes). Every adoption gets recorded here.
 | Chain cost budgets | `tiktoken` | token counting for per-chain budget enforcement (approximate for non-OpenAI BPE — fine for budgets) | M1.6 |
 | 3-way merge simulation | `merge3` | diff3 merge without touching git — resolution-queue payload + Stage-0 overlap checks | R2 |
 | Harness tests w/o live opencode | `respx` | httpx mocking; test spawn/send logic deterministically | M1 tests |
+| Parallel test runs | `pytest-xdist` (MIT, pytest-dev) | the suite went from 11m17s serial to ~80s on 16 cores (2026-11-22); dev-only, no runtime footprint, no loop ownership | test tiers (`tests/tiers.py`) |
 | MCP server SDK | `mcp` (modelcontextprotocol python SDK) | official SDK for the sweave defer/list_specialists stdio server the orchestrator's opencode session calls (M1.6) — MIT, small, no loop ownership | M1.6 |
 | UI fonts (Inter + JetBrains Mono) | `@fontsource-variable/inter` + `@fontsource-variable/jetbrains-mono` (npm, MIT packages; OFL font data) | self-hosted variable woff2, `font-display: swap` + unicode-range subsets, system stacks stay as fallback so first paint never blocks; no CDN, offline-friendly | 2026-09-13 |
 
