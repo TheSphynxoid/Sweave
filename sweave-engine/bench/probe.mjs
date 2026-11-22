@@ -10,6 +10,7 @@
  * per-turn writes are async and do not show here).
  */
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 
@@ -32,8 +33,20 @@ fs.writeFileSync = function benchWriteFileSync(file, data, ...rest) {
     saves.maxBytes = Math.max(saves.maxBytes, bytes);
   }
 };
-// serve.js/sessions.js use named ESM imports of node:fs; this pushes
-// the patched function into those live bindings.
+// The store's per-turn writes are async (node:fs/promises writeFile):
+// counted, not timed (they do not block).
+let asyncSaves = { count: 0, bytes: 0 };
+const realWriteAsync = fsp.writeFile;
+fsp.writeFile = function benchWriteFile(file, data, ...rest) {
+  if (typeof file === "string" && file.endsWith(".tmp")) {
+    asyncSaves.count += 1;
+    asyncSaves.bytes += typeof data === "string" ? Buffer.byteLength(data) : data?.length || 0;
+  }
+  return realWriteAsync.call(this, file, data, ...rest);
+};
+// serve.js/sessions.js use named ESM imports of node:fs and
+// node:fs/promises; this pushes the patched functions into those
+// live bindings.
 syncBuiltinESMExports();
 
 // CPU profile (BENCH_CPU_PROF=<file>): profile from start; the bench
@@ -64,8 +77,10 @@ setInterval(() => {
     loopP99: loop.percentile(99) / 1e6,
     loopMax: loop.max / 1e6,
     saves,
+    asyncSaves,
   };
   process.stderr.write(`BENCH_PROBE ${JSON.stringify(line)}\n`);
   loop.reset();
   saves = { count: 0, totalMs: 0, maxMs: 0, maxBytes: 0 };
+  asyncSaves = { count: 0, bytes: 0 };
 }, 1000).unref();

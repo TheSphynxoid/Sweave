@@ -95,7 +95,8 @@ function readJson(req) {
 // ---------- fake provider ----------
 // Session identity rides in the prompt: "[bench sid=<id> mode=<tool|defer|chat>]".
 const TAG = /\[bench sid=([\w-]+) mode=(\w+)\]/;
-const providerLog = new Map(); // sid -> { firstReq, deferEmitted }
+const providerLog = new Map(); // sid -> { firstReq, deferEmitted, streamMs }
+const reqStats = { count: 0, bytes: 0 }; // provider requests in the current size
 
 function textFrame(t) {
   return JSON.stringify({ choices: [{ delta: { content: t } }] });
@@ -129,6 +130,8 @@ const fakeProvider = http.createServer(async (req, res) => {
     res.writeHead(400).end();
     return;
   }
+  reqStats.count += 1;
+  reqStats.bytes += Number(req.headers["content-length"]) || 0;
   const msgs = Array.isArray(body.messages) ? body.messages : [];
   const userText = msgs
     .filter((m) => m.role === "user")
@@ -318,6 +321,10 @@ function summarizeProbes(probes, t0, t1, baselineRss) {
     peakRssMb: mb(peakRss),
     rssPerSessionKb: null,
     saves: { count: saves.count, totalMs: r1(saves.totalMs), maxMs: r1(saves.maxMs), maxKb: Math.round(saves.maxBytes / 1024) },
+    asyncSaves: win.reduce(
+      (a, p) => ({ count: a.count + (p.asyncSaves?.count || 0), bytes: a.bytes + (p.asyncSaves?.bytes || 0) }),
+      { count: 0, bytes: 0 },
+    ),
     _peakRss: peakRss,
   };
 }
@@ -350,6 +357,8 @@ async function withRig(fn) {
 
 async function scenarioA(rig, n) {
   providerLog.clear();
+  reqStats.count = 0;
+  reqStats.bytes = 0;
   const eng = await startEngine(rig.fakePort, rig.orchPort);
   try {
     await sleep(1200); // one idle probe window for the baseline
@@ -403,6 +412,10 @@ async function scenarioA(rig, n) {
       peakRssMb: p.peakRssMb,
       rssPerSessionKb: Math.round((p._peakRss - baselineRss) / 1024 / n),
       saves: p.saves,
+      asyncSavesPerTurn: r1(p.asyncSaves.count / (n * TURNS)),
+      asyncSaveAvgKb: p.asyncSaves.count ? Math.round(p.asyncSaves.bytes / p.asyncSaves.count / 1024) : 0,
+      providerRequests: reqStats.count,
+      requestAvgKb: reqStats.count ? Math.round(reqStats.bytes / reqStats.count / 1024) : 0,
       engineStderr: eng.otherErr.slice(0, 5),
     };
   } finally {
@@ -412,6 +425,8 @@ async function scenarioA(rig, n) {
 
 async function scenarioB(rig, m) {
   providerLog.clear();
+  reqStats.count = 0;
+  reqStats.bytes = 0;
   const eng = await startEngine(rig.fakePort, rig.orchPort);
   const orchRecv = new Map(); // parent sid -> t
   const targetRuns = [];
@@ -492,7 +507,8 @@ function printA(r) {
   console.log(
     `A n=${String(r.sessions).padStart(4)}  failed=${r.failed}  turn p50/p95=${r.turnP50Ms}/${r.turnP95Ms}ms  engine share p50/p95/max=${r.engineShareP50Ms}/${r.engineShareP95Ms}/${r.engineShareMaxMs}ms` +
       `  loop p99/max=${r.loopP99Ms}/${r.loopMaxMs}ms (idle ${r.idleLoopP99Ms})  health p99=${r.healthP99Ms}ms` +
-      `  rss=${r.peakRssMb}MB (~${r.rssPerSessionKb}KB/session)  sync saves=${r.saves.count} max ${r.saves.maxMs}ms/${r.saves.maxKb}KB`,
+      `  rss=${r.peakRssMb}MB (~${r.rssPerSessionKb}KB/session)  sync saves=${r.saves.count} max ${r.saves.maxMs}ms/${r.saves.maxKb}KB` +
+      `  async saves/turn=${r.asyncSavesPerTurn} avg ${r.asyncSaveAvgKb}KB  requests=${r.providerRequests} avg ${r.requestAvgKb}KB`,
   );
   if (r.firstError) console.log(`    first error: ${r.firstError}`);
 }
