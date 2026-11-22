@@ -732,19 +732,19 @@ class ChatLoop:
             turn_ids,
             Path(direct_worktree) if direct_worktree else None,
         )
-        snapshot_store = WorktreeSnapshotStore(project_dir)
+        # The redo target is the selected backend's (3b.2): under Phase B it
+        # is written to and read from the log, never the copy store.
+        backend = self._worktree_backend_for(project_dir)
         for pair in pairs:
             current_id: str | None = None
             worktree_path = Path(pair["worktree_path"])
             if worktree_path.exists():
-                current = await snapshot_store.acapture(
+                current_id = await backend.capture_current(
                     session_id=session_id,
                     turn_id=f"{turn_id}:undo-current",
                     worktree_path=worktree_path,
-                    phase="undo_current",
                     branch=pair.get("branch") or None,
                 )
-                current_id = str(current["snapshot_id"])
             pair["current"] = current_id
             pair["redo"] = current_id or pair["after"]
             pair["allow_missing"] = not worktree_path.exists()

@@ -99,6 +99,17 @@ class WorktreeBackend(Protocol):
         self, state_id: str, *, expected_state_id: str | None,
     ) -> None: ...
 
+    async def capture_current(
+        self, *, session_id: str, turn_id: str, worktree_path: Path,
+        branch: str | None,
+    ) -> str:
+        """Record the worktree as it is now (an undo's redo target)."""
+
+
+#: The refusal for a pair aimed at the main checkout. Error text is part of
+#: the contract: it is the copy store's message, byte for byte.
+MAIN_CHECKOUT_PROTECTED = "The main project checkout is protected"
+
 
 class SnapshotStoreBackend:
     """The Phase A backend: the copy-based ledger in ``workspace/snapshots.py``.
@@ -168,6 +179,19 @@ class SnapshotStoreBackend:
             )
         except SnapshotRestoreConflict as exc:
             raise UndoConflict(str(exc)) from exc
+
+    async def capture_current(
+        self, *, session_id: str, turn_id: str, worktree_path: Path,
+        branch: str | None,
+    ) -> str:
+        manifest = await self.store.acapture(
+            session_id=session_id,
+            turn_id=turn_id,
+            worktree_path=worktree_path,
+            phase="undo_current",
+            branch=branch,
+        )
+        return str(manifest["snapshot_id"])
 
 
 class RollbackTransaction:
@@ -348,8 +372,19 @@ class RollbackTransaction:
         store: WorktreeBackend,
         pair: dict[str, Any],
         direction: str,
+        project_dir: Path | None = None,
     ) -> None:
-        """Restore (or remove/recreate) ONE worktree of the transaction."""
+        """Restore (or remove/recreate) ONE worktree of the transaction.
+
+        The main-checkout protect lives HERE, once, for every backend (3b.2):
+        a pair aimed at the project's own checkout is refused before any
+        backend is called. The copy store keeps its own check until Step 4
+        deletes it; this one is the owner.
+        """
+        if project_dir is not None and (
+            Path(pair["worktree_path"]).resolve() == Path(project_dir).resolve()
+        ):
+            raise UndoConflict(MAIN_CHECKOUT_PROTECTED)
         if pair.get("action") == "remove":
             if direction == "undo":
                 await store.remove(
@@ -404,7 +439,7 @@ class RollbackTransaction:
                 # checked as it is reached. Drift here is the crash window's
                 # human edit: refuse, never repair.
                 self.validate(project_dir, [pair], direction)
-            await self._apply_pair(store, pair, direction)
+            await self._apply_pair(store, pair, direction, project_dir)
             applied += 1
             self._advance_cursor(session, index + 1)
         return applied
