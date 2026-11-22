@@ -758,12 +758,22 @@ export interface ConversationTask {
   placement: "exact" | "approximate" | "unplaced";
 }
 
+/** One block as `render_transcript_blocks` serves it: keyed by the
+ * engine's `user_message_id`, with no `id`/`role` (the view adds those). */
+export interface ConversationBlock
+  extends Omit<TranscriptBlock, "id" | "role" | "tools"> {
+  user_message_id?: string | null;
+  tools?: TranscriptBlock["tools"];
+  failed?: boolean;
+  error?: string | null;
+}
+
 export interface Conversation {
   conversation_id: string;
   agent: string;
   harness: ConversationSummary["harness"];
   transcript_available: boolean;
-  blocks: TranscriptBlock[];
+  blocks: ConversationBlock[];
   tasks: ConversationTask[];
 }
 

@@ -28,6 +28,7 @@ import { MemoryPage } from "@/pages/Memory";
 import { AgentsPage } from "@/pages/Agents";
 import { SettingsPage } from "@/pages/Settings";
 import { DelegationDetailPage } from "@/pages/DelegationDetail";
+import { ConversationPage } from "@/pages/conversation/ConversationView";
 import { NotFoundPage } from "@/pages/NotFound";
 import { ThemeProvider } from "@/lib/theme/ThemeProvider";
 import { ChatLab } from "@/dev/chat-lab/ChatLab";
@@ -64,6 +65,14 @@ export default function App() {
                        :sessionId param keeps each tab's viewed
                        session local to its URL (2026-09-17). */}
                   <Route index element={<Navigate to="/chat" replace />} />
+                  <Route
+                    path="chat/:sessionId/conversations/:conversationId"
+                    element={
+                      <RouteErrorBoundary label="Conversation">
+                        <ConversationPage />
+                      </RouteErrorBoundary>
+                    }
+                  />
                   <Route
                     path="chat/:sessionId?"
                     element={

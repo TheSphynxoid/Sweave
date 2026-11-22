@@ -360,7 +360,7 @@ export function FrozenStateNotice() {
   );
 }
 
-function TranscriptBlockView({ block }: { block: TranscriptBlock }) {
+export function TranscriptBlockView({ block }: { block: TranscriptBlock }) {
   return (
     <li data-testid={`transcript-block-${block.id}`} className="rounded-lg border border-border/60 bg-card/60 p-2.5">
       <div className="flex items-center gap-2 pb-1.5">
