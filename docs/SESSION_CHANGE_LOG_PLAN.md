@@ -740,7 +740,7 @@ able to tell which store it is driving, or the day the log backs it every
 `pair[...]` lookup becomes a place that only works for one of them.
 `_worktree_backend_for` is the single reader decision.
 
-**Step 3b — Apply over the log (DETAILED 2026-11-22, NOT STARTED).** The
+**Step 3b — Apply over the log (DONE 2026-11-22, `787dd9c`..`0183fca`; close below).** The
 paragraph that stood here listed what was owed; the planning round below turns
 it into steps. Est. **~1.5 sessions, four commits.**
 
@@ -961,6 +961,70 @@ imports it lazily, as it does the copy store.
      nothing for unchanged files. A one-time cost per project, not per turn.
    - `reconcile` across a raw and a non-raw row is incomplete (the trees are
      not comparable), which only happens at the upgrade boundary.
+
+##### Step 3b close — DONE (2026-11-22)
+
+Four step commits plus the ruling-7 docs commit (`6a94806`), in plan order:
+3b.1 `787dd9c` (raw capture, `index_tree`, child rows, per-worktree
+readiness/boundary), 3b.2 `cf5a272` (`capture_current` on the seam, the
+main-checkout protect in `_apply_pair`), 3b.3 `5470bd8` (`ChangeLogBackend` +
+dispatch), 3b.4 `0183fca` (Phase B writers + the end-to-end gate). Gates:
+pytest **1874**, ruff 0, `run.py --check` 14/14. No project is in Phase B
+in production (non-goal held): nothing sets a phase switch except tests.
+
+What the gates showed, beyond the plan's own list:
+
+- The 15 apply-cursor/session-undo tests run over **both** backends
+  (`tests/undo_backends.py`). The first parametrised run passed on the log
+  variant **before the dispatch existed** — the copy store was answering,
+  because the shared fixture fills both stores. A `log` variant now fails if
+  the copy store is ever *selected* (`forbid_copy_store`), which turned 9 of
+  them red until the dispatch landed. GOTCHAS records the pattern.
+- The byte-exact restore test and the staged-and-modified test were each
+  falsified by breaking the code (raw flags off; index restore skipped) and
+  watched fail before being accepted.
+
+Executor deviations, each justified (one amendment block, per the method):
+
+1. **Ruling 7 (user, above)** — found by this step's audit before any code;
+   it changed 3b.1's capture, not just 3b.3's restore.
+2. **The dispatch moved from 3b.4 into 3b.3**, so the parametrised suites
+   drive the real phase switch instead of a monkeypatched selector. One
+   method; nothing in production is in Phase B, so landing it a step early
+   changed no behaviour.
+3. **`state_id` hashes `captured_at` too** — `(session, turn, phase,
+   worktree)` repeats for the redo capture (`<turn>:undo-current`) on an undo
+   after a redo, and two different states must not share an id. Still a
+   function of the row alone, so no migration. The session id is a readable
+   prefix (`cl1:<session>:<hash>`) so a lookup reads one log.
+4. **`matches` compares tree + HEAD + `index_tree`**, not the tree alone: the
+   copy store's fingerprint covers HEAD and the staged diff, and a tree-only
+   match would call a worktree whose branch moved "unchanged".
+5. **Phase B writers (3b.4).** §Authority handoff makes the copy store
+   read-only legacy under Phase B, and the gate requires no copy-store files,
+   so the writers consult the same switch: a Direct turn's guarding
+   before-capture is the log's (`_capture_authoritative_change`; a row that
+   is not restorable refuses the turn, the role the copy store's capture had),
+   the after row stays in the turn's `finally`, and a child's capture is the
+   log's and fails the step on an unrestorable row. This also answers the
+   PROJECT_STATE note "make capture failures visible before anything reads
+   the change log" for the before boundary; an after boundary that fails is
+   an explicit incomplete row, which undo reports as incomplete.
+6. **`known_boundaries` is 3-tuples only** (`(turn, phase, worktree)`), and
+   only raw rows count — no 2-tuple compatibility form, because a coarse key
+   is exactly the blind spot finding 2 named. Three readiness tests were
+   edited for the wider key (allowed by 3b.1's gate).
+7. **The project is found by its directory** for the switch
+   (`ChatLoop._authoritative_change_log`); a directory that is no project's,
+   or more than one project's, stays on Phase A. Step 4's operator should
+   refuse to flip a project whose path another project shares.
+
+Known costs and limits carried forward: `list_for_turn` is O(sessions) per
+undo (recorded, not indexed); the first raw capture per project stores CRLF
+text once (1.57 MB / 1.8 s on this repo); a repo with
+`$GIT_COMMON_DIR/info/attributes` records incomplete rows and so cannot reach
+readiness; a sha256 repo fails the raw capture (empty-tree id) and records
+incomplete rows — fail closed in both cases.
 
 **Step 4 — Retire the copy store (1 session).** `WorktreeSnapshotStore`'s
 file copying, the byte caps, `excluded_files`, and the byte-budget machinery

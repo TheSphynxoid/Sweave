@@ -2471,11 +2471,21 @@ files the uncommitted security pass touched:
   DEFAULTS for turn timeout/retries/harness; a typo in `config.yaml` invisibly
   changes turn behavior. Fix after the security pass commits: keep the
   fallback, log a warning.
+- ✅ **Change-log Step 3b SHIPPED (2026-11-22)**: undo/redo over the log
+  (`ChangeLogBackend`, phase-selected), raw capture (ruling 7 — a normalized
+  capture rewrote LF/mixed files as CRLF on restore), the real index recorded
+  (ruling 6), child worktrees in the log, per-worktree readiness. No project
+  is in Phase B. Step 4 next. Close: `docs/SESSION_CHANGE_LOG_PLAN.md`
+  "Step 3b close". Pytest 1874.
 - **Becomes a defect at Phase B (4):** change-log/snapshot capture swallows
   (`chat/loop.py:3252/2088/2179/2238`) — harmless now (Phase A records-only,
   nothing reads the log), but once the readiness query reads the change log a
   silently-failed capture corrupts readiness. **Phase-B precondition: make
   capture failures visible before anything reads the change log.**
+  *(2026-11-22, 3b.4: under Phase B the before boundary is now the turn's
+  guard — a failed capture refuses the turn — and a failed after boundary is
+  an explicit incomplete row. The Phase A passenger swallows stand until
+  Step 4.)*
 
 ### Where M1 stands next (post-M1.3, rulings locked 2026-08-30) — SUPERSEDED
 - ~~**Next plan of record**: `docs/M1_4_5_PLAN.md`~~ — **stale as of 2026-09-27.**
