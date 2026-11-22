@@ -40,8 +40,8 @@ def test_v13_record_loads_as_v14_with_null_handoff_fields():
             "updated_at": "2026-11-01T10:00:00",
         }
     )
-    assert SCHEMA_VERSION == 14
-    assert d.schema_version == 14
+    assert SCHEMA_VERSION == 15
+    assert d.schema_version == 15
     assert d.target_session_id is None
     assert d.report is None
     assert d.report_seen_at is None
@@ -128,7 +128,7 @@ def _session_dict(**extra) -> dict:
 
 def test_v2_session_loads_with_handoff_of_none():
     s = Session.from_dict(_session_dict(schema_version=2))
-    assert SESSION_SCHEMA_VERSION == 3
+    assert SESSION_SCHEMA_VERSION == 4
     assert s.handoff_of is None
     assert s.handoff_policy is None
 

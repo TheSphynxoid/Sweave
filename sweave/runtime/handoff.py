@@ -58,7 +58,7 @@ def resolve_handoff_policy(
 
 @dataclass
 class HandoffOutcome:
-    status: Literal["queued", "escalated", "reported", "rejected"]
+    status: Literal["queued", "escalated", "reported", "rejected", "detached"]
     delegation_id: str | None = None
     target_session_id: str | None = None
     reason: str | None = None
@@ -255,6 +255,8 @@ class HandoffService:
             return _rejected("unknown handoff")
         store, rec = found
         tid = rec.target_session_id
+        if rec.detached_at is not None:
+            return _rejected("this session was detached", delegation_id)
         if rec.report is not None:
             return _rejected("already reported", delegation_id)
         if rec.status != "running":
@@ -349,6 +351,57 @@ class HandoffService:
                 break
             return rec.parent_session_id
         return f"rejected: only the orchestrator can {verb}"
+
+    async def detach(self, delegation_id: str) -> HandoffOutcome:
+        """Cut a launched handoff's link to its origin, quietly.
+
+        The user's explicit decision, so nothing is sent to the origin: no
+        system message, no ``handoff.reported``, no what's-new block. The link
+        fields stay (so "why is this session top-level" stays answerable);
+        ``detached_at`` on the record and the session is the one later write a
+        link allows, and every reader treats a detached link as absent. A
+        running handoff closes as ``done`` with no report; a reported one keeps
+        its status. Idempotent.
+        """
+        found = await self._find(delegation_id)
+        if found is None:
+            return _rejected("unknown handoff")
+        store, rec = found
+        if rec.detached_at is not None:
+            return HandoffOutcome("detached", delegation_id, rec.target_session_id, None)
+        if not rec.target_session_id:
+            return _rejected("not launched", delegation_id)
+        if rec.status == "failed":
+            return _rejected("already closed", delegation_id)
+        now = datetime.now()
+        fields: dict[str, Any] = {"detached_at": now}
+        if rec.status == "running":
+            fields.update(status="done", completed_at=now)
+        won = await store.update_if(
+            delegation_id,
+            lambda r: r.detached_at is None
+            and bool(r.target_session_id)
+            and r.status != "failed",
+            **fields,
+        )
+        if won is None:  # a racing detach (or a close) got there first
+            again = store.get(delegation_id)
+            if again is not None and again.detached_at is not None:
+                return HandoffOutcome("detached", delegation_id, again.target_session_id, None)
+            return _rejected("already closed", delegation_id)
+        target = self._pm.get_session_meta(rec.target_session_id)
+        if target is not None:
+            target.handoff_detached_at = now
+            self._pm.save_session(target)
+        await self._publish(
+            "session.detached",
+            {
+                "project_name": target.project_name if target is not None else None,
+                "id": rec.target_session_id,
+                "origin_id": rec.parent_session_id,
+            },
+        )
+        return HandoffOutcome("detached", delegation_id, rec.target_session_id, None)
 
     async def abandon(self, delegation_id: str, reason: str) -> None:
         found = await self._find(delegation_id)
@@ -485,7 +538,7 @@ class HandoffService:
         if found is None:
             return None
         _, rec = found
-        if rec.report is not None or rec.status != "running":
+        if rec.detached_at is not None or rec.report is not None or rec.status != "running":
             return None
         return self._pm.get_session_meta(rec.parent_session_id or "")
 
@@ -519,7 +572,11 @@ class HandoffService:
                         "origin_exists": origin is not None,
                         "suggested_summary": self._last_assistant_text(session_id),
                     }
-                elif rec.parent_session_id == session_id and not rec.archived:
+                elif (
+                    rec.parent_session_id == session_id
+                    and not rec.archived
+                    and rec.detached_at is None
+                ):
                     target = rec.target_session_id
                     outgoing.append(
                         {

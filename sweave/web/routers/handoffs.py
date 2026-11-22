@@ -107,6 +107,19 @@ async def report_handoff(
     return {"delegation_id": delegation_id, "status": out.status}
 
 
+@router.post("/api/handoffs/{delegation_id}/detach")
+async def detach_handoff(delegation_id: str, state: AppState = Depends(get_state)):
+    """Cut the target session's link to its origin (user only, one-way, quiet)."""
+    out = await _service(state).detach(delegation_id)
+    if out.status == "rejected":
+        raise HTTPException(409, out.reason)
+    return {
+        "outcome": out.status,
+        "delegation_id": delegation_id,
+        "target_session_id": out.target_session_id,
+    }
+
+
 @router.post("/api/handoffs/{delegation_id}/cancel")
 async def cancel_handoff(delegation_id: str, state: AppState = Depends(get_state)):
     await _service(state).abandon(delegation_id, "cancelled by user")

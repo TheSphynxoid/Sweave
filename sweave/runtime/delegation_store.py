@@ -51,6 +51,9 @@ Schema history
   structured :class:`HandoffReport` it sends back) and
   ``report_seen_at`` (when the source session first saw it); None for
   pre-change records.
+* **v15** (session tree): adds ``detached_at`` (when the user detached a
+  handoff's target session; written once by ``HandoffService.detach``);
+  None for pre-change records.
 """
 
 from __future__ import annotations
@@ -71,7 +74,7 @@ from sweave.runtime.locking import atomic_write_json
 logger = logging.getLogger(__name__)
 
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 SCHEMA_VERSION_PREP = 1  # M1.prep records
 SCHEMA_VERSION_V2 = 2  # M1.1 records
 SCHEMA_VERSION_V3 = 3  # M1.6 records
@@ -86,6 +89,7 @@ SCHEMA_VERSION_V11 = 11  # per-specialist worktree policy (worktree_owned)
 SCHEMA_VERSION_V12 = 12  # M2.2 records (verdict)
 SCHEMA_VERSION_V13 = 13  # M2.2 follow-up records (fix_of + fix_round)
 SCHEMA_VERSION_V14 = 14  # session handoff records (target_session_id + report)
+SCHEMA_VERSION_V15 = 15  # session tree records (detached_at)
 
 # Status transitions (closed set; JobRunner enforces them):
 #   queued   -> running
@@ -472,12 +476,15 @@ class Delegation:
     target_session_id: str | None = None
     report: HandoffReport | None = None
     report_seen_at: datetime | None = None
+    # Session tree: when the user detached the target session. The one
+    # later write a handoff link allows; HandoffService is its only writer.
+    detached_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         for k in (
             "created_at", "updated_at", "started_at", "completed_at", "archived_at",
-            "report_seen_at",
+            "report_seen_at", "detached_at",
         ):
             if d[k] is not None:
                 d[k] = d[k].isoformat()
@@ -519,8 +526,10 @@ class Delegation:
             d = _migrate_v11_to_v12(d)
         if schema_version < SCHEMA_VERSION_V13:
             d = _migrate_v12_to_v13(d)
-        if schema_version < SCHEMA_VERSION:
+        if schema_version < SCHEMA_VERSION_V14:
             d = _migrate_v13_to_v14(d)
+        if schema_version < SCHEMA_VERSION:
+            d = _migrate_v14_to_v15(d)
         # Always normalise to the current version on the record. The
         # migration step brings the field set up; this stamps the
         # version so the in-memory object matches what a fresh record
@@ -530,7 +539,7 @@ class Delegation:
         # Datetime parsing
         for k in (
             "created_at", "updated_at", "started_at", "completed_at", "archived_at",
-            "report_seen_at",
+            "report_seen_at", "detached_at",
         ):
             v = d.get(k)
             if isinstance(v, str):
@@ -710,6 +719,12 @@ def _migrate_v13_to_v14(d: dict[str, Any]) -> dict[str, Any]:
     d.setdefault("target_session_id", None)
     d.setdefault("report", None)
     d.setdefault("report_seen_at", None)
+    return d
+
+
+def _migrate_v14_to_v15(d: dict[str, Any]) -> dict[str, Any]:
+    """Bring a v14 record forward (session tree): nothing was detached."""
+    d.setdefault("detached_at", None)
     return d
 
 

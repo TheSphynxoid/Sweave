@@ -21,7 +21,9 @@ from sweave.runtime.locking import (
 #: migrate once on load.
 #: v3 (session handoff v1): adds ``handoff_of`` / ``handoff_policy``;
 #: additive, v2 files load with both None.
-SESSION_SCHEMA_VERSION = 3
+#: v4 (session tree): adds ``handoff_detached_at``; additive, v3 files load
+#: with None.
+SESSION_SCHEMA_VERSION = 4
 SESSION_MODE_ORCHESTRATE = "orchestrate"
 SESSION_MODE_DIRECT = "direct"
 SESSION_MODES = (SESSION_MODE_ORCHESTRATE, SESSION_MODE_DIRECT)
@@ -191,6 +193,9 @@ class Session:
     # auto/confirm/disabled (None = fall through to project/global config).
     handoff_of: str | None = None
     handoff_origin: str | None = None
+    # Session tree: when the user detached this session from its origin.
+    # Written once by HandoffService.detach; readers treat the link as absent.
+    handoff_detached_at: datetime | None = None
     handoff_policy: str | None = None
 
     # Messages and children
@@ -304,6 +309,9 @@ class Session:
             "direct_branch": self.direct_branch,
             "handoff_of": self.handoff_of,
             "handoff_origin": self.handoff_origin,
+            "handoff_detached_at": (
+                self.handoff_detached_at.isoformat() if self.handoff_detached_at else None
+            ),
             "handoff_policy": self.handoff_policy,
             "context": self.context,
             **({"messages": messages} if messages is not None else {}),
@@ -361,6 +369,11 @@ class Session:
             direct_branch=data.get("direct_branch"),
             handoff_of=data.get("handoff_of"),
             handoff_origin=data.get("handoff_origin"),
+            handoff_detached_at=(
+                datetime.fromisoformat(data["handoff_detached_at"])
+                if isinstance(data.get("handoff_detached_at"), str)
+                else None
+            ),
             handoff_policy=data.get("handoff_policy"),
             context=data.get("context", {}),
             memory_bank=data.get("memory_bank", ""),
