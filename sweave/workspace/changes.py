@@ -1304,7 +1304,12 @@ class ChangeLog:
             ]
             raw_rows[session_id] = rows
             if not rows:
-                missing_sessions.append(session_id)
+                # A session with known boundaries and no rows is uncovered. A
+                # session with NO known boundary (it never touched a worktree)
+                # has nothing to cover: undo moves no tree under either store
+                # (Step 4.4 finding -- every chat-only session blocked before).
+                if known_boundaries.get(session_id):
+                    missing_sessions.append(session_id)
                 continue
             have = {(r.turn_id, r.phase, _path_key(r.worktree_path)) for r in rows}
             for turn_id, phase, worktree in sorted(

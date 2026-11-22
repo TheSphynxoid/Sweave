@@ -55,12 +55,17 @@ class FlipPlan:
     # Snapshots that would import incomplete (byte caps): each blocks.
     unimportable: list[str] = field(default_factory=list)
     blockers: list[str] = field(default_factory=list)
+    # Readiness as --flip would find it AFTER the backfill (Step 4.4 finding:
+    # a dry run that skipped it hid every chat-only session's block).
+    ready: bool = False
+    readiness: str = ""
 
     def summary(self) -> str:
         lines = [
             f"{self.project}: phase {self.phase}; {self.live_sessions} live "
             f"session(s), {self.known_boundaries} copy-store boundary(ies); "
             f"{len(self.to_import)} to backfill",
+            f"  after backfill: {self.readiness}",
         ]
         lines += [f"  blocked: {b}" for b in self.blockers]
         return "\n".join(lines)
@@ -198,6 +203,23 @@ def plan_flip(project_manager: Any, project_name: str) -> FlipPlan:
             "caps and cannot be restored byte-exactly from the log: "
             + ", ".join(plan.unimportable)
         )
+    # Preview: the boundaries this flip would import count as covered; every
+    # other known boundary must already have a raw row. (An import that then
+    # fails records an incomplete row, and set_phase refuses for real.)
+    importing = {
+        (str(m["session_id"]), str(m["turn_id"]), str(m["phase"]),
+         _path_key(str(m["worktree_path"])))
+        for m in plan.to_import
+    }
+    remaining = {
+        sid: {b for b in bounds if (sid, b[0], b[1], _path_key(b[2])) not in importing}
+        for sid, bounds in known.items()
+    }
+    report = log.readiness(live_session_ids=live, known_boundaries=remaining)
+    plan.ready = report.ready
+    plan.readiness = report.summary()
+    if not report.ready and not plan.unimportable:
+        plan.blockers.append(report.summary())
     return plan
 
 

@@ -189,3 +189,41 @@ def test_the_cli_dry_runs_by_default_then_flips(tmp_path, monkeypatch):
     ctx["pm"].create_project("twin", path=ctx["project"])
     refused = runner.invoke(app, ["changes", "demo", "--unflip"])
     assert refused.exit_code == 1 and "twin" in refused.output
+
+
+def test_a_chat_only_session_does_not_block_the_flip(tmp_path):
+    """A session that never touched a worktree has no boundary anywhere: the
+    copy store knows none, so the log has nothing to cover and undo touches
+    no tree under either store. Found by the 4.4 dry run against real
+    projects, where every chat-only session would have blocked."""
+    ctx = _setup(tmp_path)
+    _pre_3b_history(ctx)
+    chat = ctx["pm"].create_session("demo", session_name="chat-only")
+    ctx["pm"].append_message(chat.id, "user", "just talk",
+                             metadata={"turn_id": "turn-chat"})
+    plan = plan_flip(ctx["pm"], "demo")
+    assert plan.blockers == [], plan.blockers
+    flip(ctx["pm"], "demo")
+    assert _log(ctx).phase() == PHASE_B
+
+
+def test_the_dry_run_reports_readiness_as_the_flip_would_find_it(tmp_path):
+    ctx = _setup(tmp_path)
+    _pre_3b_history(ctx)
+    # A live session that has a boundary in the log's terms but no row and
+    # no snapshot to import: readiness must say so before --flip does.
+    _log(ctx).record_incomplete(session_id=ctx["sid"], turn_id="turn-1",
+                                worktree_path=ctx["tree"], phase="after",
+                                reason="probe")
+    plan = plan_flip(ctx["pm"], "demo")
+    assert plan.ready is True  # the incomplete row is not a known boundary
+    WorktreeSnapshotStore(ctx["project"]).capture(
+        session_id=ctx["sid"], turn_id="turn-1", worktree_path=ctx["tree"],
+        phase="after", branch="sweave/s/wt", )
+    (ctx["tree"] / "big.bin").write_bytes(b"x" * 64)
+    WorktreeSnapshotStore(ctx["project"], max_extra_file_bytes=10).capture(
+        session_id=ctx["sid"], turn_id="turn-1:undo-current",
+        worktree_path=ctx["tree"], phase="undo_current", branch="sweave/s/wt")
+    plan = plan_flip(ctx["pm"], "demo")
+    assert plan.ready is False
+    assert "not ready" in plan.summary()
