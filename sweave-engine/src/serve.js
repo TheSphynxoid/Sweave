@@ -10,6 +10,7 @@
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { sseEvent } from "./sse.js";
 import { join } from "node:path";
 import { withProviderRetry, providerHttpError, DEFAULT_MAX_RETRIES } from "./retry.js";
 import { SessionStore, newMessageId, capHistory, sanitizeHistory, historyTruncationNote, REASONING_MAX_CHARS } from "./sessions.js";
@@ -152,9 +153,7 @@ function approxTokens(text) {
   return Math.max(1, Math.floor(text.split(/\s+/).length * 4 / 3));
 }
 
-function sseEvent(res, obj) {
-  res.write(`data: ${JSON.stringify(obj)}\n\n`);
-}
+// sseEvent (src/sse.js) coalesces token/reasoning deltas per stream.
 
 async function runLoopTurn(sessionId, session, body, res, turn, finish, timer, userMessageId, sessionFresh) {
   const emit = (obj) => {

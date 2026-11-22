@@ -45,7 +45,16 @@ needs_node = pytest.mark.skipif(node_missing, reason="node not on PATH")
 # Stub provider (OpenAI-compatible SSE)
 # ---------------------------------------------------------------------------
 
-STUB: dict = {"bodies": [], "hold_second_chunk": threading.Event(), "delay": 0.0, "reasoning_mode": None}
+# chunk_gap: seconds between streamed chunks. The engine merges deltas that
+# arrive within 30 ms (src/sse.js), so a test about incremental streaming
+# spaces its chunks wider than that.
+STUB: dict = {
+    "bodies": [],
+    "hold_second_chunk": threading.Event(),
+    "delay": 0.0,
+    "reasoning_mode": None,
+    "chunk_gap": 0.0,
+}
 
 
 class _StubHandler(BaseHTTPRequestHandler):
@@ -101,6 +110,8 @@ class _StubHandler(BaseHTTPRequestHandler):
         for i, c in enumerate(chunks):
             if i == 1 and not STUB["hold_second_chunk"].is_set():
                 STUB["hold_second_chunk"].wait(timeout=15)
+            if i > 0 and STUB["chunk_gap"]:
+                time.sleep(STUB["chunk_gap"])
             try:
                 self.wfile.write(f"data: {json.dumps(c)}\n\n".encode())
                 self.wfile.flush()
@@ -218,9 +229,13 @@ async def test_chat_turn_streams_incremental_deltas(sidecar):
     proc = await SweaveEngineHarness().spawn(_spec())
     chunks: list[str] = []
     trace = _FakeTrace()
-    result = await proc.send(
-        _message("say hello"), on_chunk=chunks.append, trace=trace
-    )
+    STUB["chunk_gap"] = 0.1
+    try:
+        result = await proc.send(
+            _message("say hello"), on_chunk=chunks.append, trace=trace
+        )
+    finally:
+        STUB["chunk_gap"] = 0.0
     assert result.success, result.error
     assert result.output == "Hello world"
     assert len(chunks) >= 2, f"expected true token streaming, got {chunks!r}"
@@ -250,6 +265,7 @@ async def test_reasoning_content_forwarded_not_output(sidecar):
     from sweave.harness.engine import SweaveEngineHarness
 
     STUB["reasoning_mode"] = "deepseek"
+    STUB["chunk_gap"] = 0.1
     try:
         proc = await SweaveEngineHarness().spawn(_spec())
         chunks: list[str] = []
@@ -263,6 +279,7 @@ async def test_reasoning_content_forwarded_not_output(sidecar):
         )
     finally:
         STUB["reasoning_mode"] = None
+        STUB["chunk_gap"] = 0.0
     assert result.success, result.error
     assert "".join(thinkings) == "Let me think"
     assert result.output == "Hello"
