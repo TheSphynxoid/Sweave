@@ -1,7 +1,7 @@
 # Session change log: one record of what a session changed, and what undoes it
 
 Status: **Steps 0-2 closed, Step 3a closed; Step 3b (apply over the log) is
-next — detailed 2026-11-22 (four sub-steps, ~1.5 sessions; ruling 6 open).**
+next — detailed 2026-11-22 (four sub-steps, ~1.5 sessions; ruling 6 ruled (a)).**
 Proposed by the user during the Step 4 close; supersedes ruling 22 of
 `docs/SESSION_LIFECYCLE_PLAN.md` (§Failure policy). The probe ran and the
 design survives it — see §Step 0 close for the measured table. The three
@@ -908,7 +908,7 @@ imports it lazily, as it does the copy store.
   refresh after restore is part of the step, not an optimisation.
 - **Real-index fidelity** — see ruling 6 below.
 
-##### Ruling needed before 3b.3
+##### Ruling 6 — RULED (a), user, 2026-11-22
 
 6. **Real git index on restore.** The copy store backs up and restores the
    worktree's real index (`index.bin`), so staged-vs-unstaged survives an
@@ -921,6 +921,14 @@ imports it lazily, as it does the copy store.
    and everything shows as unstaged. Proposed: **(a)**, because it costs
    milliseconds and no bytes, and (b) is a fidelity regression against what
    users have today.
+
+   **Ruling: (a).** `SessionChange` gains `index_tree` (additive, default
+   empty). 3b.1 writes it at capture for chat and child rows alike; 3b.3
+   restores it with `read-tree` after the worktree tree lands. A row
+   without it (written before 3b.1) restores the index to HEAD, which is
+   (b)'s behaviour, so old rows need no migration. Gate added to 3b.3: a
+   file that is staged and then further edited comes back staged-and-
+   modified after undo, on both backends.
 
 **Step 4 — Retire the copy store (1 session).** `WorktreeSnapshotStore`'s
 file copying, the byte caps, `excluded_files`, and the byte-budget machinery
