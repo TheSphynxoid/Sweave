@@ -859,6 +859,9 @@ from sweave.web.routers import (
     config as _config_router,
 )
 from sweave.web.routers import (
+    conversations as _conversations_router,
+)
+from sweave.web.routers import (
     credentials as _credentials_router,
 )
 from sweave.web.routers import (
@@ -901,6 +904,7 @@ from sweave.web.routers import (
 for _r in (
     _agents_router.router,
     _config_router.router,
+    _conversations_router.router,
     _credentials_router.router,
     _delegations_router.router,
     _engine_router.router,
