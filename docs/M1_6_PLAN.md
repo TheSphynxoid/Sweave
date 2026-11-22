@@ -1,6 +1,8 @@
 # M1.6 — DelegationManager + deferral via MCP tool (execution plan)
 
-Status: in progress. Est. ~2 sessions (MCP integration premium included).
+Status: **done** (audited 2026-11-22: DelegationManager, MCP defer server, parent gating and Delegation v3 rows are ✅ in DESIGN §4).
+
+Original status line: in progress. Est. ~2 sessions (MCP integration premium included).
 Predecessors: M1.prep → M1.5 all ✅. Rulings locked 2026-08-30:
 - **Step 0 done 2026-09-03** (probe passed; full results in `docs/M1_6_STEP0_PROBE.md`):
   per-project `opencode.json` with `mcp.<name> = {type: "local", command: [...],

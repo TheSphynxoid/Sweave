@@ -1,6 +1,8 @@
 # Session lifecycle, turn envelopes, and worktree undo/redo
 
-Status: in progress (2026-09-25; Stop-race finding + Step 3 closed 2026-09-26; Step 4 closed 2026-09-27)
+Status: **partial** (audited 2026-11-22): steps 0-4 complete (closed 2026-09-27); step 5 (retry/edit/permission integration) and step 6 (UI/API contracts and migration) partial, see the end of this file.
+
+Original status line: in progress (2026-09-25; Stop-race finding + Step 3 closed 2026-09-26; Step 4 closed 2026-09-27)
 
 This is the plan of record for the current execution track. It covers the
 session/mode/worktree lifecycle discovered while investigating

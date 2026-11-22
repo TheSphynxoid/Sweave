@@ -1,6 +1,8 @@
 # Chat timeline — plan of record (2026-09-14)
 
-Status: in execution (delegation 50cf94db666e). Companion to
+Status: **done 2026-09-14** (audited 2026-11-22: DESIGN §4 "Chat timeline interleave + sticky lanes + modal portal" ✅).
+
+Original status line: in execution (delegation 50cf94db666e). Companion to
 `docs/SPECIALIST_VIEW_PLAN.md` (still planned/unexecuted — timeline
 specialist nodes degrade to today's `TurnDelegations` cards until the
 live block + record-side subchat contracts land).

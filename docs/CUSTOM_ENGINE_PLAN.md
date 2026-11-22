@@ -1,6 +1,8 @@
 # Custom Engine Plan — sweave-native execution layer (best-offer harness)
 
-Status: in progress (2026-09-11; refreshed 2026-09-13 for parallel execution
+Status: **steps 0-4 shipped (2026-09-13); step 5 (parity gates + docs) open** (audited 2026-11-22). The engine is the default harness; step 4's opencode fallback was later removed on purpose (DESIGN §5.2).
+
+Original status line: in progress (2026-09-11; refreshed 2026-09-13 for parallel execution
 with the transparency track) — steps 0–4 done 2026-09-13 (step 4: selection
 + fallback, this session); remaining: step 5 (parity gates + docs).
 Deepening of the M1.7 side-project note

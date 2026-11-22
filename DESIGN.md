@@ -217,7 +217,7 @@ eventually consistent — local embedded stays the default; Vectorize is opt-in.
 
 ``
 ┌──────────┐   ┌─────────────────────────────────────────────┐
-│ CLI      │   │ Web SPA (vanilla JS, no build)              │
+│ CLI      │   │ Web SPA (sweave-web: React + Vite)          │
 │ sweave … │   │ chat · children · agents · memory · settings│
 └────┬─────┘   └────────────────────┬────────────────────────┘
      │ typer                        │ REST + WS (/ws)
@@ -299,7 +299,7 @@ OpenCodeHarness.spawn (`opencode serve`, cwd=worktree) → HTTP message → resu
 | **Estimation records (record-only)** | ✅ | M2.0 2026-09-11 — Delegation schema v7 (`estimate: {tokens, seconds} | None`, `_migrate_v6_to_v7`); `POST /api/v2/tasks` + MCP `defer` accept optional estimate (non-negative, unknown keys ignored, all-null normalises to None); estimate-vs-actual folded into the detail projection (`estimate_vs_actual`: estimate echo + trace `tokens_used` summed + created→completed seconds; nulls on missing trace/record) + `sweave log` panel. No enforcement, no calibration (M2.5), no chat-turn estimates. |
 | **Wait-set flag + review-request** | ✅ | M2.1 2026-09-12 — schema v8 (`blocking: bool = False`, `review_request: ReviewRequest | None`, `_migrate_v7_to_v8`); `POST /api/v2/tasks` + MCP `defer` accept optional `blocking` (non-bool via defer → `rejected:` line); success→`review` transition attaches the request (reviewer hint, diff pointer, manifest summary/confidence) + `review_requested` trace event, failure attaches nothing, `promote` keeps it as history; both waits share one rule (`JOIN_SETTLED_STATUSES` + `in_join_set`/`is_join_settled`): only `blocking` children join, `review` counts as settled, empty join set returns immediately, `wait_set_scoped` names the skipped set; synthesis surfaces pending requests (resolve explicitly via `defer(target=reviewer)` — no verdict payload, M2.2); `review_request` folded into the detail projection. No UI changes, no `blocking` on chat turns. **Amended 2026-09-14 (user ruling): omitted `blocking` on a chat-turn defer joins by default** (`resolve_blocking`: explicit wins, else chat-parent → True, else False) — the orchestrator defers because it needs the answer; record schema unchanged (still `bool = False`), the default lives at submit time |
 | **Review bundle + record header + attention trigger** | ✅ | Review deepening Phase 1 2026-09-12 — schema v10 (`review_bundle: {path, bytes, truncated, scope} | None`, `_migrate_v9_to_v10`); entering `review` captures the diff artifact synchronously to `{project}/.sweave/reviews/{id}.diff` (worktree-vs-base + untracked files as marked sections; manifest-files or honest unscoped in-tree fallback; degraded captures store a pointer without a file, `missing:<reason>`); all bodies pass the Phase-1 redaction boundary (known secret shapes → `[REDACTED:<kind>]`, full vault still R4.4); 256KB cap with truncation recorded. Detail payload gains the `record` header (status/agent/task+140-char snippet/output summary 2000 chars/error/stamps/blocking/attention) + bundle pointer echo; `sweave log` prints a pointer line only. `needs_attention` means "answer OR promote": set on review entry, cleared on promote (pending question keeps it); the production store flagger shares the single `_review_owes_promotion` rule so answer/skip/timeout never clear while a review is owed. No verdict payload (M2.2), no auto-assignment (Phase 2), no UI changes. |
-| **Engine protocol v1 (frozen)** | ✅ | Custom-engine step 0, 2026-09-13 — `sweave/engine/protocol.py` (zero-I/O constants + validators, 27 hermetic contract tests): `POST /run` → SSE, `GET /health`, `POST /abort` (acknowledged — 2026-09-17 ruling: no unconfirmed state), `POST /revert`; trace vocabulary adopted verbatim from the M1.9 anchor (parity-pinned against the real harness helper) |
+| **Engine protocol (versioned; v1 at birth, v4 now)** | ✅ | Custom-engine step 0, 2026-09-13 — *now v4 (v2 2026-09-14 `reasoning` event; v4 2026-09-25 per-message execution envelope); bumps are user-locked, additive optional fields ride without a bump; the engine's copy in `serve.js` is a literal projection asserted equal by `test_engine_protocol.py`.* `sweave/engine/protocol.py` (zero-I/O constants + validators, 27 hermetic contract tests): `POST /run` → SSE, `GET /health`, `POST /abort` (acknowledged — 2026-09-17 ruling: no unconfirmed state), `POST /revert`; trace vocabulary adopted verbatim from the M1.9 anchor (parity-pinned against the real harness helper) |
 | **Engine sidecar (chat + tools)** | ✅ | Custom-engine steps 1–2, 2026-09-13 — zero-dependency Node `sweave-engine/src/` (`serve.js` + `loop.js` + `tools.js` + `sweave.js` + `sessions.js` + `providers.js`): true token streaming, 8-tool executor (read/edit/write/bash/glob/grep/todo/git) with blind permission-map enforcement (allow/ask/deny, last-match-wins, external_directory), agentic loop with per-tool budgets + doom-loop guard + structural role gate, durable sessions, full-catalog auth (named `auth_missing`, never cryptic). Terminal provider failures on BOTH single-shot flavors end the turn loudly in place (failed record + error SSE + res.end — the responses branch used to re-throw past committed SSE headers, hanging the client until the turn timeout; fixed 2026-09-14 after the zen suite wedged). Hygiene 2026-09-20: journal is per-session shards (`sessions/<id>.json`, lazy index, debounced appends, turn-end flush, legacy import + empty-GC, ensure-after-validate); read lines N:-numbered; glob recurses + `literal`; git teaches + status-default; charters render a per-turn `{{tools}}` truth line. **2026-09-24:** grep/glob now share the bounded pure-JS search core (safe scope, ignore/hidden policy, symlink authorization, strict encodings, worker timeout/abort, structured counts); protocol and trace vocabulary remain frozen. Opt-in only — opencode stays the default until step-4 parity flip |
 | **Engine harness adapter** | ✅ | Custom-engine step 1, 2026-09-13 — `sweave/harness/engine.py` (`SweaveEngineHarness`, registered in `harness_registry` alongside opencode): mirrors `OpenCodeProcess.send` (per-message model wins, optional `on_chunk` per token, frozen-vocab trace parity), lazy sidecar spawn with port discovery, loud `ProtocolMismatch` on version drift |
 | **Per-part versioning** | ✅ | 2026-09-20 (user-locked: per-part + contracts, automate mechanics, endpoint now) — backend/engine/web carry independent semver (`pyproject.toml`, `sweave-engine/package.json`, `sweave-web/package.json`); compatibility gates on the CONTRACTS (engine protocol, Delegation schema, frozen trace vocab), never the part numbers. `scripts/bump_versions.py` is the only writer (patch = fixes, minor = milestone/format/behavior, major reserved for 1.0; tags `<part>-vX.Y.Z`); `sweave/version.py` is the single reader behind `GET /api/version` + `sweave version`; sidecar `/health` names its part version. Seeded: engine 0.2.0 (journal shards), backend 0.1.1, web 0.1.0 |
@@ -341,18 +341,22 @@ OpenCodeHarness.spawn (`opencode serve`, cwd=worktree) → HTTP message → resu
 
 1. **Standalone, Polly-style** — no omnigent dependency (remove `omnigent[hindsight]` from
    pyproject). Keep Omnigent agent-YAML *shape* as our agent spec.
-2. **Engine default, opencode fallback** — `sweave-engine` is the default harness
-   since the step-4 parity flip (2026-09-13: per-specialist selection via
-   `resolve_harness_name` — override > mock > specialist > config > opencode —
-   with automatic per-delegation opencode fallback before any work,
-   `fallback_used` trace). Records that never chose follow the new default;
+2. **Engine default, no silent fallback** — `sweave-engine` is the default harness
+   since the step-4 parity flip (2026-09-13). Selection is
+   `resolve_harness_name` (`sweave/harness/base.py`): override > mock >
+   specialist > project > config, else unresolved (a turn that names no
+   registered harness fails loud). *Amended 2026-11-22 to match the code:* the
+   flip's automatic per-delegation opencode fallback and its `fallback_used`
+   trace were later removed on purpose ("deliberately NO silent fallback
+   tier", `base.py`); opencode runs only when chosen. Records that never chose follow the new default;
    stored `opencode` values are respected as explicit. Pre-flip history:
    opencode was the default harness through custom-engine steps 1–2
    (opt-in engine until the flip); claude/codex adapters remain
    documented roadmap (R3), not day-one code.
 3. **Docs split** — this file = architecture/design; AGENTS.md = how agents work in this
    repo; PROJECT_STATE.md = runtime state + session history.
-4. Vanilla-JS no-build SPA; FastAPI serves static + REST + WS.
+4. ~~Vanilla-JS no-build SPA~~ — superseded 2026-09-05 by the React/Vite SPA in
+   `sweave-web/` (R4); FastAPI serves its built `dist/` + REST + WS.
 5. Windows-first (detached servers via scripts, backend-driven file browser).
 6. Chat transparency (user-locked 2026-09-09; extended 2026-09-16 — SPECIALIST_VIEW Amendment Q1–Q6): a deferring turn shows inline
    delegation cards in Chat (status + tool timeline from existing surfaces);
@@ -672,8 +676,9 @@ enforcement): `docs/PLUGGABLES_PLAN.md` §3.
 - Native engine (shipped 2026-09-13, steps 0–3: protocol + sidecar + adapter +
   build_context; step 4 pending): `SweaveEngineHarness` registered alongside
   opencode; per-specialist selection (`Specialist.harness`, field predates the
-  engine — no migration) + automatic opencode fallback with `fallback_used`
-  trace reason; opencode drops to opt-in only after the step-5 parity gates.
+  engine — no migration). The planned automatic opencode fallback
+  (`fallback_used`) was removed after the flip: no silent fallback tier
+  (see §5.2); opencode is opt-in per specialist/project/config.
 - Cross-vendor review then = reviewer on a different harness than implementer.
 - Wire drift (ruling 2026-09-11): third-party wires drift under us while
   ours is versioned by us. Every third-party adapter ships a probe gate
@@ -760,7 +765,7 @@ tree + detail views remain custom (no library covers them);
 R4.2/R4.3 will lift cards from agent-elements (MIT shadcn
 registry) per §8.
 
-### R4.2 — Chat surface to the quality bar (in execution; step 2-pre shipped 2026-09-08)
+### R4.2 — Chat surface to the quality bar (stalled, partly shipped; see plan status 2026-11-22)
 
 **Status: step 2-pre (visual polish) shipped; awaiting the user's visual
 gate on `/chat` before 2b/2c.** Step 0 (adapter spike — REJECT
@@ -1010,8 +1015,8 @@ the repo per the scratch-project convention). Mining priorities: server/sdk
 streaming event shapes (feeds M1.9 trace capture), session-ui interaction
 patterns (feeds the delegation detail view + R4), tui skim only (Go/BubbleTea -
 we chose CLI+Web). If code is ever lifted: preserve the MIT notice
-(THIRD_PARTY_NOTICES); patterns are free, components mostly violate our
-vanilla-JS no-build rule.
+(THIRD_PARTY_NOTICES); patterns are free. (The "components violate our
+vanilla-JS no-build rule" caveat lapsed with the 2026-09-05 React move.)
 
 ### UI stack adoptions (2026-09-06, R4.2/R4.3 direction)
 | Library | License | Role | Verdict |

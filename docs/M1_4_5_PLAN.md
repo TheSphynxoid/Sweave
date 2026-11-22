@@ -1,6 +1,8 @@
 # M1.4+M1.5 — Lifecycle promotion + model-at-request-time (merged execution plan)
 
-Status: planned, not started. Est. ~1 session. Rulings locked 2026-08-30:
+Status: **done** (audited 2026-11-22: DESIGN §4 lists M1.4+M1.5 shipped; this file is the plan of record).
+
+Original status line: planned, not started. Est. ~1 session. Rulings locked 2026-08-30:
 - **M1.4 is folded into this plan** (M1.3 pre-delivered most of it: completion
   detection, stuck detection v1, real attach, serve lifecycle). Only the remainder
   lives here.

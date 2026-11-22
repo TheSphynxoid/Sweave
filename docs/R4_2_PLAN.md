@@ -1,6 +1,8 @@
 # R4.2 — Chat surface to the quality bar (execution plan)
 
-Status: **in execution — step 2-pre (visual polish) shipped 2026-09-08; the
+Status: **stalled, partly shipped** (audited 2026-11-22): step 2-pre shipped 2026-09-08 and the chat runs on the assistant-ui runtime (step 1); steps 2b/2c/3/4 were never closed here and later work moved to `TOOL_CARDS_PLAN.md` and `CHAT_TIMELINE_PLAN.md`. Re-plan before resuming.
+
+Original status line: **in execution — step 2-pre (visual polish) shipped 2026-09-08; the
 user's visual gate on `/chat` is next, then 2b → 2c → 3.** Est. ~1.25 sessions.
 Predecessor: R4.1 ✅ (React 19 + Tailwind v4 live; WS events for
 projects/sessions published). Direction locked (2026-09-06): assistant-ui

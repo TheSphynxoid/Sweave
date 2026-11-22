@@ -1,6 +1,8 @@
 # M1.2 — Specialist store + CRUD (execution plan)
 
-Status: planned, not started. Est. ~1–1.5 sessions. Predecessors: M1.prep ✅,
+Status: **done 2026-08-29** (audited 2026-11-22 against DESIGN §4: specialist store + /api/specialists CRUD rows ✅).
+
+Original status line: planned, not started. Est. ~1–1.5 sessions. Predecessors: M1.prep ✅,
 M1.0 ◐ (per-message model already in harness), M1.1 ✅ (this plan re-scopes against
 their reality; supersedes the DESIGN.md §6 R1 bullet).
 

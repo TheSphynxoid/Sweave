@@ -1824,6 +1824,11 @@ C:\Users\user\sweave\
 
 ## Key Architectural Decisions (Final)
 
+> **Historical (v1 vanilla UI, retired 2026-09-05).** Items 1-6 below describe
+> `sweave/web/static/app.js`, which no longer exists; the UI is `sweave-web/`
+> (React + Vite). Kept as history only. Item 7 (backend-driven file browser)
+> still holds.
+
 ### 1. JS in IIFE
 The entire app.js is wrapped in `(function() { 'use strict'; ... })()` to prevent any global scope pollution.
 
