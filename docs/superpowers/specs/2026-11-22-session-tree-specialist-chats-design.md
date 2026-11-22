@@ -1,6 +1,6 @@
 # Session tree, specialist conversations, detach, pop out — design
 
-Date: 2026-11-22. Status: **draft for approval.** Brainstormed with the user in
+Date: 2026-11-22. Status: **approved by the user 2026-11-22.** Brainstormed with the user in
 the session that also detailed change-log Step 3b. This is the first of two
 specs; the second (tiered messaging and steering between sessions) builds on
 the relations and views this one introduces and is deliberately not here.
