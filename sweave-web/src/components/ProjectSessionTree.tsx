@@ -451,12 +451,21 @@ function ProjectSessions({
 
   // Detach: user-only, one-way, quiet (spec §6).
   const qc = useQueryClient();
+  const { pushNotification } = useApp();
   const [detachTarget, setDetachTarget] = useState<SessionSummary | null>(null);
   const detach = useMutation({
     mutationFn: (s: SessionSummary) => api.detachHandoff(s.handoff_of as string),
     onSuccess: (_out, s) => {
       setDetachTarget(null);
       void qc.invalidateQueries({ queryKey: ["sessions", s.project_name] });
+    },
+    onError: (err) => {
+      setDetachTarget(null);
+      const detail = (err as { response?: { data?: { detail?: unknown } } }).response?.data?.detail;
+      pushNotification(
+        "error",
+        `Failed to detach: ${typeof detail === "string" ? detail : (err as Error).message}`,
+      );
     },
   });
   // Pop out: view only, opens a tab in the one panel (spec §5).

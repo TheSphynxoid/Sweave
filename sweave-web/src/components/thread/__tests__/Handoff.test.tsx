@@ -239,6 +239,17 @@ describe("HandoffPanel detach", () => {
     expect(screen.queryByRole("button", { name: "Detach" })).toBeNull();
     expect((screen.getByTestId("handoff-send-report") as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("a refused detach shows why", async () => {
+    getMock.mockResolvedValue(incoming(true));
+    vi.mocked(api.detachHandoff).mockRejectedValue(new Error("rejected: already closed"));
+    renderPanel("T1");
+    fireEvent.click(await screen.findByRole("button", { name: "Detach" }));
+    fireEvent.click(await screen.findByTestId("confirm-detach-handoff-dialog-confirm"));
+    expect((await screen.findByTestId("handoff-detach-error")).textContent).toContain(
+      "already closed",
+    );
+  });
 });
 
 describe("HandoffPanel copy and dialog state", () => {

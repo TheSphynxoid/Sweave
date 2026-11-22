@@ -21,13 +21,14 @@ vi.mock("@/api/client", () => ({
   },
 }));
 
+const pushNotification = vi.fn();
 vi.mock("@/context/AppProvider", () => ({
   useApp: () => ({
     activeProject: { name: "demo" },
     activeSession: { id: "o1", name: "origin", project_name: "demo" },
     setActiveProject: vi.fn().mockResolvedValue(undefined),
     setActiveSession: vi.fn().mockResolvedValue(undefined),
-    pushNotification: vi.fn(),
+    pushNotification,
   }),
 }));
 
@@ -169,5 +170,19 @@ describe("detach", () => {
     expect(api.detachHandoff).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByTestId("confirm-detach-session-dialog-confirm"));
     await waitFor(() => expect(api.detachHandoff).toHaveBeenCalledWith("h1"));
+  });
+
+  it("a refused detach says so instead of doing nothing", async () => {
+    vi.mocked(api.detachHandoff).mockRejectedValue(new Error("rejected: already closed"));
+    renderTree();
+    await screen.findByTestId("session-tree-item-t1");
+    fireEvent.click(screen.getByRole("button", { name: "Detach sub" }));
+    fireEvent.click(await screen.findByTestId("confirm-detach-session-dialog-confirm"));
+    await waitFor(() =>
+      expect(pushNotification).toHaveBeenCalledWith(
+        "error",
+        expect.stringContaining("rejected: already closed"),
+      ),
+    );
   });
 });

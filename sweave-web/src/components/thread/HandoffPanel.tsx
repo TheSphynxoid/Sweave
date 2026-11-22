@@ -465,6 +465,11 @@ export function HandoffPanel({ sessionId }: { sessionId: string | null }) {
       refresh();
       void qc.invalidateQueries({ queryKey: ["sessions"] });
     },
+    // The dialog closes either way; the refusal shows in the banner.
+    onError: () => {
+      setConfirmDetach(false);
+      refresh();
+    },
   });
 
   let subscribe: ((event: string, handler: (envelope: { data?: unknown }) => void) => () => void) | null =
@@ -567,7 +572,10 @@ export function HandoffPanel({ sessionId }: { sessionId: string | null }) {
               {canDetach && (
                 <button
                   type="button"
-                  onClick={() => setConfirmDetach(true)}
+                  onClick={() => {
+                    detach.reset();
+                    setConfirmDetach(true);
+                  }}
                   title="Stop reporting to the session that started this"
                   className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/60 bg-background px-2.5 py-0.5 text-[11px] font-medium transition-colors hover:bg-muted"
                 >
@@ -579,6 +587,15 @@ export function HandoffPanel({ sessionId }: { sessionId: string | null }) {
             {detached && (
               <p data-testid="handoff-detached" className="border-b border-border/50 px-3 py-1.5 text-muted-foreground">
                 {`Detached from ${incoming.origin_name ?? "its origin"} at ${new Date(incoming.detached_at as string).toLocaleString()}.`}
+              </p>
+            )}
+            {detach.isError && (
+              <p
+                data-testid="handoff-detach-error"
+                role="alert"
+                className="border-b border-border/50 px-3 py-1.5 text-destructive"
+              >
+                {`Couldn't detach: ${friendlyError(detach.error)}`}
               </p>
             )}
             <ConfirmDeleteDialog
