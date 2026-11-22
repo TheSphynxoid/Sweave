@@ -917,6 +917,57 @@ def snapshots(
 
 
 # ---------------------------------------------------------------------------
+# Change-log authority (change-log Step 4.2)
+# ---------------------------------------------------------------------------
+
+
+@app.command()
+def changes(
+    project: str = typer.Argument(..., help="Project name"),
+    do_flip: bool = typer.Option(
+        False, "--flip", help="Backfill and make the change log authoritative (Phase B)"
+    ),
+    do_unflip: bool = typer.Option(
+        False, "--unflip", help="Return the project to the copy store (Phase A)"
+    ),
+    accept_loss: bool = typer.Option(
+        False, "--accept-loss",
+        help="With --unflip: give up undo for turns the copy store never saw",
+    ),
+):
+    """Show or change which store answers undo for one project.
+
+    A dry run is the default: it prints the phase, the readiness inputs, what
+    a flip would backfill, and anything that blocks it. Nothing flips on its
+    own; this command is the only writer besides tests.
+    """
+    from sweave.projects import ProjectManager
+    from sweave.workspace.authority import FlipRefused, flip, plan_flip, unflip
+    from sweave.workspace.retention import RetentionUndecidable
+
+    if do_flip and do_unflip:
+        console.print("[red]--flip and --unflip are exclusive[/red]")
+        raise typer.Exit(code=2)
+    pm = ProjectManager()
+    pm.load()
+    try:
+        if do_flip:
+            report = flip(pm, project)
+            console.print(f"[green]{project} is now Phase B[/green]: {report.summary()}")
+        elif do_unflip:
+            lost = unflip(pm, project, accept_loss=accept_loss)
+            console.print(f"[green]{project} is now Phase A[/green]")
+            for item in lost:
+                console.print(f"  undo given up: {item}")
+        else:
+            console.print(plan_flip(pm, project).summary())
+            console.print("[dim]dry run - pass --flip or --unflip to change it[/dim]")
+    except (FlipRefused, RetentionUndecidable) as refused:
+        console.print(f"[red]Refused:[/red] {refused}")
+        raise typer.Exit(code=1)
+
+
+# ---------------------------------------------------------------------------
 # Debug inspection (read-only): session / delegation / trace.
 # Replaces the throwaway per-incident scripts; logic lives in
 # ``sweave.cli.debug`` (tested), commands below are thin rendering.
