@@ -572,9 +572,14 @@ class JobRunner:
         project_dir = self._project_dir_for(delegation)
         if project_dir is None:
             return False
-        await self._capture_task_change_log(
+        change, authoritative = await self._capture_task_change_log(
             delegation, trace, phase, created, Path(project_dir), Path(tree)
         )
+        if authoritative:
+            # Phase B (3b.4): the log is the record and the copy store is
+            # read-only legacy, so nothing writes it. A row the log could not
+            # make fails the step exactly as a copy-store failure does today.
+            return change is not None and change.is_restorable
         try:
             store = WorktreeSnapshotStore(project_dir)
             manifest = await store.acapture(
@@ -619,8 +624,12 @@ class JobRunner:
         created: bool,
         project_dir: Path,
         tree: Path,
-    ) -> None:
+    ) -> tuple[Any, bool]:
         """Write the child worktree's boundary into the session's change log.
+
+        Returns ``(row or None, authoritative)``: whether the project's phase
+        switch makes this row THE record (Phase B) or a passenger beside the
+        copy store (Phase A).
 
         Beside the copy store, not instead of it (Phase A): the copy store
         still answers undo for every project until its phase is flipped. The
@@ -631,11 +640,12 @@ class JobRunner:
         incomplete row, as for chat turns.
         """
         if self.change_log_dir_resolver is None:
-            return
+            return None, False
         session_id = delegation.parent_session_id
         project_name = delegation.project_name
         if not session_id or not project_name:
-            return
+            return None, False
+        authoritative = False
         try:
             from sweave.workspace.changes import ChangeLog
 
@@ -644,6 +654,7 @@ class JobRunner:
                 project_dir,
                 metadata_dir=self.change_log_dir_resolver(project_name),
             )
+            authoritative = log.is_authoritative()
             change = await asyncio.to_thread(
                 log.capture_or_incomplete,
                 session_id=session_id,
@@ -655,18 +666,23 @@ class JobRunner:
                 branch=delegation.branch,
                 created=created,
             )
-            trace.append(
-                "worktree_change" if change.complete
-                else "worktree_change_incomplete",
-                {
-                    "phase": phase,
-                    "tree": change.tree_sha or None,
-                    "worktree": str(tree),
-                    "created": created,
-                    "reason": change.incomplete_reason,
-                },
-            )
-        except Exception:  # noqa: BLE001 - the log never fails a delegation
+            try:
+                trace.append(
+                    "worktree_change" if change.complete
+                    else "worktree_change_incomplete",
+                    {
+                        "phase": phase,
+                        "tree": change.tree_sha or None,
+                        "worktree": str(tree),
+                        "created": created,
+                        "authoritative": authoritative,
+                        "reason": change.incomplete_reason,
+                    },
+                )
+            except Exception:  # noqa: BLE001 - a trace never fails a capture
+                pass
+            return change, authoritative
+        except Exception:  # noqa: BLE001 - reported, never raised
             try:
                 trace.append(
                     "worktree_change_failed",
@@ -674,6 +690,7 @@ class JobRunner:
                 )
             except Exception:  # noqa: BLE001
                 pass
+            return None, authoritative
 
     async def _remove_task_worktree(
         self, delegation: Delegation, trace: TraceLog

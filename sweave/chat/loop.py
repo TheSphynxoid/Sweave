@@ -574,6 +574,32 @@ class ChatLoop:
     # 15 tests over the apply cursor pass without a single edit.
     # ------------------------------------------------------------------
 
+    def _authoritative_change_log(self, project_dir: Path | None) -> Any:
+        """The project's change log if its phase switch is set, else None.
+
+        The switch lives with the log, so the project is found by its
+        directory. A directory that is no project's, or more than one
+        project's, has no switch to read and stays on Phase A.
+        """
+        if project_dir is None:
+            return None
+        from sweave.workspace.changes import ChangeLog, _path_key
+
+        want = _path_key(project_dir)
+        names = [
+            project.name
+            for project in self.project_manager.list_projects()
+            if getattr(project, "path", None) and _path_key(project.path) == want
+        ]
+        if len(names) != 1:
+            return None
+        log = ChangeLog(
+            names[0],
+            project_dir,
+            metadata_dir=self.project_manager.change_log_dir(names[0]),
+        )
+        return log if log.is_authoritative() else None
+
     def _worktree_backend_for(self, project_dir: Path) -> Any:
         """Which store answers for this project. The ONE reader decision.
 
@@ -583,26 +609,15 @@ class ChatLoop:
         fallback from one to the other -- a merged read is two answers wearing
         one API, and the disagreement is invisible exactly when it matters.
 
-        The switch lives with the project's change log, so the project is
-        found by its directory. A directory that is no project's, or more
-        than one project's, has no switch to read and stays on Phase A.
+        The switch is read by :meth:`_authoritative_change_log`; the copy
+        store's writers consult the same switch, so under Phase B nothing
+        writes the store nothing reads.
         """
-        from sweave.workspace.changes import ChangeLog, ChangeLogBackend, _path_key
+        from sweave.workspace.changes import ChangeLogBackend
 
-        want = _path_key(project_dir)
-        names = [
-            project.name
-            for project in self.project_manager.list_projects()
-            if getattr(project, "path", None) and _path_key(project.path) == want
-        ]
-        if len(names) == 1:
-            log = ChangeLog(
-                names[0],
-                project_dir,
-                metadata_dir=self.project_manager.change_log_dir(names[0]),
-            )
-            if log.is_authoritative():
-                return ChangeLogBackend(log)
+        log = self._authoritative_change_log(project_dir)
+        if log is not None:
+            return ChangeLogBackend(log)
         return SnapshotStoreBackend.for_project(project_dir)
 
     def _rollback(self) -> RollbackTransaction:
@@ -1079,6 +1094,12 @@ class ChatLoop:
         worktree = getattr(session, "direct_worktree_path", None)
         if not project_dir or not worktree:
             return True
+        authoritative = self._authoritative_change_log(project_dir)
+        if authoritative is not None:
+            return await self._capture_authoritative_change(
+                authoritative, session=session, turn_id=turn_id, phase=phase,
+                worktree=Path(worktree), trace=trace,
+            )
         try:
             store = WorktreeSnapshotStore(project_dir)
             # Budget first, and it is a HARD stop: the ledger is only
@@ -1130,6 +1151,60 @@ class ChatLoop:
         except Exception:  # noqa: BLE001
             pass
         return manifest
+
+    async def _capture_authoritative_change(
+        self,
+        log: Any,
+        *,
+        session: Any,
+        turn_id: str,
+        phase: str,
+        worktree: Path,
+        trace: Any,
+    ) -> dict[str, Any] | bool:
+        """Phase B: the change log is the guarding capture (3b.4).
+
+        The ``before`` row is what the copy store's capture was -- the undo
+        point a Direct turn cannot run without -- so a row that is not
+        restorable refuses the turn (``False``), and the manifest-shaped
+        return carries the base commit the turn envelope names. The ``after``
+        row is written by ``_capture_change_log_after`` in the turn's
+        ``finally``, which covers every exit path, so this writes nothing for
+        ``after`` (a second row for one boundary would be a duplicate).
+        """
+        if phase != "before":
+            return True
+        from sweave.workspace.changes import state_id_for
+
+        change = await asyncio.to_thread(
+            log.capture_or_incomplete,
+            session_id=session.id,
+            turn_id=turn_id,
+            worktree_path=worktree,
+            phase=phase,
+            branch=getattr(session, "direct_branch", None),
+        )
+        try:
+            trace.append(
+                "chat_worktree_change" if change.is_restorable
+                else "chat_worktree_change_incomplete",
+                {
+                    "phase": phase,
+                    "tree": change.tree_sha or None,
+                    "worktree": str(worktree),
+                    "authoritative": True,
+                    "reason": change.incomplete_reason,
+                },
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        if not change.is_restorable:
+            return False
+        return {
+            "snapshot_id": state_id_for(change),
+            "base_commit": change.base_commit,
+            "worktree_path": change.worktree_path,
+        }
 
     def _register_active_turn(
         self, session_id: str, delegation_id: str
@@ -2334,6 +2409,11 @@ class ChatLoop:
         worktree = getattr(session, "direct_worktree_path", None)
         if not project_dir or not worktree:
             return False
+        if phase == "before" and self._authoritative_change_log(project_dir):
+            # Phase B: the guarding capture already wrote this boundary
+            # (_capture_authoritative_change). The after row stays here, in
+            # the finally, which is the one place every exit path reaches.
+            return True
         try:
             from sweave.runtime.trace_log import TraceLog
             from sweave.workspace.changes import ChangeLog
