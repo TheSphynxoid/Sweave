@@ -23,7 +23,7 @@ import {
   historyToMessagesInput,
   providerMessagesStream,
 } from "./messages.js";
-import { extractReasoningDelta, historyToProviderMessages, needsLoop, runLoop } from "./loop.js";
+import { chatRequestBody, extractReasoningDelta, historyToProviderMessages, needsLoop, runLoop } from "./loop.js";
 
 // Owner: sweave/engine/protocol.py PROTOCOL_VERSION. This literal is its
 // projection; tests/test_engine_protocol.py asserts they agree. No env
@@ -538,15 +538,17 @@ async function runTurn(sessionId, body, res) {
             ? { "HTTP-Referer": "https://github.com/sweave", "X-Title": "Sweave Engine" }
             : {}),
         },
-        body: JSON.stringify({
-          model: body.model.model_id,
-          messages: history,
-          stream: true,
-          stream_options: { include_usage: true },
-          ...(withEffort && ssEffortReq && !ssEffortReq.none
-            ? { reasoning_effort: ssEffortReq.effort }
-            : {}),
-        }),
+        body: chatRequestBody(
+          {
+            model: body.model.model_id,
+            stream: true,
+            stream_options: { include_usage: true },
+            ...(withEffort && ssEffortReq && !ssEffortReq.none
+              ? { reasoning_effort: ssEffortReq.effort }
+              : {}),
+          },
+          history,
+        ),
         signal: controller.signal,
       });
     const ssFetchOnce = async (withEffort) => {

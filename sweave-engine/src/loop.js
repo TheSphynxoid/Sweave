@@ -156,29 +156,82 @@ export function historyToProviderMessages(entries) {
     out.push({ role: "user", content: historyTruncationNote(omitted, capped.droppedChars, capped.droppedTurns) });
   }
   for (const m of clean) {
-    if (m.role === "user") {
-      out.push({ role: "user", content: m.content || "" });
-    } else if (m.role === "assistant" && !m.failed) {
-      if (m.toolCalls && m.toolCalls.length > 0) {
-        out.push({
-          role: "assistant",
-          content: m.content || "",
-          tool_calls: m.toolCalls.map((tc) => ({
-            id: tc.id,
-            type: "function",
-            function: { name: tc.name, arguments: JSON.stringify(tc.args || {}) },
-          })),
-        });
-      } else {
-        out.push({ role: "assistant", content: m.content || "" });
-      }
-    } else if (m.role === "tool") {
-      out.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content || "" });
-    }
+    const msg = chatMessageFor(m);
+    if (msg) out.push(msg);
     // failed assistant entries stay out of provider history (their
     // error text already surfaced as the turn error).
   }
   return out;
+}
+
+// Serialized-form cache for chat messages (load bench 2026-11-22:
+// re-stringifying the whole history on every provider step was ~16% of
+// engine CPU at 200 sessions). History entries are append-only, so an
+// entry maps to the same message every step; the mapped message and its
+// JSON are kept per entry object, and re-derived whenever a field the
+// mapping reads is no longer the same value. A copied entry (capHistory
+// / sanitizeHistory may copy) is simply a cache miss.
+const SERIALIZED = Symbol("sweave.serializedMessage");
+const chatMessageCache = new WeakMap(); // history entry -> { role, content, toolCalls, toolCallId, failed, msg }
+
+function mapChatMessage(m) {
+  if (m.role === "user") return { role: "user", content: m.content || "" };
+  if (m.role === "assistant" && !m.failed) {
+    if (m.toolCalls && m.toolCalls.length > 0) {
+      return {
+        role: "assistant",
+        content: m.content || "",
+        tool_calls: m.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: "function",
+          function: { name: tc.name, arguments: JSON.stringify(tc.args || {}) },
+        })),
+      };
+    }
+    return { role: "assistant", content: m.content || "" };
+  }
+  if (m.role === "tool") return { role: "tool", tool_call_id: m.toolCallId, content: m.content || "" };
+  return null;
+}
+
+function chatMessageFor(m) {
+  if (!m || typeof m !== "object") return mapChatMessage(m || {});
+  const hit = chatMessageCache.get(m);
+  if (
+    hit &&
+    hit.role === m.role &&
+    hit.content === m.content &&
+    hit.toolCalls === m.toolCalls &&
+    hit.toolCallId === m.toolCallId &&
+    hit.failed === m.failed
+  ) {
+    return hit.msg;
+  }
+  const msg = mapChatMessage(m);
+  if (msg) Object.defineProperty(msg, SERIALIZED, { value: JSON.stringify(msg) });
+  chatMessageCache.set(m, {
+    role: m.role,
+    content: m.content,
+    toolCalls: m.toolCalls,
+    toolCallId: m.toolCallId,
+    failed: m.failed,
+    msg,
+  });
+  return msg;
+}
+
+/**
+ * The chat/completions request body: `fields` (model, stream, tools,
+ * ...) plus `messages`, serialized exactly as JSON.stringify of the
+ * whole object would, but reusing each cached message's JSON instead of
+ * re-stringifying the history. `messages` lands second, after `model`.
+ */
+export function chatRequestBody(fields, messages) {
+  const { model, ...rest } = fields;
+  const list = `[${messages.map((m) => (m && m[SERIALIZED]) || JSON.stringify(m)).join(",")}]`;
+  const head = JSON.stringify({ model });
+  const tail = JSON.stringify(rest);
+  return `${head.slice(0, -1)},"messages":${list}${tail === "{}" ? "}" : `,${tail.slice(1)}`}`;
 }
 
 export function toolDefsFor(body) {
@@ -295,16 +348,18 @@ async function providerChatStream({ baseURL, key, provider, modelId, modelVarian
           ? { "HTTP-Referer": "https://github.com/sweave", "X-Title": "Sweave Engine" }
           : {}),
       },
-      body: JSON.stringify({
-        model: modelId,
+      body: chatRequestBody(
+        {
+          model: modelId,
+          stream: true,
+          stream_options: { include_usage: true },
+          ...(withEffort && effortReq && !effortReq.none
+            ? { reasoning_effort: effortReq.effort }
+            : {}),
+          ...(defs.length > 0 ? { tools: defs.map((d) => ({ type: "function", function: d })) } : {}),
+        },
         messages,
-        stream: true,
-        stream_options: { include_usage: true },
-        ...(withEffort && effortReq && !effortReq.none
-          ? { reasoning_effort: effortReq.effort }
-          : {}),
-        ...(defs.length > 0 ? { tools: defs.map((d) => ({ type: "function", function: d })) } : {}),
-      }),
+      ),
       signal,
     });
   let resp = await doFetch(true);
