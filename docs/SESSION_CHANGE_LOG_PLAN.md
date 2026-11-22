@@ -243,8 +243,11 @@ log's code path is exercised without ever being the answer to a live question.
 
 **Phase B (Step 4 completes, per project).** One boolean per project flips.
 From that moment the log is authoritative for the project and the copy store
-is read-only legacy, consulted only for rows written before the switch (the
-lazy-migration shape of lifecycle ruling 17).
+is read-only legacy. *(Amended 2026-11-22, Step 4 audit: it was "consulted
+only for rows written before the switch". No read consults it -- readiness
+guarantees the log covers every live boundary at flip time, history reaches
+the log by backfill, and 3b shipped no fallback. The legacy rows are kept
+for flip-back, not for reads.)*
 
 **The gate.** The switch may be set only when a named query reports that every
 live session in the project has log records covering its undoable range.
@@ -1026,12 +1029,124 @@ text once (1.57 MB / 1.8 s on this repo); a repo with
 readiness; a sha256 repo fails the raw capture (empty-tree id) and records
 incomplete rows — fail closed in both cases.
 
-**Step 4 — Retire the copy store (1 session).** `WorktreeSnapshotStore`'s
-file copying, the byte caps, `excluded_files`, and the byte-budget machinery
-go away as each project completes the handoff. Retention simplifies to "which
-trees are still reachable". Nothing is deleted while a session can still
-undo, and a project that has not cleared its readiness query keeps the copy
-store exactly as it is.
+**Step 4 — Hand off per project (DETAILED 2026-11-22, NOT STARTED; was
+"Retire the copy store").** Renamed because the audit below showed the
+retirement cannot happen in this step: the copy store's code serves every
+project still in Phase A, so this step makes the handoff *possible and
+reversible*, and deletes nothing.
+
+##### Step 4 — starting point (verified against the code 2026-11-22, after `37f639c`)
+
+| Invariant | Owner (one writer) | Named projections / consumers |
+|---|---|---|
+| Which store answers for a project | `ChangeLog.is_authoritative()` over `phase.json` (`changes.py` ~1030) | `ChatLoop._authoritative_change_log` (reader, finds the project by directory); `JobRunner._capture_task_change_log` (writer side) |
+| When Phase B may be set | `ChangeLog.set_phase` -> `ChangeLog.readiness` (fails closed without both enumerated inputs) | the Step 4 operator (new; supplies the inputs) |
+| Which sessions can still be undone to | `retention._sessions_with_bodies` + `reachable_turn_ids` (raise `RetentionUndecidable` rather than return a partial set) | readiness's `live_session_ids` (new consumer) |
+| Which boundaries the copy store knows | `WorktreeSnapshotStore.inventory()` (manifests: `session_id`, `turn_id`, `phase`, `worktree_path`, `head`, `files`, `links`, `excluded_files`; bytes copied raw by `shutil.copy2`; `index.bin` kept) | readiness's `known_boundaries` (new consumer); the backfill (new) |
+| Undo/redo application | `RollbackTransaction` + the `WorktreeBackend` the phase selects | unchanged by this step |
+
+Exists: the switch, the gate, both backends, both capture paths (3b). Does
+not exist: any caller of `set_phase` outside tests, any way to enumerate the
+gate's inputs, any path that turns history into log rows.
+
+##### Step 4 — two audit findings that reshape it
+
+1. **A project with history can never pass readiness by waiting.** Readiness
+   requires a raw log row for every boundary the copy store knows, for every
+   session with messages, and undo may target any message, so a pre-3b
+   session stays live and unready forever. Without a bridge, Phase B is
+   reachable only by projects with no history, which is no handoff at all.
+   **Bridge: backfill** -- import copy-store snapshots as raw log rows. It is
+   sound because the copy store saved the bytes raw (`copy2`), the index
+   (`index.bin`) and HEAD, so the imported row is the same state, not an
+   approximation. A snapshot with `excluded_files` imports as an
+   **incomplete** row: the log's restore deletes paths the target lacks, so a
+   tree missing a capped file would destroy that file on undo. Fail closed;
+   such a project stays in Phase A until that session retires.
+2. **§Authority handoff contradicted the code.** It said the copy store stays
+   "consulted only for rows written before the switch"; 3b shipped no
+   fallback (and §Authority handoff itself forbids dual reads). The code is
+   right: readiness guarantees the log covers every live boundary at flip
+   time, so no read under Phase B ever needs the copy store. The sentence is
+   amended in place. What the copy store's legacy rows still buy is
+   **reversibility** (finding 2 of the defaults table below).
+
+##### Step 4 — ruling 5 as evidenced defaults (AGENTS.md B2, user 2026-11-22)
+
+The user ruled the principle, not the values: policy ships as evidenced,
+overridable defaults; invariants are constraints. Each row names its
+evidence and what would change it.
+
+| Question | Kind | Default | Evidence | Changes when |
+|---|---|---|---|---|
+| Who flips a project | policy | the operator command, dry run by default | Phase B has never run on a real project, only in tests; an automatic flip makes its first real run unattended | one real project runs Phase B through ordinary use with no incident; then an `auto_flip` setting is built (not before -- no flag without a behaviour, as ruling 3c did for the watcher) |
+| What Phase B requires | **invariant** | readiness clean, inputs enumerated | it is the "cannot lose an undo point" condition | never |
+| Project whose path another project shares | **invariant** | refuse | the switch is found by directory; two owners make "which switch" unanswerable | only if the switch stops being keyed by directory |
+| History in the copy store | policy | backfill on flip (finding 1); capped snapshots import incomplete | the copy store saved raw bytes + index + HEAD | -- |
+| Copy-store data after the flip | policy | kept read-only; its existing reachability GC still runs | nothing reads it under B; keeping it is what makes flip-back non-destructive for pre-flip turns | disk pressure evidence, then an operator purge |
+| Flip back to A | policy | allowed, refused without `--accept-loss`, which lists the post-flip turns whose undo becomes unavailable (the copy store never saw them) | an exit that exists is what makes the first flip safe to try | -- |
+| New projects | policy | start in Phase A | same evidence as row 1 | same trigger as row 1; flipping this default is the real retirement path |
+| Copy-store code | policy | untouched in this step | Phase A projects depend on all of it | no project in Phase A and new projects default to B -- a later step |
+
+##### Step 4 — steps
+
+**4.1 Backfill (~0.5 session).** `ChangeLog.import_snapshot(manifest: dict,
+snapshot_dir: Path, *, session_id: str) -> SessionChange`: hash the saved
+files raw into a temporary index (symlinks from `links` as mode `120000`),
+`write-tree`; `index_tree` from `index.bin` via `GIT_INDEX_FILE` + `write-tree`;
+`base_commit` = manifest `head`; same `(session, turn, phase, worktree)` key
+and `created` flag; `capture_mode="raw"`; a new additive field
+`source="copy_store"` (default `"capture"`) so a backfilled row is
+distinguishable in the record (AGENTS.md A2). Incomplete when
+`excluded_files` is non-empty or a listed file is missing from
+`snapshot_dir`. Idempotent: an existing row for the key is not duplicated.
+Done-gate: (a) for a real worktree, restoring the copy-store snapshot and
+restoring the backfilled row give byte-identical trees and index, including
+CRLF/mixed files and a symlink; (b) a capped snapshot imports incomplete and
+readiness names it; (c) re-import writes nothing.
+
+**4.2 Readiness inputs + the operator (~0.5 session).** One function owns
+the enumeration -- `sweave/workspace/handoff.py`
+`readiness_inputs(project_manager, project_name) -> (live_ids, known)` from
+`_sessions_with_bodies` and `inventory()`; it raises (never returns partial)
+on an unloaded manager or an unreadable manifest. CLI `sweave changes
+<project>` (status, dry run: readiness summary "3 of 3 sessions ready", the
+backfill it would do), `--flip` (refuses a shared path; backfills, then
+`set_phase(B)`), `--unflip [--accept-loss]`. Done-gate: refusal tests for
+shared path / unloaded manager / capped snapshot; a flip on a scratch project
+with pre-3b history succeeds only via backfill; unflip without the flag
+refuses and names the turns.
+
+**4.3 Log retention (~0.5 session).** Under Phase B the log is the record,
+so it needs the reachability GC the copy store had: rows of sessions that no
+longer exist are dropped, then sidecar objects no remaining row reaches are
+pruned (`git prune` in the sidecar after rewriting its keep-refs, or the
+equivalent). Reuses `reachable_turn_ids`; fails closed on
+`RetentionUndecidable` exactly as the copy store's GC does. Dry run by
+default via the 4.2 CLI. Done-gate: a deleted session's trees become
+unreachable and are pruned; a live session's trees survive a GC run; an
+unloaded manager refuses.
+
+**4.4 Live gate (~0.25 session).** On the running server: a scratch project
+with pre-3b history, `sweave changes --flip`, real Direct turns + one
+delegated turn, undo/redo across a pre-flip and a post-flip turn, then
+`--unflip --accept-loss` and an undo to a pre-flip turn on the copy store.
+Byte-compare files. This is the first real Phase B run row 1 of the defaults
+table waits on.
+
+Gates for the step: pytest + ruff 0 + `run.py --check` + 4.4 recorded in the
+step close.
+
+**Explicit non-goals (Step 4).** No copy-store code deleted. No `auto_flip`
+setting. No dual read or fallback. No repair of capped snapshots (they stay
+incomplete). No change to Phase A behaviour. New projects keep starting in A.
+
+**Risks (Step 4).** A backfilled tree that differs from what the copy store
+would restore (4.1's byte-compare gate is the guard). A readiness input that
+is silently partial (one enumerator, raising, tested with an unloaded
+manager). Flip-back loss surprising an operator (the flag lists the turns
+before it acts). Log GC deleting a live tree (reachability reuse plus the
+fail-closed test).
 
 **Step 5 — The faithful "what changed" projection (1 session).** In the first
 consumer set by ruling (2026-09-27). The log knows exactly what changed, so
@@ -1136,7 +1251,9 @@ measurement in §Step 0 close:
 
 Still open, and deliberately not pre-decided:
 
-5. **When the copy store retires** — proposed default, for confirmation: per
+5. **RESOLVED 2026-11-22 as evidenced defaults** (AGENTS.md B2, user-locked
+   principle): see "Step 4 — ruling 5 as evidenced defaults". The original
+   proposal, kept for the record: **When the copy store retires** — per
    project, gated on the log being authoritative for every live session in
    that project, with the copy store left on disk and read-only as the
    fallback for anything not yet migrated, never destroyed. The gate is a

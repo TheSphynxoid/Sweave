@@ -2477,6 +2477,21 @@ files the uncommitted security pass touched:
   (ruling 6), child worktrees in the log, per-worktree readiness. No project
   is in Phase B. Step 4 next. Close: `docs/SESSION_CHANGE_LOG_PLAN.md`
   "Step 3b close". Pytest 1874.
+- 📐 **Change-log Step 4 DETAILED (2026-11-22)** — renamed "Hand off per
+  project": backfill copy-store history into raw log rows (a project with
+  history can otherwise never pass readiness), the `sweave changes` operator
+  (dry run / `--flip` / `--unflip --accept-loss`), log retention, live gate.
+  Ruling 5 resolved as evidenced defaults under the new AGENTS.md B2
+  ("defaults, not constraints" -- for policy only). Deletes no copy-store
+  code. Plan: `docs/SESSION_CHANGE_LOG_PLAN.md` "Step 4".
+- ⏸ **Review feature: open, owed a re-plan** (`docs/REVIEW_FEATURE_PLAN.md`,
+  stalled 2026-09-18/19). Built for real gaps: verdicts are recorded and
+  rendered nowhere, there is no human request-review flow, and the diff is
+  not shown before Mark done. The best backend copy (three routes, the
+  endpoint tests, the corrected project-dir resolver) is
+  `docs/salvage/c022378-review-routes.patch`; its `delegations.py` hunks need
+  a 3-way merge against today's router. Re-plan against current code before
+  applying anything.
 - **Becomes a defect at Phase B (4):** change-log/snapshot capture swallows
   (`chat/loop.py:3252/2088/2179/2238`) — harmless now (Phase A records-only,
   nothing reads the log), but once the readiness query reads the change log a

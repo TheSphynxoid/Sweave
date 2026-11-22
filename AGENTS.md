@@ -76,6 +76,17 @@ tuning something that may not deserve to exist. Ask that first. The test: a cap
 whose *only* job is keeping a cost under a limit the substrate would never have
 hit is evidence that the mechanism is wrong, not that the cap is too loose.
 
+**B2. Defaults, not constraints -- for policy only.** (User-locked 2026-11-22.)
+A *policy* (who triggers something, when, how long data is kept, what is on
+by default) ships as an **evidenced default** that stays overridable: state
+the evidence that picked it and the evidence that would change it, and leave
+the knob. "Educated, not preference": a default with no stated evidence is a
+preference wearing a default's clothes. An *invariant* (no undo without a
+restorable record, refuse rather than repair, one writer per slot) is a
+**constraint** and gets no knob -- an invariant made optional at one consumer
+is how the engine permission cross-talk shipped (`1ce8671`). Classify with B1
+first: mechanisms carry invariants; policies carry defaults.
+
 ### C. Evidence
 
 **C1. Read the evidence before naming a culprit.** A slow, bimodal test is a
