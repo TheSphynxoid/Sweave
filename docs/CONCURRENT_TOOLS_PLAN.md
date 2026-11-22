@@ -148,7 +148,7 @@ cannot wait for minutes. It keeps `queued:` + the synthesis round.
 
 ## Steps
 
-### Step 1 — Concurrent execution within a step (engine) · ~1 day
+### Step 1 — Concurrent execution within a step (engine) · ~1 day · DONE 2026-11-22
 
 Split the per-call body in `loop.js` into two phases:
 
@@ -184,6 +184,25 @@ Split the per-call body in `loop.js` into two phases:
   call order** after the group settles. One abort settles every in-flight
   call (each already races `abortThrow`). `iterSuccess` and the stuckness
   counters count per call as today.
+
+**Execution notes (2026-11-22).**
+* Reviewer check: agents already share a tree today through the
+  `worktree_policy` values `inherit` (parent's tree) and `none` (project
+  root), and those agents already run in parallel as separate sessions.
+  Step 1 changes ordering only *within one agent's step*, so it neither
+  creates nor worsens that hazard. The cross-agent lock stays out of
+  scope; recorded as a pre-existing hazard for when sub-agents land.
+* Shipped as planned: `TOOL_ACCESS` / `toolAccess` in `tools.js` (unlisted
+  = `serial`); `callsConflict` + `worktreeKey` (nearest `.git` ancestor,
+  case-folded on Windows, else the agent's cwd) in `loop.js`; test seams
+  `loopCtx.executeTool` / `callSweaveTool` / `resolveAsk`.
+* Behavior visible beyond the tests: every call of a step is announced
+  (`tool.started`) up front; a later call's permission ask can appear
+  before an earlier call has run (asks happen in the gate phase, still one
+  at a time, in call order); tool results enter history when the step
+  settles, not one by one (on abort, the settled ones are kept).
+* Side fix: `withTimeout` unrefs its budget timer, which otherwise held
+  the process for `PER_TOOL_BUDGET_MS` after an abort won the race.
 
 **Done gate (engine `npm test`):** two fake tools gated on promises the
 test resolves in reverse order both finish before either history entry is

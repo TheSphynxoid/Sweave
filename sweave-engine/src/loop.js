@@ -17,7 +17,8 @@
 
 import { newMessageId, sanitizeHistory, capHistory, historyTruncationNote, REASONING_MAX_CHARS } from "./sessions.js";
 import { providerFetch } from "./http-client.js";
-import { resolve as resolvePath, sep, dirname, relative } from "node:path";
+import { resolve as resolvePath, sep, dirname, relative, join as joinPath } from "node:path";
+import { existsSync } from "node:fs";
 import {
   providerHttpError,
   withProviderRetry,
@@ -30,6 +31,7 @@ import {
   gateToolCall,
   matchTarget,
   permissionKey,
+  toolAccess,
   toolStateExtra,
 } from "./tools.js";
 import { callEnginePermission, callSweaveTool, sweaveToolsFor } from "./sweave.js";
@@ -138,12 +140,49 @@ function withTimeout(promise, ms, onTimeout) {
   let timer = null;
   const timeout = new Promise((resolve) => {
     timer = setTimeout(() => resolve({ __timeout: true }), ms);
+    if (timer && typeof timer.unref === "function") timer.unref();
   });
   return Promise.race([promise, timeout]).then((v) => {
     clearTimeout(timer);
     if (v && v.__timeout) return onTimeout();
     return v;
   });
+}
+
+/**
+ * Concurrency within one step (CONCURRENT_TOOLS_PLAN Step 1, ruling 5).
+ * Ordering is owned here, keyed by the worktree a call targets; tools only
+ * declare what they touch (`toolAccess`). A call waits for an earlier call
+ * of the same step only when they conflict:
+ *   serial  vs anything                -> conflict (runs alone, in order)
+ *   free    vs non-serial              -> no conflict
+ *   reads/writes in different trees    -> no conflict
+ *   same tree, at least one write      -> conflict
+ */
+function callsConflict(a, b) {
+  if (a.access === "serial" || b.access === "serial") return true;
+  if (a.access === "free" || b.access === "free") return false;
+  if (a.tree !== b.tree) return false;
+  return a.access === "writes" || b.access === "writes";
+}
+
+/** Nearest ancestor of *p* holding `.git` (dir or worktree file); else
+ *  *fallback*. Case-folded on Windows so one tree has one key. */
+function worktreeKey(p, fallback, cache) {
+  const start = resolvePath(p);
+  if (cache.has(start)) return cache.get(start);
+  let dir = start;
+  let found = null;
+  for (;;) {
+    if (existsSync(joinPath(dir, ".git"))) { found = dir; break; }
+    const up = dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  let key = found || resolvePath(fallback);
+  if (process.platform === "win32") key = key.toLowerCase();
+  cache.set(start, key);
+  return key;
 }
 
 export function historyToProviderMessages(entries) {
@@ -661,6 +700,12 @@ const SWEAVE_TOOL_NAMES = new Set([
  */
 export async function runLoop(loopCtx) {
   const { session, saveSession, store, emit, body, resolved, cwd, signal, isAborted, liveMessageId = null } = loopCtx;
+  // Tool seams (tests only; production never passes them): the step
+  // scheduler is what is under test, so the tools are faked, not the loop.
+  const execToolFn = typeof loopCtx.executeTool === "function" ? loopCtx.executeTool : executeTool;
+  const sweaveToolFn = typeof loopCtx.callSweaveTool === "function" ? loopCtx.callSweaveTool : callSweaveTool;
+  const askFn = typeof loopCtx.resolveAsk === "function" ? loopCtx.resolveAsk : resolveAsk;
+  const treeCache = new Map();
   // Clock seam for the time-window rules (burst rule below). Tests
   // inject a fake clock instead of waiting out a real 120s window;
   // production never passes one.
@@ -918,6 +963,12 @@ export async function runLoop(loopCtx) {
     store.append(session, assistantEntry);
 
     let iterSuccess = 0;
+    // Gate phase (sequential, call order): offered-set, doom-repeat,
+    // permission gate and any human ask -- so at most one ask is ever
+    // open. Each call becomes a slot: an immediate result, or a `run`
+    // the run phase schedules. History is appended in CALL order after
+    // the step settles, whatever order the runs finish in.
+    const slots = [];
     for (const call of stepCalls) {
       if (isAborted()) throw Object.assign(new Error("aborted"), { code: "aborted" });
       const callId = call.id || newCallId();
@@ -936,7 +987,7 @@ export async function runLoop(loopCtx) {
         noteToolError(errText);
         emit({ event: "tool.started", callID: callId, tool: call.name, state: { status: "pending", input: call.args } });
         emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: errText, ...toolStateExtra(call.name, call.args) } });
-        store.append(session, { id: newMessageId("msg"), role: "tool", toolCallId: callId, name: call.name, content: errText, at: Date.now() });
+        slots.push({ callId, name: call.name, content: errText });
         continue;
       }
       const repeatKey = `${call.name}:${JSON.stringify(call.args || {})}`;
@@ -953,21 +1004,30 @@ export async function runLoop(loopCtx) {
         noteToolError(errText);
         emit({ event: "tool.started", callID: callId, tool: call.name, state: { status: "pending", input: call.args } });
         emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: errText, ...toolStateExtra(call.name, call.args) } });
-        store.append(session, { id: newMessageId("msg"), role: "tool", toolCallId: callId, name: call.name, content: errText, at: Date.now() });
+        slots.push({ callId, name: call.name, content: errText });
         continue;
       }
 
       if (isSweave) {
         emit({ event: "tool.started", callID: callId, tool: call.name, state: { status: "pending", input: call.args } });
-        const result = await callSweaveTool(call.name, call.args, { ...sweaveCtx, session });
-        const text = result.text;
-        if (result.ok) {          iterSuccess += 1;
-          emit({ event: "tool.completed", callID: callId, tool: call.name, state: { status: "completed", input: call.args, output: text, ...toolStateExtra(call.name, call.args, { ok: true, output: text }) } });
-        } else {
-          noteToolError(text);
-          emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: text, ...toolStateExtra(call.name, call.args, { ok: false, error: text }) } });
-        }
-        store.append(session, { id: newMessageId("msg"), role: "tool", toolCallId: callId, name: call.name, content: text, at: Date.now() });
+        slots.push({
+          callId,
+          name: call.name,
+          access: toolAccess(call.name),
+          tree: null,
+          run: async () => {
+            const result = await sweaveToolFn(call.name, call.args, { ...sweaveCtx, session });
+            const text = result.text;
+            if (result.ok) {
+              iterSuccess += 1;
+              emit({ event: "tool.completed", callID: callId, tool: call.name, state: { status: "completed", input: call.args, output: text, ...toolStateExtra(call.name, call.args, { ok: true, output: text }) } });
+            } else {
+              noteToolError(text);
+              emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: text, ...toolStateExtra(call.name, call.args, { ok: false, error: text }) } });
+            }
+            return text;
+          },
+        });
         continue;
       }
 
@@ -989,16 +1049,16 @@ export async function runLoop(loopCtx) {
         const errText = `permission denied: ${gate.permission} for ${gate.patterns.join(", ")}`;
         noteToolError(errText);
         emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: errText, ...toolStateExtra(call.name, call.args) } });
-        store.append(session, { id: newMessageId("msg"), role: "tool", toolCallId: callId, name: call.name, content: errText, at: Date.now() });
+        slots.push({ callId, name: call.name, content: errText });
         continue;
       }
       if (gate.verdict === "ask") {
-        const answer = mapPermissionResponse(await resolveAsk({ ...execCtxBase }, gate, call.name, callId, call.args || {}));
+        const answer = mapPermissionResponse(await askFn({ ...execCtxBase }, gate, call.name, callId, call.args || {}));
         if (answer === "reject") {
           const errText = `permission rejected: ${gate.permission} for ${gate.patterns.join(", ")}`;
           noteToolError(errText);
           emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: errText, ...toolStateExtra(call.name, call.args) } });
-          store.append(session, { id: newMessageId("msg"), role: "tool", toolCallId: callId, name: call.name, content: errText, at: Date.now() });
+          slots.push({ callId, name: call.name, content: errText });
           continue;
         }
         if (gate.permission === "external_directory") allowExternal = true;
@@ -1007,41 +1067,77 @@ export async function runLoop(loopCtx) {
         const externalGate = { verdict: gate.externalVerdict, permission: "external_directory", patterns: [absPath] };
         const answer = gate.externalVerdict === "deny"
           ? "reject"
-          : mapPermissionResponse(await resolveAsk({ ...execCtxBase }, externalGate, call.name, callId, call.args || {}));
+          : mapPermissionResponse(await askFn({ ...execCtxBase }, externalGate, call.name, callId, call.args || {}));
         if (answer === "reject") {
           const errText = gate.externalVerdict === "deny"
             ? `permission denied: external_directory for ${absPath}`
             : `permission rejected: external_directory for ${absPath}`;
           noteToolError(errText);
           emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: errText, ...toolStateExtra(call.name, call.args) } });
-          store.append(session, { id: newMessageId("msg"), role: "tool", toolCallId: callId, name: call.name, content: errText, at: Date.now() });
+          slots.push({ callId, name: call.name, content: errText });
           continue;
         }
         allowExternal = true;
       }
-      const runExec = () => executeTool(call.name, call.args || {}, { cwd, session, signal, saveSession, allowOutside: allowExternal });
-      // No blind work: an abort during a tool settles the turn now —
-      // the tool's own signal handling (bash kill) stops the work.
-      const settled = await Promise.race([
-        withTimeout(runExec(), PER_TOOL_BUDGET_MS, () => ({
-          ok: false,
-          error: `tool budget exceeded (${PER_TOOL_BUDGET_MS}ms) — partial output kept`,
-          partial: "",
-        })),
-        abortThrow(signal),
-      ]);
-      if (settled.ok) {
-        iterSuccess += 1;
-        if (isPath && target) noteFile(absPath || target);
-        const out = settled.output || "";
-        emit({ event: "tool.completed", callID: callId, tool: call.name, state: { status: "completed", input: call.args, output: out, ...toolStateExtra(call.name, call.args, settled) } });
-        store.append(session, { id: newMessageId("msg"), role: "tool", toolCallId: callId, name: call.name, content: out || "(no output)", at: Date.now() });
-      } else {
-        if (isPath && target) noteFile(absPath || target);
-        const errText = settled.partial ? `${settled.error}\nPartial output:\n${settled.partial}` : settled.error;
-        noteToolError(errText);
-        emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: errText, ...toolStateExtra(call.name, call.args, settled) } });
-        store.append(session, { id: newMessageId("msg"), role: "tool", toolCallId: callId, name: call.name, content: errText, at: Date.now() });
+      const tree = worktreeKey(absPath || cwd, cwd, treeCache);
+      slots.push({
+        callId,
+        name: call.name,
+        access: toolAccess(call.name),
+        tree,
+        run: async () => {
+          const runExec = () => execToolFn(call.name, call.args || {}, { cwd, session, signal, saveSession, allowOutside: allowExternal }, callId);
+          // No blind work: an abort during a tool settles the turn now —
+          // the tool's own signal handling (bash kill) stops the work.
+          const settled = await Promise.race([
+            withTimeout(runExec(), PER_TOOL_BUDGET_MS, () => ({
+              ok: false,
+              error: `tool budget exceeded (${PER_TOOL_BUDGET_MS}ms) — partial output kept`,
+              partial: "",
+            })),
+            abortThrow(signal),
+          ]);
+          if (settled.ok) {
+            iterSuccess += 1;
+            if (isPath && target) noteFile(absPath || target);
+            const out = settled.output || "";
+            emit({ event: "tool.completed", callID: callId, tool: call.name, state: { status: "completed", input: call.args, output: out, ...toolStateExtra(call.name, call.args, settled) } });
+            return out || "(no output)";
+          }
+          if (isPath && target) noteFile(absPath || target);
+          const errText = settled.partial ? `${settled.error}\nPartial output:\n${settled.partial}` : settled.error;
+          noteToolError(errText);
+          emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: errText, ...toolStateExtra(call.name, call.args, settled) } });
+          return errText;
+        },
+      });
+    }
+
+    // Run phase: each run waits only for the earlier runs it conflicts
+    // with (callsConflict), so independent calls overlap. An abort
+    // rejects the group; the results that DID settle are still written
+    // (call order), then the abort propagates.
+    const runs = slots.map(() => null);
+    for (let i = 0; i < slots.length; i += 1) {
+      const s = slots[i];
+      if (!s.run) continue;
+      const deps = [];
+      for (let j = 0; j < i; j += 1) {
+        if (slots[j].run && callsConflict(slots[j], s)) deps.push(runs[j]);
+      }
+      runs[i] = Promise.all(deps)
+        .then(() => s.run())
+        .then((content) => {
+          s.content = content;
+          return content;
+        });
+    }
+    try {
+      await Promise.all(runs.filter(Boolean));
+    } finally {
+      for (const s of slots) {
+        if (s.content === undefined) continue;
+        store.append(session, { id: newMessageId("msg"), role: "tool", toolCallId: s.callId, name: s.name, content: s.content, at: Date.now() });
       }
     }
     emit({

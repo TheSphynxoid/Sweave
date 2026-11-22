@@ -749,6 +749,36 @@ function runGit(cwd, verb, args, signal) {
 // orchestrator prompt already teaches the contract (tool-context
 // budget standing rule). The todo discipline rides here because no
 // prompt teaches it — the documented budget exception.
+/**
+ * What each tool touches, for the step scheduler in loop.js (which owns
+ * ordering; CONCURRENT_TOOLS_PLAN Step 1). `reads`/`writes` are scoped to
+ * the worktree of the call's target; `bash` writes are unknown, so it
+ * counts as a write to its cwd's tree. `serial` = session or human state:
+ * runs alone, in call order. Anything unlisted is `serial` (safe default).
+ */
+export const TOOL_ACCESS = Object.freeze({
+  read: "reads",
+  glob: "reads",
+  grep: "reads",
+  git: "reads",
+  edit: "writes",
+  write: "writes",
+  bash: "writes",
+  todo: "serial",
+  // Sweave tools (sweave.js): defer/list touch no tree; the rest carry
+  // human or session state.
+  defer: "free",
+  list_specialists: "free",
+  ask_human: "serial",
+  escalate: "serial",
+  hand_off: "serial",
+  report_back: "serial",
+});
+
+export function toolAccess(name) {
+  return TOOL_ACCESS[name] || "serial";
+}
+
 export const EXEC_TOOL_DEFS = [
   {
     name: "read",
