@@ -1162,11 +1162,21 @@ of the user's real projects. It found a real defect (below, 4) and after the
 fix reports Sweave 27/27, Sublima 1/1, live-gate 3/3 sessions ready, with
 **0 copy-store boundaries to backfill on any project**: the one snapshot on
 disk belongs to a child run with no parent session, for a worktree that no
-longer exists. The real-turn run (Direct turns + undo/redo across a flip on
-the running server) did **not** run: every model call goes through the
-user's provider keys, which sessions may not use (local rule). That run is
-what row 1 of the defaults table waits on before `auto_flip` is built, so it
-stays owed and no project has been flipped.
+longer exists.
+
+The real-turn run was then authorized by the user on a free-tier model
+(2026-11-22, `scripts/change_log_step4_live.py`, commit `9f9a030`): real Direct
+turns on the running server, the scratch project's model set through its own
+`.sweave/config.yaml` overlay. Three free models were tried and **all were
+refused upstream** (429 rate-limited twice, 400 "model unavailable"), so no
+turn wrote a file. Everything that does not need the model ran live and
+passed: the flip backfilled 2 copy-store boundaries, Phase B wrote no
+copy-store snapshot, undo/redo across the flip were accepted (including a
+pre-flip turn answered by the log) with a mixed-endings file byte-exact, and
+flip-back was refused until the loss was accepted. It also found deviation 9
+below. **Still owed:** one run where the model actually edits files, which is
+what row 1 of the defaults table waits on before `auto_flip` is built. Every
+live project was flipped back; no real project has been flipped.
 
 Executor deviations (one block, per the method):
 
@@ -1199,6 +1209,12 @@ Executor deviations (one block, per the method):
    plain git command on the sidecar (4.3's keep-refs) failed. Now written and
    compared as bytes; an existing CRLF file is repaired on the next
    `ensure_store`.
+9. **A redo capture is not a flip-back loss** (live finding). A Phase B undo
+   of a pre-flip turn writes a `<turn>:undo-current` row, and
+   `flip_back_loss` listed that turn as lost -- an operator would have been
+   asked to accept a loss that is not one. With no undo in flight (already a
+   blocker), nothing can still need it; `undo_current` rows are skipped.
+   Re-run live: 2 listed turns became the 1 genuine post-flip turn.
 
 Known limits carried forward: the dry-run preview is optimistic about an
 import that then fails (it records an incomplete row and `set_phase`

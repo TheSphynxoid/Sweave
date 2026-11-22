@@ -2483,9 +2483,12 @@ files the uncommitted security pass touched:
   [--apply]`, `workspace/authority.py`), log GC. Fixed on the way: the
   sidecar's CRLF `alternates` (broken since Step 1, masked by env vars) and
   readiness refusing every chat-only session. Read-only dry run on the real
-  projects: all ready, 0 snapshots to backfill. **Owed:** the real-turn live
-  run (needs a model call -> the user's keys, so the user's call); no
-  project is flipped. Pytest 1908. Close: plan "Step 4 close".
+  projects: all ready, 0 snapshots to backfill. Live run on a free model
+  (user-authorized, `scripts/change_log_step4_live.py`): the 3 free models
+  tried were refused upstream (429/400), so no turn edited a file; every
+  model-free check passed live and one more defect was fixed (a redo capture
+  counted as a flip-back loss). **Owed:** one live run where the model edits
+  files. No real project is flipped. Pytest 1908. Close: plan "Step 4 close".
 - ⏸ **Review feature: open, owed a re-plan** (`docs/REVIEW_FEATURE_PLAN.md`,
   stalled 2026-09-18/19). Built for real gaps: verdicts are recorded and
   rendered nowhere, there is no human request-review flow, and the diff is
