@@ -11,6 +11,8 @@
 import { Fragment } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { PanelRightOpen } from "lucide-react";
+import { usePanelStore } from "@/store/panel";
 import { api } from "@/api/client";
 import { TranscriptBlockView } from "@/pages/children/detail/sections";
 import type { ConversationBlock, ConversationTask, TranscriptBlock } from "@/types";
@@ -52,10 +54,14 @@ function TaskMarker({ task }: { task: ConversationTask }) {
 export function ConversationView({
   sessionId,
   conversationId,
+  showPopOut = true,
 }: {
   sessionId: string;
   conversationId: string;
+  /** False inside the pop-out panel itself. */
+  showPopOut?: boolean;
 }) {
+  const openTab = usePanelStore((p) => p.openTab);
   const { data, isLoading, error } = useQuery({
     queryKey: ["conversation", sessionId, conversationId],
     queryFn: () => api.getConversation(sessionId, conversationId),
@@ -92,6 +98,19 @@ export function ConversationView({
         <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
           read-only
         </span>
+        {showPopOut && (
+          <button
+            type="button"
+            aria-label={`Pop out ${data.agent}`}
+            title="Pop out into the side panel"
+            onClick={() =>
+              openTab({ kind: "conversation", sessionId, conversationId, label: data.agent })
+            }
+            className="ml-auto grid h-6 w-6 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <PanelRightOpen size={13} />
+          </button>
+        )}
       </header>
       {banner && (
         <p data-testid="conversation-banner" className="rounded-md border border-border bg-muted/50 p-2 text-xs text-muted-foreground">

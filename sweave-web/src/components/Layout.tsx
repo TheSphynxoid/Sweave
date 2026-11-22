@@ -11,6 +11,7 @@ import { Topbar } from "./Topbar";
 import { NotificationContainer } from "./NotificationContainer";
 import { CreateProjectDialog } from "./CreateProjectDialog";
 import { CommandPalette } from "./CommandPalette";
+import { PopoutPanel } from "./PopoutPanel";
 
 export function Layout() {
   return (
@@ -22,6 +23,7 @@ export function Layout() {
           <Outlet />
         </main>
       </div>
+      <PopoutPanel />
       <NotificationContainer />
       <CreateProjectDialog />
       <CommandPalette />

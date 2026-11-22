@@ -22,6 +22,7 @@ vi.mock("@/api/client", () => ({
     reportHandoff: vi.fn(),
     createHandoff: vi.fn(),
     cancelHandoff: vi.fn(),
+    detachHandoff: vi.fn(),
   },
 }));
 
@@ -215,6 +216,28 @@ describe("HandoffPanel", () => {
     const button = (await screen.findByTestId("handoff-send-report")) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect((await screen.findByTestId("handoff-banner")).textContent).toContain("no longer exists");
+  });
+});
+
+describe("HandoffPanel detach", () => {
+  it("Handoff panel detaches with confirm and shows the detached line", async () => {
+    getMock.mockResolvedValue(incoming(true));
+    vi.mocked(api.detachHandoff).mockResolvedValue({
+      outcome: "detached", delegation_id: "h1", target_session_id: "T1",
+    });
+    renderPanel("T1");
+    fireEvent.click(await screen.findByRole("button", { name: "Detach" }));
+    expect(api.detachHandoff).not.toHaveBeenCalled();
+    const detached = incoming(true);
+    detached.incoming!.detached_at = "2026-11-22T09:30:00";
+    detached.incoming!.status = "done";
+    getMock.mockResolvedValue(detached);
+    fireEvent.click(await screen.findByTestId("confirm-detach-handoff-dialog-confirm"));
+    await waitFor(() => expect(api.detachHandoff).toHaveBeenCalledWith("h1"));
+    const line = await screen.findByTestId("handoff-detached");
+    expect(line.textContent).toMatch(/^Detached from planning at .+\.$/);
+    expect(screen.queryByRole("button", { name: "Detach" })).toBeNull();
+    expect((screen.getByTestId("handoff-send-report") as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

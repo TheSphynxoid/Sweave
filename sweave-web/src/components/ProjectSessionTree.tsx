@@ -27,10 +27,12 @@ import {
   FolderPlus,
   Bot,
   Unlink,
+  PanelRightOpen,
 } from "lucide-react";
 import { api } from "@/api/client";
 import { useApp } from "@/context/AppProvider";
 import { useUIStore } from "@/store/ui";
+import { usePanelStore } from "@/store/panel";
 import { cn } from "@/utils/cn";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -457,6 +459,8 @@ function ProjectSessions({
       void qc.invalidateQueries({ queryKey: ["sessions", s.project_name] });
     },
   });
+  // Pop out: view only, opens a tab in the one panel (spec §5).
+  const openTab = usePanelStore((p) => p.openTab);
   const originName = (s: SessionSummary | null) =>
     sessions.find((o) => o.id === s?.handoff_origin)?.name ?? "its origin";
 
@@ -523,6 +527,17 @@ function ProjectSessions({
                 <Trash2 size={13} />
               )}
             </button>
+            <button
+              type="button"
+              aria-label={`Pop out ${s.name}`}
+              onClick={() => openTab({ kind: "session", sessionId: s.id, label: s.name })}
+              className={cn(
+                "absolute top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100",
+                canDetach ? "right-[3.25rem]" : "right-7",
+              )}
+            >
+              <PanelRightOpen size={13} />
+            </button>
             {canDetach && (
               <button
                 type="button"
@@ -534,7 +549,20 @@ function ProjectSessions({
               </button>
             )}
           </div>
-          {isOpen && <SessionConversations session={s} depth={depth} />}
+          {isOpen && (
+            <SessionConversations
+              session={s}
+              depth={depth}
+              onPopOut={(c) =>
+                openTab({
+                  kind: "conversation",
+                  sessionId: s.id,
+                  conversationId: c.conversation_id,
+                  label: c.agent,
+                })
+              }
+            />
+          )}
           </div>
         );
       })}
@@ -651,7 +679,7 @@ export function SessionConversations({
               onClick={() => onPopOut(c)}
               className="absolute right-1.5 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
             >
-              <ChevronRight size={12} />
+              <PanelRightOpen size={12} />
             </button>
           )}
         </div>

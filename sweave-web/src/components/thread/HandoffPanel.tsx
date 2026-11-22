@@ -21,7 +21,8 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ArrowUpRight, ChevronDown, CornerDownRight, Forward, Loader2 } from "lucide-react";
+import { ArrowUpRight, ChevronDown, CornerDownRight, Forward, Loader2, Unlink } from "lucide-react";
+import { ConfirmDeleteDialog } from "@/components/ConfirmDeleteDialog";
 import { api } from "@/api/client";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -448,6 +449,7 @@ export function HandoffPanel({ sessionId }: { sessionId: string | null }) {
   const [reporting, setReporting] = useState(false);
   const [sent, setSent] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [confirmDetach, setConfirmDetach] = useState(false);
   const { data } = useQuery<SessionHandoffs>({
     queryKey: ["session-handoffs", sessionId],
     queryFn: () => api.getSessionHandoffs(sessionId!),
@@ -455,6 +457,15 @@ export function HandoffPanel({ sessionId }: { sessionId: string | null }) {
     retry: false,
   });
   const refresh = () => void qc.invalidateQueries({ queryKey: ["session-handoffs", sessionId] });
+  // Detach: user-only, one-way, quiet (session-tree spec §6).
+  const detach = useMutation({
+    mutationFn: (delegationId: string) => api.detachHandoff(delegationId),
+    onSuccess: () => {
+      setConfirmDetach(false);
+      refresh();
+      void qc.invalidateQueries({ queryKey: ["sessions"] });
+    },
+  });
 
   let subscribe: ((event: string, handler: (envelope: { data?: unknown }) => void) => () => void) | null =
     null;
@@ -485,6 +496,7 @@ export function HandoffPanel({ sessionId }: { sessionId: string | null }) {
     setReporting(false);
     setSent(false);
     setCollapsed(false);
+    setConfirmDetach(false);
   }, [sessionId]);
 
   if (!sessionId || !data) return null;
@@ -493,7 +505,11 @@ export function HandoffPanel({ sessionId }: { sessionId: string | null }) {
   if (!incoming && outgoing.length === 0) return null;
   // `sent` covers the gap before the refetch shows the stored report.
   const reported = sent || !!incoming?.report;
-  const canReport = !!incoming && incoming.origin_exists && !reported && incoming.status === "running";
+  const detached = !!incoming?.detached_at;
+  const canReport =
+    !!incoming && incoming.origin_exists && !reported && !detached && incoming.status === "running";
+  // A link can be cut while it is live or after a report; a closed one is gone already.
+  const canDetach = !!incoming && !detached && incoming.status !== "failed" && incoming.status !== "queued";
   // A record the origin closed carries a report nobody in this session sent.
   const closedByOrigin = !sent && !!incoming && incoming.status === "failed";
   const waiting = outgoing.filter((r) => !r.report).length;
@@ -540,9 +556,41 @@ export function HandoffPanel({ sessionId }: { sessionId: string | null }) {
                 }
                 className="shrink-0 rounded-full border border-border/60 bg-background px-2.5 py-0.5 text-[11px] font-medium transition-colors enabled:hover:bg-muted disabled:text-muted-foreground disabled:opacity-70"
               >
-                {closedByOrigin ? "Hand-off closed" : reported ? "Report sent" : "Report back"}
+                {detached
+                  ? "Detached"
+                  : closedByOrigin
+                    ? "Hand-off closed"
+                    : reported
+                      ? "Report sent"
+                      : "Report back"}
               </button>
+              {canDetach && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDetach(true)}
+                  title="Stop reporting to the session that started this"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/60 bg-background px-2.5 py-0.5 text-[11px] font-medium transition-colors hover:bg-muted"
+                >
+                  <Unlink size={11} aria-hidden />
+                  Detach
+                </button>
+              )}
             </div>
+            {detached && (
+              <p data-testid="handoff-detached" className="border-b border-border/50 px-3 py-1.5 text-muted-foreground">
+                {`Detached from ${incoming.origin_name ?? "its origin"} at ${new Date(incoming.detached_at as string).toLocaleString()}.`}
+              </p>
+            )}
+            <ConfirmDeleteDialog
+              open={confirmDetach}
+              title="Detach this session?"
+              body={`It will stop reporting to ${incoming.origin_name ?? "its origin"}. This can't be undone.`}
+              confirmLabel="Detach"
+              pending={detach.isPending}
+              onOpenChange={setConfirmDetach}
+              onConfirm={() => detach.mutate(incoming.delegation_id)}
+              testId="confirm-detach-handoff-dialog"
+            />
             <p className="max-h-24 overflow-y-auto whitespace-pre-wrap px-3 py-2 scrollbar-thin">
               {incoming.task}
             </p>
