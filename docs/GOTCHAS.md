@@ -1371,6 +1371,21 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
     the dev server manually (not via the webServer config), pass
     ``--host 127.0.0.1`` so the URL check succeeds.
 
+    **2026-11-22:** the webServer's own ``npm run dev`` still times out
+    here for the same reason (the config does not pass ``--host``), and
+    since the 2026-10-02 auth pass every ``/api`` call from a spec's
+    ``request`` fixture needs ``X-Sweave-MCP-Token`` (the Vite proxy adds
+    it for the page; the fixture goes straight to :8100). The working
+    recipe, used by ``conversation-popout.spec.ts``: start a backend whose
+    ``USERPROFILE``/``HOME`` is a temp dir (keeps ``~/.sweave`` untouched),
+    start ``npx vite --host 127.0.0.1 --port 3000`` under the same home,
+    then run the spec with ``SWEAVE_E2E_HOME=<that dir>`` (the spec reads
+    the token from there) and ``PW_CHANNEL=msedge``. Do NOT override
+    ``USERPROFILE`` for Playwright itself: Edge refuses to launch
+    ("DevTools remote debugging requires a non-default data directory").
+    The older specs (``foundation-nav``) send no token and 401 until they
+    get the same header.
+
  3. **Bounded scroll regions need ``min-h-0`` on the whole flex chain**
    (R4.2, 2026-09-08). A flex child's default ``min-height: auto``
    refuses to shrink below its content, so a sidebar section wrapping a

@@ -50,6 +50,10 @@ fields to `None`; no data rewrite.
 **Invariant owner** (AGENTS.md A3): `HandoffService` is the single writer of
 `target_session_id`, `Session.handoff_of`, `report` and `report_seen_at`. Both links are written
 once, at creation, and never mutated. Every other surface is a reader.
+**Amended 2026-11-22** (`docs/superpowers/specs/2026-11-22-session-tree-specialist-chats-design.md` §6):
+`detached_at` (on the delegation, mirrored as `Session.handoff_detached_at`) is the one
+permitted later write. `HandoffService.detach` is its sole writer; the links themselves stay
+as written, and every reader treats a detached link as absent.
 
 ### Report
 ```

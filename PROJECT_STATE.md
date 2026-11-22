@@ -24,6 +24,15 @@
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
 ### What Works (Verified - focused gates)
+- ✅ **Session tree + specialist conversations + detach + pop out (2026-11-22)**:
+  each session in the sidebar expands to its specialists' conversations (one
+  row per engine session id, task markers inline, read-only view at
+  `/chat/:sessionId/conversations/:conversationId`); any conversation or
+  session can pop out into one tabbed side panel and dock back; a handed-off
+  sub-session can be **detached** (user-only, one-way, quiet) from its tree
+  row or its hand-off panel. Owners: delegation store lists, engine journal
+  is content, `HandoffService.detach` is the sole writer of `detached_at`.
+  Spec `docs/superpowers/specs/2026-11-22-session-tree-specialist-chats-design.md`.
 - ✅ **Session handoff + report v1 (2026-11-05)**: a session (human
   **Hand off** action in the session bar or orchestrator `hand_off` tool, gated by
   `handoff_policy`, default `confirm`) starts a new session from a brief;

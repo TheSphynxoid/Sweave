@@ -1,6 +1,8 @@
 # Session tree, specialist conversations, detach, pop out — design
 
-Date: 2026-11-22. Status: **approved by the user 2026-11-22.** Brainstormed with the user in
+Date: 2026-11-22. Status: **approved by the user 2026-11-22; implemented 2026-11-22**
+(branch `feat/session-tree`; plan `docs/superpowers/plans/2026-11-22-session-tree-specialist-chats.md`;
+two amendments recorded in §4.2 and §4.3). Brainstormed with the user in
 the session that also detailed change-log Step 3b. This is the first of two
 specs; the second (tiered messaging and steering between sessions) builds on
 the relations and views this one introduces and is deliberately not here.
@@ -130,6 +132,13 @@ older ones labelled "(earlier)".
 
 - Reuses the orchestrator's thread view, read-only (no composer, no undo,
   rerun or edit affordances). *Builder's call.*
+- **Amendment 1 (execution, 2026-11-22):** the view reuses the delegation
+  detail's `TranscriptBlockView` (`pages/children/detail/sections.tsx`), not
+  the orchestrator's assistant-ui `Thread`. The journal blocks are the
+  engine's per-turn records (prompt, reasoning, text, tools, tokens); the
+  `Thread` needs a live chat runtime and a message projection this view has
+  no use for. The blocks carry `user_message_id` but no `id`/`role`, so the
+  view maps `id = user_message_id` and labels them `prompt`. Read-only holds.
 - Each task marker is a divider: task title, status, branch, link to the
   delegation's review/detail page.
 
@@ -141,6 +150,13 @@ older ones labelled "(earlier)".
   `tasks` list; a new delegation in the same conversation triggers a refetch
   (the existing WS invalidation for delegations is enough).
 - No new WS event names.
+- **Amendment 2 (execution, 2026-11-22):** live updates poll
+  `GET .../conversations/{id}` every 4 s while any task in it is `queued` or
+  `running` (the delegation detail view's cadence, `LIVE_POLL_MS`), and stop
+  once none is. The `specialist.*` stream events are deltas for a running
+  bubble; the view renders whole journal blocks, so streaming deltas into it
+  would need a second projection of the same turn. Polling stops on its own,
+  needs no new event, and the journal stays the one source of the content.
 
 ### 4.4 Honest limits shown on the view
 
