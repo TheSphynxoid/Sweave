@@ -2503,6 +2503,13 @@ files the uncommitted security pass touched:
   one's `defer` / `ask_human` / escalations / permission asks go to the
   first server (seen live: `defer` -> 404 "parent delegation not found").
   A running server picks the fix up on restart. Pytest 1916.
+- 📐 **Concurrent tool calls + blocking defer: planned 2026-11-22**
+  (`docs/CONCURRENT_TOOLS_PLAN.md`). Live finding: an engine orchestrator
+  polled `delegations.json` because `blocking` meant two things. Rulings:
+  a joined `defer` returns the child's result in-turn; no defer-specific
+  output cap; parallelism via concurrent execution of a step's calls (the
+  batched-tool-calls feature); then remedy-carrying error strings and a
+  shipped `sweave-harness` skill. Forks F1-F4 await a ruling.
 - ⏸ **Review feature: open, owed a re-plan** (`docs/REVIEW_FEATURE_PLAN.md`,
   stalled 2026-09-18/19). Built for real gaps: verdicts are recorded and
   rendered nowhere, there is no human request-review flow, and the diff is
