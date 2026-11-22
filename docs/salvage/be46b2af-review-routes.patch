@@ -1,0 +1,356 @@
+diff --git a/sweave/web/routers/delegations.py b/sweave/web/routers/delegations.py
+index e72bc24..7ac5fc6 100644
+--- a/sweave/web/routers/delegations.py
++++ b/sweave/web/routers/delegations.py
+@@ -27,6 +27,8 @@ from typing import Any, Literal, Optional
+ from fastapi import APIRouter, Depends, HTTPException
+ from pydantic import BaseModel, Field
+ 
++from pathlib import Path
++
+ from sweave.runtime.delegation_store import Manifest, resolve_blocking
+ from sweave.runtime.subagent_store import SubAgentRun, SubAgentStatus
+ from sweave.web.deps import get_state
+@@ -288,6 +290,32 @@ def make_attention_flagger(state: AppState):
+     return _flag
+ 
+ 
++def _fold_verdict_summary(row: dict) -> None:
++    """Additive verdict-summary keys (REVIEW_FEATURE Q1).
++
++    Projection only: verdict_decision / verdict_reviewer /
++    verdict_findings on the list row (nulls when unjudged). The
++    findings formula is LOCKED: len(gotcha_hits) when non-empty,
++    else 1 when comments non-empty (a rejection with reasons is
++    already a finding), else 0. Never raises (a malformed
++    verdict degrades to nulls, not a failed row fetch).
++    """
++    verdict = row.get("verdict")
++    verdict = verdict if isinstance(verdict, dict) else None
++    if verdict is None:
++        row["verdict_decision"] = None
++        row["verdict_reviewer"] = None
++        row["verdict_findings"] = None
++        return
++    hits = verdict.get("gotcha_hits")
++    hits = hits if isinstance(hits, list) else []
++    comments = verdict.get("comments") or ""
++    row["verdict_decision"] = verdict.get("decision") or None
++    row["verdict_reviewer"] = verdict.get("reviewer") or None
++    row["verdict_findings"] = (
++        len(hits) if hits else (1 if str(comments).strip() else 0)
++    )
++
+ def _filter_delegations(
+     records: list, *,
+     project_name: Optional[str],
+@@ -579,7 +607,14 @@ async def list_delegations(
+     elif mode == "false":
+         records = [r for r in records if not r.archived]
+     records.sort(key=lambda d: d.created_at, reverse=True)
+-    response: dict = {"delegations": [d.to_dict() for d in records]}
++    rows = [d.to_dict() for d in records]
++    # REVIEW_FEATURE Q1 (2026-09-18, additive projection):
++    # verdict at a glance on every row. PROJECTION ONLY (the
++    # summary is computed, never a record field - no schema
++    # bump per the ruling).
++    for row in rows:
++        _fold_verdict_summary(row)
++    response: dict = {"delegations": rows}
+     if include_archived:
+         from sweave.runtime.delegation_archive import (
+             archived_project_aggregates,
+@@ -1112,6 +1147,293 @@ async def record_verdict(
+     raise HTTPException(404, f"Delegation '{delegation_id}' not found")
+ 
+ 
++# REVIEW_FEATUREBackend — additions to sweave/web/routers/delegations.py
++# (kept as a separate file so the insert line uses the routing file's NL;
++# verified via py_compile after the patch).
++@router.get("/api/delegations/{delegation_id}/review-bundle")
++async def get_review_bundle(
++    delegation_id: str, state: AppState = Depends(get_state)
++):
++    """The transition-time review artifact, inline (REVIEW_FEATURE Q2).
++
++    Serves ``{diff, files, stats, scope}`` from the existing
++    `.diff` file the settle path captured, through its own caps
++    (``MAX_BUNDLE_BYTES`` + the redaction pass it already went
++    through — the artifact IS post-redaction; serving adds no new
++    exfil surface). A degraded pointer (no file, ``scope``
++    ``missing:<reason>``) returns the honest why-empty payload,
++    never a 500. Unknown id 404s (the standard store-scan contract).
++    """
++    for store in _all_stores(state):
++        rec = store.get(delegation_id)
++        if rec is None:
++            continue
++        from sweave.runtime.review_bundle import MAX_BUNDLE_BYTES
++
++        pointer = getattr(rec, "review_bundle", None)
++        pointer = pointer if isinstance(pointer, dict) else {}
++        pointer_scope = str(pointer.get("scope") or "")
++        rel_path = pointer.get("path")
++
++        def _honest_empty(why: str) -> dict:
++            return {"diff": None, "files": [], "stats": None, "scope": why}
++
++        if not rel_path:
++            return _honest_empty(pointer_scope or "missing:no_pointer")
++        project_dir = _project_dir_for_delegation(state, rec)
++        if project_dir is None:
++            return _honest_empty("missing:project_dir_unresolvable")
++        abs_path = Path(project_dir) / rel_path
++        try:
++            if not abs_path.is_file():
++                return _honest_empty("missing:artifact_gone")
++            raw = abs_path.read_bytes()
++        except Exception as exc:
++            return _honest_empty(f"missing:read_error:{type(exc).__name__}")
++        if len(raw) > MAX_BUNDLE_BYTES:
++            return _honest_empty("missing:artifact_oversized")
++        text = raw.decode("utf-8", errors="replace")
++        files = []
++        stats = []
++        art_scope = None
++        body_lines = []
++        in_body = False
++        for line in text.splitlines():
++            if not in_body:
++                if line.startswith("# scope: "):
++                    artifact_scope = line[len("# scope: "):].strip()
++                    art_scope = artifact_scope if artifact_scope else None
++                    continue
++                if line.startswith("# --stat --"):
++                    continue
++                if line.startswith("# files: "):
++                    continue
++                if line.startswith("#"):
++                    stats.append(line[1:].rstrip())
++                    continue
++                if not line.strip():
++                    continue
++                in_body = True
++            body_lines.append(line)
++            if line.startswith("diff --git ") and " b/" in line:
++                tail = line[len("diff --git "):].strip()
++                files.append(tail.split(" b/", 1)[1].strip())
++        diff = "\n".join(body_lines).strip("\n")
++        return {
++            "diff": diff or None,
++            "files": files,
++            "stats": "\n".join(stats) or None,
++            "scope": art_scope or pointer_scope or "unscoped",
++        }
++    raise HTTPException(404, f"Delegation '{delegation_id}' not found")
++
++
++class VerdictAssigneePatch(BaseModel):
++    """REVIEW_FEATURE Q3 (2026-09-18): ``fix_assignee`` is the ONLY
++    mutable field on a recorded verdict - the assignee edit, never a
++    judgment edit (a changed judgment is a NEW verdict POST)."""
++
++    model_config = {"extra": "ignore"}
++
++    fix_assignee: Optional[str] = None
++
++
++@router.patch("/api/delegations/{delegation_id}/verdict")
++async def patch_verdict_assignee(
++    delegation_id: str,
++    patch: VerdictAssigneePatch,
++    state: AppState = Depends(get_state),
++):
++    """Edit the verdict's fix_assignee (REVIEW_FEATURE Q3).
++
++    Body {fix_assignee} ONLY - assignee edit, judgment immutable:
++    decision / comments / reviewer / confidence / gotcha_hits /
++    output_claims_checked stay as recorded (a re-judgment is a NEW
++    verdict POST). Any status (the verdict is a record-level fix
++    feature, not a status gate - matching the fix-round endpoint's
++    assignee resolution). 404 unknown; 409 no-verdict.
++    Persist + trace + WS mirror the verdict vocabulary (an existing
++    event name, no new name per the wave rule).
++    """
++    for store in _all_stores(state):
++        rec = store.get(delegation_id)
++        if rec is None:
++            continue
++        verdict = getattr(rec, "verdict", None)
++        if not isinstance(verdict, dict):
++            raise HTTPException(
++                409,
++                f"delegation '{delegation_id}' has no verdict to modify",
++            )
++        updated = dict(verdict)
++        updated["fix_assignee"] = patch.fix_assignee
++        await store.update(delegation_id, verdict=updated)
++        if state.event_bus is not None:
++            await state.event_bus.publish(
++                "delegation.verdict_recorded",
++                {
++                    "delegation_id": delegation_id,
++                    "decision": verdict.get("decision"),
++                    "reviewer": verdict.get("reviewer") or "",
++                    "agent": rec.agent,
++                    "task_id": rec.task_id,
++                },
++            )
++        from sweave.runtime.trace_log import TraceLog
++
++        trace = TraceLog(delegation_id, base_dir=state.traces_dir)
++        trace.append(
++            "verdict_assignee_updated",
++            {
++                "fix_assignee": patch.fix_assignee,
++                "decision": verdict.get("decision"),
++                "reviewer": verdict.get("reviewer") or "",
++            },
++        )
++        trace.close()
++        out = store.get(delegation_id).to_dict()
++        return out
++    raise HTTPException(404, f"Delegation '{delegation_id}' not found")
++
++
++class RequestReviewIn(BaseModel):
++    """REVIEW_FEATURE Q4: an explicit 'ask X for a verdict'."""
++
++    model_config = {"extra": "ignore"}
++
++    reviewer: Optional[str] = None
++
++
++@router.post("/api/delegations/{delegation_id}/request-review")
++async def request_review(
++    delegation_id: str,
++    request: RequestReviewIn,
++    state: AppState = Depends(get_state),
++):
++    """Spawn a reviewer delegation for one review row (Q4).
++
++    Semantics LOCKED (mirror of ChatLoop._backstop_uncovered_reviews):
++
++    * The record must sit in ``review`` (409 otherwise; 404 unknown).
++    * A judged target or one already carrying a reviewer child reads
++      as ``already_covered`` (409) - the idempotence the backstop
++      contract offers.
++    * ``reviewer`` (Optional) names the reviewer agent, else the
++      record's ``review_request.reviewer_hint``, else the
++      ``reviewer`` default (job_runner.REVIEWER_HINT).
++    * The REVIEW CHAIN parent is the TARGET ITSELF - the synthesis
++      contract (a reviewer's parent is the work being judged, never
++      the chat turn). A chain rejection is a 409 naming the reason.
++    * ``kind`` = task (no fix lineage): NOT the fix-round endpoint
++      (that requires request_changes + writes fix lineage - a
++      different feature).
++    * Returns the reviewer child's record.
++    """
++    for store in _all_stores(state):
++        rec = store.get(delegation_id)
++        if rec is None:
++            continue
++        from sweave.runtime.job_runner import REVIEWER_HINT
++
++        if rec.status != "review":
++            raise HTTPException(
++                409,
++                f"delegation '{delegation_id}' is in status '{rec.status}'; "
++                "only 'review' can request a review",
++            )
++        runner = getattr(state, "job_runner", None)
++        manager = getattr(runner, "delegation_manager", None) if runner else None
++        if manager is None:
++            raise HTTPException(409, "no delegation manager wired (no runner)")
++        judged = isinstance(getattr(rec, "verdict", None), dict)
++        children = [
++            r for r in store.list()
++            if getattr(r, "parent_task_id", None) == delegation_id
++        ]
++        if judged or any(
++            isinstance(getattr(r, "manifest", None), dict)
++            and getattr(r, "manifest", {}).get("source") == "request_review"
++            for r in children
++        ):
++            raise HTTPException(
++                409,
++                f"delegation '{delegation_id}' already carries a verdict or "
++                "a reviewer child (already_covered)",
++            )
++        request_doc = rec.review_request if isinstance(rec.review_request, dict) else {}
++        reviewer = (
++            (request.reviewer or "").strip()
++            or str((request_doc or {}).get("reviewer_hint") or "").strip()
++            or REVIEWER_HINT
++        )
++        from sweave.chat.loop import _build_review_task
++        brief = _build_review_task(rec, request_doc)
++        reason = f"request-review endpoint for {delegation_id}"
++        try:
++            checked = manager.validate(
++                parent=rec,
++                target=reviewer,
++                task=brief,
++                reason=reason,
++            )
++        except Exception as chain_err:
++            raise HTTPException(
++                409,
++                f"chain rejected the request-review spawn: {str(chain_err)[:300]}",
++            )
++        requester_note = (
++            brief + "\n\nRequested by a human via the review feature.\n"
++        )
++        try:
++            child = await runner.submit(
++                agent=reviewer,
++                task=requester_note,
++                parent_task_id=delegation_id,
++                project_name=rec.project_name,
++                manifest={"intent": reason, "source": "request_review"},
++                depth=checked.depth,
++                chain_root_id=checked.chain_root_id,
++                coordination_tokens=checked.coordination_tokens,
++                kind="task",
++            )
++        except Exception as submit_err:
++            raise HTTPException(
++                409,
++                f"review spawn failed: {str(submit_err)[:300]}",
++            )
++        from sweave.runtime.trace_log import TraceLog
++
++        trace = TraceLog(delegation_id, base_dir=state.traces_dir)
++        trace.append(
++            "review_requested_manually",
++            {"target": delegation_id, "reviewer": reviewer,
++             "child": child.delegation_id},
++        )
++        trace.close()
++        for fix_store in _all_stores(state):
++            spawned = fix_store.get(child.delegation_id)
++            if spawned is not None:
++                return spawned.to_dict()
++        return child.to_dict()
++    raise HTTPException(404, f"Delegation '{delegation_id}' not found")
++
++
++def _project_dir_for_delegation(state: AppState, rec) -> Path | None:
++    """The delegation's project dir (Q2 read + Q4 submit path).
++
++    The record carries ``project_name``; the resolver is the
++    standard one (task scope). Unknown names / no resolver degrade
++    to None (Q2's honest-empty shapes handle it).
++    """
++    try:
++        pm = getattr(state, "project_manager", None)
++        project = pm.get_project(rec.project_name) if pm else None
++        if project is not None:
++            return Path(project.path)
++    except Exception:
++        pass
++    return None
++
+ def _effective_review_fix(state: AppState, project_name: str | None) -> tuple[str, int]:
+     """(mode, max_rounds) for a project (overlay-aware, never raises).
+ 

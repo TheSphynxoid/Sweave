@@ -1,0 +1,54 @@
+diff --git a/sweave/web/routers/delegations.py b/sweave/web/routers/delegations.py
+index e72bc24..04f30a2 100644
+--- a/sweave/web/routers/delegations.py
++++ b/sweave/web/routers/delegations.py
+@@ -288,6 +288,33 @@ def make_attention_flagger(state: AppState):
+     return _flag
+ 
+ 
++def _fold_verdict_summary(row: dict) -> None:
++    """Additive verdict-summary keys on one list row (REVIEW_FEATURE
++    Q1).
++
++    Projection only: verdict_decision / verdict_reviewer /
++    verdict_findings; nulls when unjudged. Findings formula LOCKED:
++    len(gotcha_hits) when non-empty, else 1 when comments non-empty
++    (a rejection with reasons is already a finding), else 0. Never
++    raises (a malformed verdict degrades to nulls, not a failed
++    row fetch).
++    """
++    verdict = row.get("verdict")
++    verdict = verdict if isinstance(verdict, dict) else None
++    if verdict is None:
++        row["verdict_decision"] = None
++        row["verdict_reviewer"] = None
++        row["verdict_findings"] = None
++        return
++    hits = verdict.get("gotcha_hits")
++    hits = hits if isinstance(hits, list) else []
++    comments = verdict.get("comments") or ""
++    row["verdict_decision"] = verdict.get("decision") or None
++    row["verdict_reviewer"] = verdict.get("reviewer") or None
++    row["verdict_findings"] = (
++        len(hits) if hits else (1 if str(comments).strip() else 0)
++    )
++
+ def _filter_delegations(
+     records: list, *,
+     project_name: Optional[str],
+@@ -579,7 +606,14 @@ async def list_delegations(
+     elif mode == "false":
+         records = [r for r in records if not r.archived]
+     records.sort(key=lambda d: d.created_at, reverse=True)
+-    response: dict = {"delegations": [d.to_dict() for d in records]}
++    rows = [d.to_dict() for d in records]
++    # REVIEW_FEATURE Q1 (2026-09-18, additive projection): verdict
++    # at a glance on every row. PROJECTION ONLY - the summary is
++    # computed, never a record field (no schema bump per the
++    # ruling; the row keys below stay untouched).
++    for row in rows:
++        _fold_verdict_summary(row)
++    response: dict = {"delegations": rows}
+     if include_archived:
+         from sweave.runtime.delegation_archive import (
+             archived_project_aggregates,
