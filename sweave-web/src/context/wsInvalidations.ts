@@ -19,6 +19,8 @@
  *   session.renamed        -> ["sessions", <project_name>]
  *   session.mode_changed   -> ["sessions", <project_name>], ["session", <id>]
  *   session.undo_changed   -> ["session", <id>]
+ *   session.detached       -> ["sessions", <project_name>],
+ *                             ["session-handoffs", <id>], ["session-handoffs", <origin_id>]
  *   active_session.changed -> [] (the AppProvider refetches
  *                              the active session itself; the
  *                              queries are not affected)
@@ -63,6 +65,22 @@ export function invalidationsForEvent(env: WSEventLike): ReadonlyArray<readonly 
       }
       if (typeof sessionId === "string" && sessionId) {
         keys.push(["session", sessionId]);
+      }
+      return keys;
+    }
+    case "session.detached": {
+      const projectName = env.data?.project_name;
+      const sessionId = env.data?.id;
+      const originId = env.data?.origin_id;
+      const keys: Array<readonly unknown[]> = [];
+      if (typeof projectName === "string" && projectName) {
+        keys.push(["sessions", projectName]);
+      }
+      if (typeof sessionId === "string" && sessionId) {
+        keys.push(["session-handoffs", sessionId]);
+      }
+      if (typeof originId === "string" && originId) {
+        keys.push(["session-handoffs", originId]);
       }
       return keys;
     }

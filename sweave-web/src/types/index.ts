@@ -72,6 +72,9 @@ export interface SessionSummary {
    * the session that handed off (both null = not a handoff target). */
   handoff_of?: string | null;
   handoff_origin?: string | null;
+  /** Set when the user detached this session from its origin: the tree
+   * and every hand-off reader then treat the link as absent. */
+  handoff_detached_at?: string | null;
   status: "active" | "paused" | "completed";
   message_count: number;
   child_count: number;
@@ -718,6 +721,8 @@ export interface HandoffRecord {
   report: HandoffReport | null;
   /** Set once a turn in the origin session has read the report. */
   report_seen_at?: string | null;
+  /** Set when the user detached the target session (link cut, quietly). */
+  detached_at?: string | null;
   /** Outgoing only: the target session still exists. A stale server omits it. */
   target_exists?: boolean;
 }
@@ -728,6 +733,38 @@ export interface IncomingHandoff extends HandoffRecord {
   origin_exists: boolean;
   /** The session's last assistant message: the Send report draft. */
   suggested_summary?: string;
+}
+
+/** One specialist's engine conversation inside a session (session-tree
+ * spec §3). Keyed by the opaque engine session id, never the name. */
+export interface ConversationSummary {
+  conversation_id: string;
+  agent: string;
+  harness: "engine" | "opencode" | "unknown";
+  latest_status: string;
+  task_count: number;
+  last_activity: string;
+  /** An older conversation of the same agent (left behind by a rebind). */
+  earlier: boolean;
+}
+
+export interface ConversationTask {
+  delegation_id: string;
+  title: string;
+  status: string;
+  branch: string | null;
+  /** Index into `blocks` where this task starts; null when unplaced. */
+  block_index: number | null;
+  placement: "exact" | "approximate" | "unplaced";
+}
+
+export interface Conversation {
+  conversation_id: string;
+  agent: string;
+  harness: ConversationSummary["harness"];
+  transcript_available: boolean;
+  blocks: TranscriptBlock[];
+  tasks: ConversationTask[];
 }
 
 export interface SessionHandoffs {

@@ -115,6 +115,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       "session.renamed",
       "session.mode_changed",
       "session.undo_changed",
+      "session.detached",
       "active_session.changed",
     ] as const) {
       unsubs.push(

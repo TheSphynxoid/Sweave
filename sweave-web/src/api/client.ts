@@ -31,6 +31,8 @@ import type {
   SessionDetail,
   SessionMode,
   HandoffReportInput,
+  Conversation,
+  ConversationSummary,
   SessionHandoffs,
   SessionMessage,
   SessionSummary,
@@ -422,6 +424,29 @@ class ApiClient {
     const r = await this.client.post(
       `/handoffs/${encodeURIComponent(delegationId)}/report`,
       body,
+    );
+    return r.data;
+  }
+
+  async detachHandoff(delegationId: string): Promise<{
+    outcome: string;
+    delegation_id: string;
+    target_session_id: string | null;
+  }> {
+    const r = await this.client.post(`/handoffs/${encodeURIComponent(delegationId)}/detach`);
+    return r.data;
+  }
+
+  async listConversations(sessionId: string): Promise<ConversationSummary[]> {
+    const r = await this.client.get<ConversationSummary[]>(
+      `/sessions/${encodeURIComponent(sessionId)}/conversations`,
+    );
+    return r.data;
+  }
+
+  async getConversation(sessionId: string, conversationId: string): Promise<Conversation> {
+    const r = await this.client.get<Conversation>(
+      `/sessions/${encodeURIComponent(sessionId)}/conversations/${encodeURIComponent(conversationId)}`,
     );
     return r.data;
   }

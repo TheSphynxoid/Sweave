@@ -87,6 +87,18 @@ describe("invalidationsForEvent", () => {
     expect(keys).toEqual([["sessions", "p1"], ["session", "s1"]]);
   });
 
+  it("session.detached invalidates sessions and both handoff panels", () => {
+    const keys = invalidationsForEvent({
+      event: "session.detached",
+      data: { id: "t1", origin_id: "o1", project_name: "p1" },
+    });
+    expect(keys).toEqual([
+      ["sessions", "p1"],
+      ["session-handoffs", "t1"],
+      ["session-handoffs", "o1"],
+    ]);
+  });
+
   it("session.undo_changed invalidates the session detail", () => {
     const keys = invalidationsForEvent({
       event: "session.undo_changed",
