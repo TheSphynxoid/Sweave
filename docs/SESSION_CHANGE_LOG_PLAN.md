@@ -1,7 +1,7 @@
 # Session change log: one record of what a session changed, and what undoes it
 
 Status: **Steps 0-2 closed, Step 3a closed; Step 3b (apply over the log) is
-next.**
+next — detailed 2026-11-22 (four sub-steps, ~1.5 sessions; ruling 6 open).**
 Proposed by the user during the Step 4 close; supersedes ruling 22 of
 `docs/SESSION_LIFECYCLE_PLAN.md` (§Failure policy). The probe ran and the
 design survives it — see §Step 0 close for the measured table. The three
@@ -740,11 +740,187 @@ able to tell which store it is driving, or the day the log backs it every
 `pair[...]` lookup becomes a place that only works for one of them.
 `_worktree_backend_for` is the single reader decision.
 
-**Step 3b — Apply over the log (NOT STARTED).** A `ChangeLogBackend`
-implementing the same protocol, plus the phase-selected dispatch and the
-scratch-project gate. Still owed: child-worktree lifecycle, branch rewind on
-removal, created-in-range removal, and the main-checkout protect (the plan's
-last unmoved invariant, whose owner becomes the apply step here).
+**Step 3b — Apply over the log (DETAILED 2026-11-22, NOT STARTED).** The
+paragraph that stood here listed what was owed; the planning round below turns
+it into steps. Est. **~1.5 sessions, four commits.**
+
+##### Starting point (re-verified against the code 2026-11-22, at `f23f774`)
+
+What exists, and holds as Step 3a left it:
+
+- `sweave/workspace/transaction.py` — `WorktreeBackend` protocol (75:
+  `list_for_turn`, `matches`, `at_target`, `restore`, `remove`),
+  `SnapshotStoreBackend` (103, the only implementation), `RollbackTransaction`
+  (173: `plan` 208, `validate` 268, `_settled` 326, `_apply_pair` 346, `apply`
+  373, `resume_session` 490, `resume_all` 572).
+- `ChatLoop._worktree_backend_for` (`sweave/chat/loop.py:577`) — the one reader
+  decision; returns `SnapshotStoreBackend` unconditionally.
+- `sweave/workspace/changes.py` — `SessionChange` (77, with `created` at 103),
+  `ChangeLog.capture` (495) / `capture_or_incomplete` (569), `boundary` (620),
+  `phase` / `set_phase` / `is_authoritative` (801-867), `readiness` (871).
+- Change-log writers: **chat turns only** — `ChatLoop._capture_change_log`
+  (`loop.py:2283`), before at `loop.py:3287`, after in the turn's `finally` via
+  `_capture_change_log_after` (2235). Direct mode only.
+- Copy-store writers: chat turns (`_capture_chat_snapshot`, `loop.py:1038`),
+  **child delegations** (`JobRunner._capture_task_snapshot`,
+  `sweave/runtime/job_runner.py:553`; before at 1920 with `created`, after at
+  2832 just before settle removes the tree), and the undo-time
+  `undo_current` capture (`loop.py:735-750`).
+
+**Three findings the audit made, none of them in the plan before today:**
+
+1. **Child worktrees never reach the log.** `_capture_task_snapshot` writes the
+   copy store only. A Direct turn that delegates therefore has log rows for
+   the session's worktree and nothing for its children, so a log-backed undo
+   could not roll the children back at all.
+2. **Readiness is blind to that, so it would pass anyway.** `readiness`
+   compares `(turn_id, phase)` per session, not `(turn_id, phase, worktree)`.
+   The chat worktree's rows satisfy the pair for every turn, so a session whose
+   children are missing from the log reads as ready. `boundary` (620) has the
+   same blind spot: it returns the first row for a `(turn, phase)` and cannot
+   tell two worktrees apart. A gate that passes when it should not is the
+   failure §Authority handoff exists to prevent.
+3. **`undo_turn` bypasses the backend seam.** The `undo_current` capture at
+   `loop.py:735` constructs `WorktreeSnapshotStore` directly. Under Phase B the
+   redo target would still be written to, and read from, the copy store: a
+   second reader decision, which §Authority handoff forbids. Step 3a's "zero
+   changed lines in `undo_turn`" gate was right for a relocation; 3b has to
+   change those lines.
+
+##### Invariant owners this step touches
+
+| Invariant | Owner after 3b | Today |
+|---|---|---|
+| Which store answers for a project | `ChatLoop._worktree_backend_for`, reading `ChangeLog.is_authoritative()` | same method, hard-wired to the copy store |
+| A child worktree's state at a turn boundary (recorded) | the change log, written by `JobRunner._capture_task_snapshot` beside the copy store | copy store only |
+| Readiness to flip a project | `ChangeLog.readiness`, keyed per `(turn, phase, worktree)` | same, keyed per `(turn, phase)` |
+| The redo target of an undo | the selected backend (`WorktreeBackend.capture_current`) | `undo_turn` writing the copy store directly |
+| Who may be written to at all (main-checkout protect) | `RollbackTransaction._apply_pair` — once, for every backend | `WorktreeSnapshotStore.restore` / `remove_worktree` (510, 612); those two checks are deleted with the store in Step 4, not before |
+| Branch position a restore/removal returns to | the backend, from the recorded row (`base_commit` + `branch`) | copy-store manifest `head` + `branch` |
+| Intent, cursor, resume | `RollbackTransaction` — unchanged | same |
+
+##### Steps
+
+**3b.1 — Record children; make readiness and boundary per worktree (0.3).**
+- `JobRunner._capture_task_snapshot` also writes a `ChangeLog` row through
+  `capture_or_incomplete`, with the same `session_id`
+  (`parent_session_id`), the same `turn_id` expression the copy store uses
+  (`chain_root_id or parent_task_id or delegation_id`, which equals the chat
+  turn's `turn_id` — the user message carries the turn's delegation id,
+  `loop.py:3144/3159`), and `created` passed through. `SessionChange.capture`
+  gains the `created` parameter it was missing.
+- Phase A rule holds: the log write never fails the delegation; a failure is
+  an incomplete row, as for chat turns.
+- `readiness` and `boundary` take the worktree into account: readiness keys on
+  `(turn_id, phase, worktree_path)`, and `known_boundaries` widens to match.
+  `boundary` gains an optional `worktree_path` and refuses to guess when two
+  worktrees share a `(turn, phase)` without one.
+- **Gate:** a delegated Direct turn writes before+after rows for the child
+  worktree, with `created=True` on the before row; a readiness report for a
+  session missing only a child's rows is **not ready** (write it first and
+  watch it pass on today's code); existing change-log tests pass unedited
+  except where the `known_boundaries` shape widens.
+
+**3b.2 — Widen the seam, Phase A only, no behaviour change (0.3).**
+- `WorktreeBackend` gains `capture_current(session_id, turn_id, worktree_path,
+  branch) -> state_id`. `SnapshotStoreBackend` implements it with exactly the
+  `acapture(..., phase="undo_current")` call `undo_turn` makes today, and
+  `undo_turn` calls the backend instead of building the store.
+- The main-checkout protect moves into `RollbackTransaction._apply_pair`: a
+  pair whose `worktree_path` resolves to the project dir is refused with the
+  existing message ("The main project checkout is protected") before any
+  backend call. The copy store keeps its own check until Step 4 deletes it;
+  the transaction's is the owner.
+- **Gate:** the 15 apply-cursor tests pass with zero edits; a new test drives a
+  pair aimed at the main checkout through a **fake** backend and asserts the
+  refusal happens without the backend being called.
+
+**3b.3 — `ChangeLogBackend` (0.6).** Lives in `changes.py` (the apply step is
+the log's, per the owner table at the top of this plan); `transaction.py`
+imports it lazily, as it does the copy store.
+- `state_id` is a deterministic id for one row: a short hash of
+  `(session_id, turn_id, phase, worktree_path)`. Deterministic so old rows need
+  no migration; it never names a bare tree sha, because two worktrees can share
+  one.
+- `list_for_turn` scans the project's session logs for the turn (turn ids are
+  globally unique delegation ids). O(sessions) per undo; acceptable at today's
+  scale, recorded as a known cost rather than indexed in advance.
+- `matches(state_id)`: capture the worktree's current tree and compare shas.
+  `at_target(removed=True)`: checkout gone **and** branch at the row's
+  `base_commit` — the same two-halves rule as the copy store.
+- `restore(state_id, expected_state_id, allow_missing)`: refuse on the main
+  checkout (defence in depth; the transaction already refused); recreate a
+  missing worktree with `git worktree add -B <branch> <path> <base_commit>`
+  when allowed; otherwise require `matches(expected)`. Then move the branch to
+  `base_commit` (`checkout -B` / `--detach`, as today), and write the recorded
+  tree: diff the current tree against the target, delete paths the target
+  lacks, and `checkout-index` the added/modified paths from the target through
+  the shadow index. Cost is O(changed paths), not O(tree). Refresh the shadow
+  index to the target afterwards, so the next `matches` is cheap and correct.
+- `remove(state_id, expected_state_id)`: refuse on the main checkout; require
+  `matches(expected)` if the checkout exists; `git worktree remove --force`;
+  `git branch -f <branch> <base_commit>`; `worktree prune`; sweep the shadow
+  index for that path.
+- `capture_current`: a `capture` with `phase="undo_current"`.
+- Ignored files stay out of scope in both directions (lifecycle ruling 18);
+  exec bits and renames into ignored names are the declared limits (3d).
+- **Gate:** the 15 apply-cursor tests are **parametrised over both backends**
+  and pass on both. The log side runs against a scratch project whose phase
+  file is set to B directly (the pinned-log arrangement §Authority handoff
+  describes). Plus new tests: an `autocrlf=true` round trip is byte-exact
+  through restore; a created child worktree is removed and its branch rewound;
+  a resume after a crash between restore and cursor write is recognised by
+  `_settled` on the log backend; drift is refused, not repaired.
+
+**3b.4 — Dispatch and docs (0.3).**
+- `_worktree_backend_for` returns `ChangeLogBackend` when the project's
+  `ChangeLog.is_authoritative()` and `SnapshotStoreBackend` otherwise. No dual
+  read and no fallback, per §Authority handoff.
+- **Gate:** default suite green with no project in Phase B (nothing in
+  production changes); one end-to-end test flips a scratch project to Phase B
+  and runs send → undo → redo through `ChatLoop` with no copy-store files
+  written for that project; ruff clean; `run.py --check`.
+- Docs: this section's close, DESIGN §4 row, PROJECT_STATE, GOTCHAS if anything
+  bites.
+
+##### Explicit non-goals (3b)
+
+- **No project is flipped to Phase B in production.** That is Step 4, behind
+  the readiness query and the operator.
+- The copy store is not changed, beyond losing its role as the only caller of
+  the redo capture. Retention and GC are untouched.
+- No change to which turns are undoable, to the conversation half, or to the
+  UI.
+- No redesign of the transaction half: `apply`, `_settled`, the cursor and
+  resume keep their logic; 3b only adds the protect check and the
+  `capture_current` call.
+- Redo of a child worktree that settle had already removed recreates it, which
+  is what the copy store does today. Parity, not a fix.
+
+##### Risks (3b)
+
+- **Restore through `checkout-index` is a new write path.** The capture side's
+  byte-exactness was proven in Step 0; the write side was not. The
+  `autocrlf=true` gate test is there for that, and must use a file with mixed
+  line endings.
+- **The shadow index after a restore.** A stale entry that still matches
+  stat data could make `matches` report a tree that is not on disk. The
+  refresh after restore is part of the step, not an optimisation.
+- **Real-index fidelity** — see ruling 6 below.
+
+##### Ruling needed before 3b.3
+
+6. **Real git index on restore.** The copy store backs up and restores the
+   worktree's real index (`index.bin`), so staged-vs-unstaged survives an
+   undo. The log records one tree that merges tracked, staged, unstaged and
+   untracked work, so it cannot do this by itself. Options:
+   (a) **record the real index as a second tree** — an additive
+   `index_tree` field, written by `git write-tree` on the real index at
+   capture, usually 0 new bytes, restored with `read-tree`; or
+   (b) **declare it a limit** beside 3d: after undo, the index equals HEAD
+   and everything shows as unstaged. Proposed: **(a)**, because it costs
+   milliseconds and no bytes, and (b) is a fidelity regression against what
+   users have today.
 
 **Step 4 — Retire the copy store (1 session).** `WorktreeSnapshotStore`'s
 file copying, the byte caps, `excluded_files`, and the byte-budget machinery
