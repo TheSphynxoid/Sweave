@@ -2509,7 +2509,9 @@ files the uncommitted security pass touched:
   a joined `defer` returns the child's result in-turn; no defer-specific
   output cap; parallelism via concurrent execution of a step's calls (the
   batched-tool-calls feature); then remedy-carrying error strings and a
-  shipped `sweave-harness` skill. Forks F1-F4 await a ruling.
+  shipped `sweave-harness` skill; question tool v2 (multi-select, option
+  descriptions, card rebuilt on `QuestionPrompt`). Forks ruled 2026-11-22;
+  writes ordered per worktree, not per tool.
 - ⏸ **Review feature: open, owed a re-plan** (`docs/REVIEW_FEATURE_PLAN.md`,
   stalled 2026-09-18/19). Built for real gaps: verdicts are recorded and
   rendered nowhere, there is no human request-review flow, and the diff is

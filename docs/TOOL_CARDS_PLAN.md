@@ -1,6 +1,8 @@
 # Tool cards enrichment + ask_human batching — plan of record
 
-Status: planned (2026-09-16). Plan of record for the execution session(s).
+Status: planned (2026-09-16); audited 2026-11-22: Step 3 (ask_human batch) is in the code
+(engine, MCP, store, `TurnQuestions`); other steps not re-audited. Follow-on
+question work lives in `docs/CONCURRENT_TOOLS_PLAN.md` Step 5.
 Thread: transparency follow-up (chat tool rows + specialist detail + Q&A).
 Parent context: `docs/SPECIALIST_VIEW_PLAN.md` (Amendment 2026-09-16), `sweave/chat/tools.py`, `sweave-engine/src/tools.js` + `loop.js`, `sweave/mcp/__init__.py`, `sweave-engine/src/sweave.js`, `sweave/runtime/escalation.py`, `sweave/web/routers/delegations.py`, `sweave-web/src/components/thread/Thread.tsx`, `sweave-web/src/pages/children/detail/sections.tsx`.
 

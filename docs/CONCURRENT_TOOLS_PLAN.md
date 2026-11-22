@@ -1,7 +1,8 @@
 # Concurrent tool calls + blocking defer — plan
 
-**Status:** planned 2026-11-22. Not started. Forks F1-F4 below need a
-ruling before Step 1.
+**Status:** planned 2026-11-22. Not started. Forks F1-F4 ruled
+2026-11-22 (recommendations accepted; F1 refined to worktree-scoped
+writes). Question tool v2 added the same day (Step 5).
 
 ## Why
 
@@ -39,12 +40,20 @@ should match it.
 4. **An on-demand harness skill and error strings that carry their
    remedy** — agreed; ordered after the contract change so the skill
    teaches the new contract, not the one being replaced.
+5. **Forks F1-F4: recommendations accepted.** F1 is refined by the user:
+   the write hazard is scoped to a **worktree**, not to a tool. Specialists
+   are worktree-isolated, so writes in different worktrees never conflict;
+   writes only contend inside one worktree, which across agents happens
+   only when agents share a tree (a specialist spawning sub-agents, a
+   reviewer in its parent's tree). See Step 1.
+6. **Question tool v2 is part of this plan** (Step 5): asking several
+   questions and a more polished card.
 
-## Forks — need a ruling before Step 1
+## Forks — ruled 2026-11-22 (recommendations accepted)
 
 | # | Question | Options | Recommendation |
 |---|---|---|---|
-| F1 | How are a step's calls grouped? | (a) wait-for-all: every call starts at once; (b) per-tool `concurrent` flag (Claude Code style): consecutive safe calls run together, an unsafe call runs alone in order | **(b)**. (a) is safe for the orchestrator (read-only + defer) but specialists call `edit`/`bash`, and two edits to one file racing corrupt it. (b) costs one flag per tool. |
+| F1 | How are a step's calls grouped? | (a) wait-for-all: every call starts at once; (b) per-tool `concurrent` flag (Claude Code style): consecutive safe calls run together, an unsafe call runs alone in order | **(b), refined (ruling 5):** a write is ordered only against other work in the *same worktree* (Step 1). |
 | F2 | How does the ChatLoop know a child was already delivered in-turn (so it does not run a synthesis round on it)? | (a) a record field written by one endpoint the engine calls after reading the settled result; (b) skip synthesis by harness ("engine turns never synthesize") | **(a)**. (b) is a "but only if engine" branch (A3 smell) and is wrong when an engine wait timed out and the child is still running. |
 | F3 | Explicit `batch` tool for providers that cannot emit parallel tool calls? | build now / non-goal until a provider needs it | **Non-goal** until a live provider is measured not emitting parallel calls. |
 | F4 | Engine protocol bump? | bump to v5 / no bump | **No bump.** The `/run` wire and event shapes are unchanged; events for different `callID`s may interleave, and every consumer already keys by `callID` (`chat/loop.py` `tools_by_call`; `TurnAttributor.observe` accumulates per event). New tool-result prefixes are tool-contract strings, not protocol. Bumps are user-locked, hence asked. |
@@ -87,6 +96,20 @@ returns the full record (`status`, `output`, `error`).
 `<project>/skills/*/SKILL.md` then `~/.sweave/skills/`. There is no root
 for skills that ship with Sweave itself.
 
+**Question tool (`ask_human`)** — batching already ships (TOOL_CARDS
+step 3, `docs/TOOL_CARDS_PLAN.md`; its status header still says
+"planned", stale): `questions: [{question, options?}]`, max 5, one record,
+one card, all answered before the turn continues — engine
+(`sweave.js:103`, `callAskHuman` `:361`), MCP (`mcp/__init__.py:402`),
+store (`runtime/escalation.py`: `questions[]` + `answers: list[str]`).
+`multiSelect` was locked OUT for v1 on 2026-09-16 (no surface carried it
+then). The chat card is `sweave-web/src/components/thread/TurnQuestions.tsx`
+(stacked sections, option buttons, free text, "Send all", system-confirmed
+Skip). A richer component already exists and is used only by the input
+bar: `components/agent-elements/question/question-prompt.tsx`
+(`QuestionPrompt`: single/multi/text kinds, option descriptions, custom
+answer, min/max selections, previous/next stepping, letter badges).
+
 **opencode path** — `defer` goes over MCP (`sweave/mcp/`); MCP tools
 cannot wait for minutes. It keeps `queued:` + the synthesis round.
 
@@ -101,7 +124,9 @@ cannot wait for minutes. It keeps `queued:` + the synthesis round.
 | When a child counts as settled | `JOIN_SETTLED_STATUSES` (`delegation_store.py`) | engine wait (via the record's `status`), ChatLoop join |
 | How long a turn waits on a joined child | the existing turn-timeout policy, with the escalation slide | engine wait mirrors it; it does not invent a second number |
 | Context size of the orchestrator | engine history management (`capHistory`) | defer result (ruling 2) |
-| What a contract string means | the server's response text; `sweave.js` passes it through | skill (Step 5), orchestrator prompt |
+| What a contract string means | the server's response text; `sweave.js` passes it through | skill (Step 6), orchestrator prompt |
+| Which writes may overlap | the engine step loop, keyed by resolved worktree root | tools declare `free`/`reads`/`writes`/`serial`; they do not decide ordering |
+| Question/answer shape | `EscalationStore` record (`questions[]`, `answers[]`), one writer per delegation | engine + MCP `ask_human` (identical `rejected:` strings), router, `TurnQuestions` card |
 
 ## Goal state
 
@@ -116,6 +141,9 @@ cannot wait for minutes. It keeps `queued:` + the synthesis round.
 * The tool schema and prompt describe one meaning of `blocking`, keyed
   on what the call returns, so one prompt serves both harnesses.
 * Rejection strings name the cause and whether retrying helps.
+* `ask_human` asks several questions with per-question multi-select and
+  option descriptions, in a polished card built on the existing
+  `QuestionPrompt`.
 * A shipped `sweave-harness` skill teaches the contract on demand.
 
 ## Steps
@@ -127,12 +155,31 @@ Split the per-call body in `loop.js` into two phases:
 * **Gate phase — sequential, call order.** Offered-set check, doom-repeat
   check, permission gate and any `resolveAsk`. Keeping asks here is what
   holds "one prompt open at a time".
-* **Run phase.** Each tool declares `concurrent: true|false` (F1(b)).
-  Proposed: `read`, `glob`, `grep`, `git` (inspection), `list_specialists`,
-  `defer` = true; `edit`, `write`, `bash`, `todo`, `ask_human`, `escalate`,
-  `hand_off`, `report_back` = false. A run of consecutive concurrent calls
-  is awaited together; a non-concurrent call is a barrier that runs alone
-  after the group before it settles.
+* **Run phase — ordering by resource, not by tool (ruling 5).** Each tool
+  declares one of:
+  * `free` — touches no worktree state: `list_specialists`, `defer`.
+  * `reads(tree)` — `read`, `glob`, `grep`, `git` (inspection).
+  * `writes(tree)` — `edit`, `write`, and `bash` (its writes are unknown,
+    so it counts as a write to the worktree of its cwd).
+  * `serial` — session or human state, runs alone in call order: `todo`,
+    `ask_human`, `escalate`, `hand_off`, `report_back`.
+
+  `tree` is the resolved worktree root of the call's target. Within one
+  step, a call waits only for **earlier calls in the same tree that
+  conflict with it**: a write waits for earlier reads and writes there; a
+  read waits for earlier writes there (so `[edit a, read a]` still reads
+  the edit). Calls in different trees, and reads after reads, run
+  together. A specialist works in one worktree, so its own writes stay in
+  call order; concurrency gains come from reads, from `defer`, and from
+  calls that span trees.
+* **Across agents** the same key is the hook: agents in different
+  worktrees already never contend. Agents sharing a tree need a
+  per-worktree write lock held in the sidecar process (one process serves
+  every engine session). Today no specialist spawns sub-agents, so the
+  cross-agent lock is **not built here**; Step 1 only verifies whether the
+  reviewer — the one agent that runs in its parent's tree — has write
+  tools, and records the answer in the plan. If it does, the lock moves
+  into Step 1.
 * Events stream as each call settles; **history entries are appended in
   call order** after the group settles. One abort settles every in-flight
   call (each already races `abortThrow`). `iterSuccess` and the stuckness
@@ -141,9 +188,10 @@ Split the per-call body in `loop.js` into two phases:
 **Done gate (engine `npm test`):** two fake tools gated on promises the
 test resolves in reverse order both finish before either history entry is
 written, and the entries come out in call order (no wall-clock
-assertions); an `edit` between two `read`s is a barrier; two calls needing
-permission asks never have two asks open; abort during a group settles the
-turn; existing loop tests green.
+assertions); `[edit a, read a]` reads the edit; writes to two different
+trees overlap, two writes to one tree do not; two calls needing permission
+asks never have two asks open; abort during a group settles the turn;
+existing loop tests green.
 
 ### Step 2 — "Delivered in-turn" record + endpoint (Python) · ~0.5 day
 
@@ -204,29 +252,64 @@ engine passes it through.
 **Done gate:** a test that every enumerated rejection carries a remedy
 clause.
 
-### Step 5 — Shipped `sweave-harness` skill · ~0.5 day
+### Step 5 — Question tool v2 · ~1.5 days
+
+Batching exists (Starting point), so this step is about what the batch
+can express and how the card feels, not about adding batching.
+
+* **Contract (additive, all layers same shape, single `question` stays
+  byte-identical):** per question, optional `header` (short chip label),
+  `multiSelect: bool` (lifts the 2026-09-16 v1 lock; the user asked for
+  it), and options as `string | {label, description}`. Free text stays
+  available on every question. Store: `answers` becomes
+  `list[str | list[str]]` (a multi-select answer is the list of chosen
+  labels; old records read unchanged). Engine and MCP keep identical
+  `rejected:` strings. The max-5 cap is a policy default (B2) — kept; its
+  evidence is the 2026-09-16 one-card-per-ask design, and a live batch
+  that needs more is what would change it.
+* **Card (UI):** `TurnQuestions` renders each question through the
+  existing `QuestionPrompt` instead of its own markup (one component, not
+  two — A1). Proposed polish, to confirm against a screenshot of today's
+  card before building: header chips; option descriptions; multi-select
+  checkboxes; keyboard answering (letter badges / number keys, Enter to
+  send); a per-question answered state and a progress count on batches;
+  the answered card collapsing to a compact summary in the transcript;
+  Skip unchanged (system-confirmed, whole batch).
+* **Prompt:** the orchestrator charter and the specialists' `escalate`
+  guidance say "batch related questions in one `ask_human` call"; with
+  Step 1, two `ask_human` calls in one step run one after another (they
+  are `serial`), so batching is the way to get one card.
+
+**Done gate:** pytest (compat single, multi-select answer round-trip,
+option-object round-trip, legacy record projection, identical rejections
+engine/MCP); vitest (each kind renders via `QuestionPrompt`, multi-select
+posts a list, keyboard answer, compact answered summary); Playwright e2e
+stays green.
+
+### Step 6 — Shipped `sweave-harness` skill · ~0.5 day
 
 * Add a third skill root for skills that ship with Sweave
   (`sweave/skills/`, lowest precedence: project, then global, then
   built-in), via `discover_skills`.
 * `sweave/skills/sweave-harness/SKILL.md`: the delegation contract
   (`blocking`, the result prefixes, the Children lane), what each status
-  means (`review` = waiting on the human, not on you), and the error table
-  from Step 4.
+  means (`review` = waiting on the human, not on you), the error table
+  from Step 4, and how to ask well (batching, `multiSelect`, from Step 5).
 * **Drift guard:** a test that every result prefix `sweave.js` can return
   and every Step-4 remedy class appears in the skill.
 
 **Done gate:** pytest (discovery order, drift guard); the skill appears
 in the orchestrator's skill index.
 
-### Step 6 — Live gate
+### Step 7 — Live gate
 
 On a running server with the user's working model: one engine
 orchestrator turn defers two specialists in one step. Pass when both
 children's `started_at`/`completed_at` overlap, both results arrive in
 that turn's tool results, no synthesis round runs, and the orchestrator
 makes no `delegations.json` reads. Then one opencode-path turn shows the
-old `queued:` + synthesis still works.
+old `queued:` + synthesis still works. Then one turn asks a batch of two
+questions (one multi-select) and the answers reach the model.
 
 ## Non-goals
 
