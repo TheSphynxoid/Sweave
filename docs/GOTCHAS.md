@@ -1111,6 +1111,15 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
   after the turn's `done` event; readers that need it on disk (tests) `await
   store.idle()`. Re-run the bench (`node bench/load.mjs --scenario a`) after touching
   the store or the turn loop.
+- **Engine SSE merges token deltas; provider calls use `providerFetch` (2026-11-22).**
+  `sweave-engine/src/sse.js` merges consecutive `token` (or `reasoning`) deltas arriving
+  within 30 ms into one frame, so a stub that sends deltas back to back yields ONE event:
+  a test about incremental streaming spaces its chunks wider than 30 ms
+  (`STUB["chunk_gap"]` in `tests/test_engine_chat.py`). Provider HTTP goes through
+  `src/http-client.js` (node:http), not `fetch`; it keeps fetch's error shapes
+  ("fetch failed" / "terminated" / abort reason) that `retry.js` matches on. With a proxy
+  variable set it falls back to `fetch` - that is also how the bench A/B's the two.
+
 
 ## Paths & config
 
