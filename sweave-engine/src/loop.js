@@ -605,6 +605,10 @@ const SWEAVE_TOOL_NAMES = new Set([
  */
 export async function runLoop(loopCtx) {
   const { session, saveSession, store, emit, body, resolved, cwd, signal, isAborted, liveMessageId = null } = loopCtx;
+  // Clock seam for the time-window rules (burst rule below). Tests
+  // inject a fake clock instead of waiting out a real 120s window;
+  // production never passes one.
+  const now = typeof loopCtx.now === "function" ? loopCtx.now : Date.now;
   // Turn boundary: one /run = one turn. Once-grants die here ("allow
   // once" covers the folder for the turn that blessed it, never the
   // next); always-grants in the session map survive across turns.
@@ -1004,13 +1008,13 @@ export async function runLoop(loopCtx) {
       noProgressStreak = 0;
       streakStart = 0;
     } else {
-      if (noProgressStreak === 0) streakStart = Date.now();
+      if (noProgressStreak === 0) streakStart = now();
       noProgressStreak += 1;
     }
     if (iterSuccess === 0) failedIters += 1;
     if (
       noProgressStreak >= NO_PROGRESS_LIMIT &&
-      Date.now() - streakStart <= NO_PROGRESS_BURST_SECONDS * 1000
+      now() - streakStart <= NO_PROGRESS_BURST_SECONDS * 1000
     ) {
       emit(handoffPayload("no_progress"));
       throw Object.assign(

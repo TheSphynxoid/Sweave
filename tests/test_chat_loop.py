@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -99,6 +98,7 @@ def _build_chat_loop(
     send_responses: list[str] | None = None,
     reason_responses: list[str] | None = None,
     send_delay: float = 0.0,
+    send_gate: Any = None,
     send_error: Exception | None = None,
     event_bus: Any = None,
     turn_timeout: float = 10.0,
@@ -111,7 +111,9 @@ def _build_chat_loop(
     response is consumed per send call (FIFO; ``"ok"`` when
     exhausted); each consumed response is also emitted via on_chunk
     (and every reason via on_reasoning) so streaming + thinking
-    paths exercise. ``send_error`` raises instead.
+    paths exercise. ``send_error`` raises instead. ``send_gate`` is an
+    async callable each send awaits first (a barrier for concurrency
+    tests).
     """
     from sweave.chat.loop import ChatLoop
 
@@ -130,6 +132,8 @@ def _build_chat_loop(
                             on_reasoning=None, **kwargs):
             if send_delay:
                 await asyncio.sleep(send_delay)
+            if send_gate is not None:
+                await send_gate()
             for r in reasons:
                 if on_reasoning is not None:
                     on_reasoning(r)
@@ -415,19 +419,27 @@ async def test_chat_loop_different_sessions_run_in_parallel(tmp_path: Path):
     pm.create_project("demo", path=tmp_path)
     s1 = pm.create_session("demo", session_name="s1")
     s2 = pm.create_session("demo", session_name="s2")
-    # send_delay 0.1s per call; if the lock were global, two parallel
-    # calls would take ~0.2s. We assert they finish in ~0.1s.
-    chat = _build_chat_loop(pm=pm, send_delay=0.1)
+    # Each turn's send waits until the other turn's send has started.
+    # A global lock never lets the second send start, so the first
+    # times out. (Was a wall-clock bound, elapsed < 0.5s for two 0.1s
+    # sends, which a serial run at ~0.2s also passed.)
+    arrived = 0
+    both_in = asyncio.Event()
 
-    t0 = time.monotonic()
+    async def gate():
+        nonlocal arrived
+        arrived += 1
+        if arrived >= 2:
+            both_in.set()
+        await asyncio.wait_for(both_in.wait(), timeout=5.0)
+
+    chat = _build_chat_loop(pm=pm, send_gate=gate)
+
     await asyncio.gather(
         chat.run_turn(session_id=s1.id, user_content="a"),
         chat.run_turn(session_id=s2.id, user_content="b"),
     )
-    elapsed = time.monotonic() - t0
-    # Generous upper bound (10x delay) -- parallel execution should
-    # easily fit. A serial global lock would be ~0.2s.
-    assert elapsed < 0.5, f"parallel turns took {elapsed:.2f}s; expected <0.5s"
+    assert both_in.is_set(), "chat turns in different sessions were serialised"
 
 
 # ---------------------------------------------------------------------------

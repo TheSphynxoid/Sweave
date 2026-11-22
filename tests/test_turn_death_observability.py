@@ -112,6 +112,9 @@ def _build_state(monkeypatch, tmp_path: Path):
     from sweave.web import state as state_mod
 
     monkeypatch.setattr(PathCls, "home", classmethod(lambda cls: tmp_path))
+    from tests.jobs import park_background_jobs
+
+    park_background_jobs(monkeypatch)
     original_build = state_mod.AppState.build
 
     @classmethod

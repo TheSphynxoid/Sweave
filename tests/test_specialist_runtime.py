@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from pathlib import Path
 from typing import Any
 
@@ -806,9 +805,8 @@ async def test_concurrent_runs_for_same_key_serialise(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_different_keys_run_in_parallel(tmp_path: Path):
     """Different (specialist, worktree) keys run concurrently. We
-    verify the absence of cross-key blocking by running two keys
-    and asserting the total wall-time is < the sum of their
-    per-call sleeps."""
+    verify the absence of cross-key blocking by making each key's send
+    wait for the other's: only concurrent runs get past the barrier."""
     class _T(httpx.MockTransport):
         def __init__(self, handler=None):
             super().__init__(handler or self.handle_request)
@@ -862,8 +860,20 @@ async def test_different_keys_run_in_parallel(tmp_path: Path):
             trace_b = TraceLog("d-pb", base_dir=tmp_path)
             real_send = sr_mod.SpecialistRuntime._send_message
 
+            # Both sends must be in flight at once: each waits at a barrier
+            # until the other arrives. Serialised keys never let the second
+            # send start, so the first times out. (Was a wall-clock bound,
+            # elapsed < 0.18s for two 0.1s sleeps, which a loaded machine
+            # missed under parallel test workers.)
+            arrived = 0
+            both_in = asyncio.Event()
+
             async def slow_send(self, process, body, trace, *args, **kwargs):
-                await asyncio.sleep(0.1)
+                nonlocal arrived
+                arrived += 1
+                if arrived >= 2:
+                    both_in.set()
+                await asyncio.wait_for(both_in.wait(), timeout=5.0)
                 # Non-streaming shim (see test_concurrent_runs_for_same_key_serialise
                 # for the rationale).
                 client = process._client
@@ -881,18 +891,12 @@ async def test_different_keys_run_in_parallel(tmp_path: Path):
 
             sr_mod.SpecialistRuntime._send_message = slow_send  # type: ignore[assignment]
             try:
-                t0 = time.monotonic()
-                await asyncio.gather(
+                results = await asyncio.gather(
                     runtime.run(specialist=spec_a, delegation=d_a, worktree_path=wt_a, message="a", trace=trace_a),
                     runtime.run(specialist=spec_b, delegation=d_b, worktree_path=wt_b, message="b", trace=trace_b),
                 )
-                elapsed = time.monotonic() - t0
-                # If the keys were serialised, the wall time would be
-                # ~0.2s (two 0.1s sleeps). Parallel: ~0.1s. Allow a
-                # generous fudge for CI.
-                assert elapsed < 0.18, (
-                    f"different keys appear to be serialised: {elapsed:.3f}s"
-                )
+                assert both_in.is_set(), "different keys appear to be serialised"
+                assert results == ["x", "x"], results
             finally:
                 sr_mod.SpecialistRuntime._send_message = real_send  # type: ignore[assignment]
         finally:

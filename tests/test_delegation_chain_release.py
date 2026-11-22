@@ -154,6 +154,9 @@ def client(monkeypatch, tmp_path: Path) -> TestClient:
     monkeypatch.setattr(
         Path, "home", classmethod(lambda cls: tmp_path)
     )
+    from tests.jobs import park_background_jobs
+
+    park_background_jobs(monkeypatch)
     original_build = state_mod.AppState.build
 
     @classmethod

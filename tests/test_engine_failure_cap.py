@@ -185,32 +185,9 @@ async def test_orchestrator_failure_volume_at_fifty(sidecar, worktree):
     assert handoffs[0]["handoff"]["failedIterations"] == 50
 
 
-@needs_node
-async def test_slow_streak_survives_burst_rule(sidecar, worktree):
-    """Burst rule (incident b8544168fa59): 4 rapid failures, then a
-    SLOW failure (tool-timeout at 120s, span >120s window) — the
-    5th failure must NOT trip. Slow accumulations belong to the
-    volume trip, not the streak.
-
-    Takes ~2.5 minutes by construction (the window is the point).
-    """
-    _reset_stub()
-    STUB["script"] = [
-        {"calls": [_call("bash", {"command": "exit 1"})]},
-        {"calls": [_call("bash", {"command": "exit 2"})]},
-        {"calls": [_call("bash", {"command": "exit 3"})]},
-        {"calls": [_call("bash", {"command": "exit 4"})]},
-        {"calls": [_call("bash", {"command": "sleep 140"})]},
-        {"text": "SLOW FLAIL SURVIVED"},
-    ]
-    from sweave.harness.engine import SweaveEngineHarness
-
-    proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["bash"]))
-    trace = _FakeTrace()
-    result = await proc.send(_message("flail slowly"), trace=trace)
-    assert result.success, result.error
-    assert result.output == "SLOW FLAIL SURVIVED"
-    assert trace.of("tool.failed")
+# The burst rule's slow-streak case (a 5th failure past the 120s window does
+# not trip) lives in sweave-engine/test/burst-rule.test.mjs: it drives
+# runLoop with an injected clock instead of waiting out a real bash timeout.
 
 
 @needs_node

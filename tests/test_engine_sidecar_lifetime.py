@@ -179,6 +179,10 @@ class _FakeProc:
 
     def kill(self) -> None:
         self.calls.append("kill")
+        # A real kill ends the process, so the next wait() returns. The
+        # fake used to keep hanging here, costing the force-kill test a
+        # real 30s sleep after the patched wait_for had already timed out.
+        self._hang = False
 
     async def wait(self) -> int:
         self.calls.append("wait")
