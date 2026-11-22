@@ -227,6 +227,12 @@ class JobRunner:
             tuple[Callable[[], str | None], Callable[[str], None]] | None,
         ]
         | None = None,
+        # Change-log Step 3b.1: project name -> the project's change-log
+        # dir (``ProjectManager.change_log_dir``, the one owner of that
+        # path). A child worktree's boundaries are written there beside the
+        # copy store. None = no change-log rows for children, never a guess
+        # at a home-anchored path (a test runner would write the user's).
+        change_log_dir_resolver: Callable[[str], Path] | None = None,
     ) -> None:
         self.delegate_tool = delegate_tool
         self.stores = delegation_stores
@@ -294,6 +300,7 @@ class JobRunner:
         self.project_config_resolver = project_config_resolver
         self.worktree_base_resolver = worktree_base_resolver
         self.worktree_manager_factory = worktree_manager_factory
+        self.change_log_dir_resolver = change_log_dir_resolver
         # Step 4: transient per-task harness overrides
         # (submit(harness=...) -> _run pops). In-memory only: a
         # restart mid-flight loses the override and the recovered
@@ -565,6 +572,9 @@ class JobRunner:
         project_dir = self._project_dir_for(delegation)
         if project_dir is None:
             return False
+        await self._capture_task_change_log(
+            delegation, trace, phase, created, Path(project_dir), Path(tree)
+        )
         try:
             store = WorktreeSnapshotStore(project_dir)
             manifest = await store.acapture(
@@ -600,6 +610,70 @@ class JobRunner:
         except Exception:  # noqa: BLE001
             pass
         return True
+
+    async def _capture_task_change_log(
+        self,
+        delegation: Delegation,
+        trace: TraceLog,
+        phase: str,
+        created: bool,
+        project_dir: Path,
+        tree: Path,
+    ) -> None:
+        """Write the child worktree's boundary into the session's change log.
+
+        Beside the copy store, not instead of it (Phase A): the copy store
+        still answers undo for every project until its phase is flipped. The
+        turn id is the copy store's own expression, which equals the chat
+        turn's id -- the user message carries the turn's delegation id -- so
+        the log groups a child's rows under the turn that delegated it.
+        Never raises and never fails the delegation; a failed capture is an
+        incomplete row, as for chat turns.
+        """
+        if self.change_log_dir_resolver is None:
+            return
+        session_id = delegation.parent_session_id
+        project_name = delegation.project_name
+        if not session_id or not project_name:
+            return
+        try:
+            from sweave.workspace.changes import ChangeLog
+
+            log = ChangeLog(
+                project_name,
+                project_dir,
+                metadata_dir=self.change_log_dir_resolver(project_name),
+            )
+            change = await asyncio.to_thread(
+                log.capture_or_incomplete,
+                session_id=session_id,
+                turn_id=delegation.chain_root_id
+                or delegation.parent_task_id
+                or delegation.delegation_id,
+                worktree_path=tree,
+                phase=phase,
+                branch=delegation.branch,
+                created=created,
+            )
+            trace.append(
+                "worktree_change" if change.complete
+                else "worktree_change_incomplete",
+                {
+                    "phase": phase,
+                    "tree": change.tree_sha or None,
+                    "worktree": str(tree),
+                    "created": created,
+                    "reason": change.incomplete_reason,
+                },
+            )
+        except Exception:  # noqa: BLE001 - the log never fails a delegation
+            try:
+                trace.append(
+                    "worktree_change_failed",
+                    {"phase": phase, "worktree": str(tree)},
+                )
+            except Exception:  # noqa: BLE001
+                pass
 
     async def _remove_task_worktree(
         self, delegation: Delegation, trace: TraceLog

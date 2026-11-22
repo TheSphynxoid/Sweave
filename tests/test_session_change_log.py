@@ -121,14 +121,37 @@ def test_capture_of_an_unchanged_committed_tree_writes_no_bytes(tmp_path: Path):
     Every blob is already in the user's repo, so a correct alternates setup
     means the capture writes NOTHING. A non-zero count means the sidecar
     cannot see the user's objects, and the whole plan's premise is wrong.
+
+    Since ruling 7 the capture is raw, so the claim holds for files whose
+    bytes ARE the repo's blobs: LF files. (``write_text`` writes CRLF on
+    Windows, so the files are rewritten as LF first; the CRLF case is the
+    next test.)
     """
     repo = _make_repo(tmp_path)
+    for i in range(12):
+        (repo / f"file{i:03d}.txt").write_bytes(f"base {i}\n".encode())
     log = _make_log(repo, tmp_path)
     log.ensure_store()
     assert _sidecar_bytes(log) == 0, "fresh sidecar must hold no objects"
 
     log.capture(session_id="s1", turn_id="t1", worktree_path=repo, phase="before")
     assert _sidecar_bytes(log) == 0
+
+
+def test_a_crlf_tree_costs_its_bytes_once_then_nothing(tmp_path: Path):
+    """Ruling 7's measured cost: under autocrlf=true a CRLF file's raw bytes
+    are not the repo's LF-normalized blob, so the first capture stores it.
+    Every later capture of the unchanged file costs nothing."""
+    repo = _make_repo(tmp_path)
+    for i in range(12):
+        (repo / f"file{i:03d}.txt").write_bytes(f"base {i}\r\n".encode())
+    log = _make_log(repo, tmp_path)
+    log.capture(session_id="s1", turn_id="t1", worktree_path=repo, phase="before")
+    first = _sidecar_bytes(log)
+    assert first > 0
+    log.capture(session_id="s1", turn_id="t1", worktree_path=repo, phase="after")
+    log.capture(session_id="s1", turn_id="t2", worktree_path=repo, phase="before")
+    assert _sidecar_bytes(log) == first
 
 
 def test_capture_of_an_edited_file_costs_only_that_file(tmp_path: Path):
@@ -387,14 +410,15 @@ def test_phase_b_is_refused_while_a_session_is_uncovered(tmp_path: Path):
     log.capture(session_id="s1", turn_id="t1", worktree_path=repo, phase="before")
 
     live = ["s1", "s2"]
+    wt = str(repo)
     boundaries = {
-        "s1": {("t1", "before"), ("t1", "after")},
-        "s2": {("t1", "before")},
+        "s1": {("t1", "before", wt), ("t1", "after", wt)},
+        "s2": {("t1", "before", wt)},
     }
     report = log.readiness(live_session_ids=live, known_boundaries=boundaries)
     assert report.ready is False
     assert "s2" in report.sessions_missing_records
-    assert "s1:t1:after" in report.boundaries_missing_from_log
+    assert f"s1:t1:after:{wt}" in report.boundaries_missing_from_log
 
     # Refused for the RIGHT reason: the inputs were supplied and still uncovered.
     with pytest.raises(ChangeLogError, match="not ready"):
@@ -411,7 +435,9 @@ def test_phase_b_is_allowed_once_every_boundary_is_covered(tmp_path: Path):
     report = log.set_phase(
         PHASE_B,
         live_session_ids=["s1"],
-        known_boundaries={"s1": {("t1", "before"), ("t1", "after")}},
+        known_boundaries={
+            "s1": {("t1", "before", str(repo)), ("t1", "after", str(repo))}
+        },
         note="covered",
     )
     assert report.ready is True, report.summary()
@@ -476,7 +502,7 @@ def test_readiness_notices_a_record_whose_tree_vanished(tmp_path: Path):
 
     report = log.readiness(
         live_session_ids=["s1"],
-        known_boundaries={"s1": {("t1", "before")}},
+        known_boundaries={"s1": {("t1", "before", str(repo))}},
     )
     assert report.ready is False
     assert any(b.startswith("tree:") for b in report.boundaries_missing_from_log)

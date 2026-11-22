@@ -35,6 +35,13 @@ exec-bit change is invisible under ``core.fileMode=false``, so a
 permission-only edit is not undoable through the log on Windows; and renaming
 a file to a gitignored name leaves the ledger, so undo will not restore it.
 The second is the same family as lifecycle ruling 18's accepted gap.
+
+Rows are captured **raw** (ruling 7, 2026-11-22): line-ending conversion and
+attribute filters are switched off, so the recorded blob is the worktree's
+bytes. A normalized capture gives a CRLF file and an LF file with the same text
+the same blob, and then no restore can put the right bytes back. A repo with a
+``$GIT_COMMON_DIR/info/attributes`` file records an incomplete boundary,
+because those flags cannot switch that file off.
 """
 
 from __future__ import annotations
@@ -63,6 +70,31 @@ SCHEMA_VERSION = 1
 # sometimes false is a rule that stops being read.
 PHASE_A = "A"
 PHASE_B = "B"
+
+#: Ruling 7. A row captured with conversion off, whose blobs are the
+#: worktree's bytes. Rows written before 3b carry no mode: they were captured
+#: normalized, cannot be restored byte-exactly, and are not undo points.
+CAPTURE_MODE_RAW = "raw"
+
+# git's empty tree. ``--attr-source`` reads .gitattributes from it instead of
+# from the worktree, i.e. from nowhere. (A sha256 repo would need its own empty
+# tree; there the capture fails and records an incomplete row -- fail closed.)
+_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def _raw_args() -> list[str]:
+    """Flags that make ``add`` record, and ``checkout-index`` write, raw bytes.
+
+    Measured byte-exact for CRLF, LF, mixed and binary files under every
+    ``core.autocrlf`` value and a repo ``.gitattributes`` (GOTCHAS #23).
+    """
+    return [
+        "-c", "core.autocrlf=false",
+        "-c", "core.eol=lf",
+        "-c", "core.safecrlf=false",
+        "-c", f"core.attributesFile={os.devnull}",
+        f"--attr-source={_EMPTY_TREE}",
+    ]
 
 
 class ChangeLogError(RuntimeError):
@@ -101,6 +133,14 @@ class SessionChange:
     # it loads as False, which is the safe direction (restore rather than
     # remove -- never delete a worktree because a field is missing).
     created: bool = False
+    # Ruling 6: the worktree's REAL index as a tree (``git write-tree`` over a
+    # copy of it), so an undo can put staged-vs-unstaged back. Empty when it
+    # could not be written (an index with conflicts) or for a row written
+    # before 3b; a restore then sets the index to the branch head.
+    index_tree: str = ""
+    # Ruling 7: ``"raw"`` for a byte-exact capture, empty for a row written
+    # before 3b (normalized, not an undo point).
+    capture_mode: str = ""
     captured_at: datetime = field(default_factory=datetime.now)
     # Step 2 writes these; the fields exist here so Step 1's records are the
     # same shape Step 2 fills in, and no migration is needed to add them.
@@ -124,6 +164,8 @@ class SessionChange:
             "base_commit": self.base_commit,
             "branch": self.branch,
             "created": self.created,
+            "index_tree": self.index_tree,
+            "capture_mode": self.capture_mode,
             "captured_at": self.captured_at.isoformat(),
             "attributed_paths": list(self.attributed_paths),
             "attributed_unresolved": self.attributed_unresolved,
@@ -143,6 +185,8 @@ class SessionChange:
             base_commit=data.get("base_commit"),
             branch=data.get("branch"),
             created=bool(data.get("created", False)),
+            index_tree=str(data.get("index_tree") or ""),
+            capture_mode=str(data.get("capture_mode") or ""),
             captured_at=datetime.fromisoformat(data["captured_at"]),
             attributed_paths=list(data.get("attributed_paths", [])),
             attributed_unresolved=int(data.get("attributed_unresolved", 0)),
@@ -155,6 +199,21 @@ class SessionChange:
     def is_rollback_point(self) -> bool:
         """Whether this row can answer "what did the tree look like here"."""
         return self.complete and bool(self.tree_sha)
+
+    @property
+    def is_restorable(self) -> bool:
+        """A rollback point the log can restore BYTE-EXACTLY (ruling 7)."""
+        return self.is_rollback_point and self.capture_mode == CAPTURE_MODE_RAW
+
+
+def _path_key(path: str | Path) -> str:
+    """One spelling per worktree, for comparing recorded paths.
+
+    Rows store ``Path.resolve()``; a caller may hand in an unresolved or
+    differently-cased path (Windows), and two spellings of one worktree must
+    not read as two worktrees -- or as a missing one.
+    """
+    return os.path.normcase(str(Path(path).resolve()))
 
 
 @dataclass
@@ -412,11 +471,42 @@ class ChangeLog:
         """
         git_dir = _git_text(
             ["rev-parse", "--absolute-git-dir"], cwd=worktree).strip()
-        key = hashlib.sha256(
-            f"{worktree.resolve()}|{git_dir}".encode()
-        ).hexdigest()[:32]
+        key = self._shadow_key(worktree, git_dir, mode=CAPTURE_MODE_RAW)
         self.shadow_dir.mkdir(parents=True, exist_ok=True)
         return self.shadow_dir / f"{key}.index"
+
+    @staticmethod
+    def _shadow_key(worktree: Path, git_dir: str, *, mode: str) -> str:
+        """The capture mode is part of the key (ruling 7): a normalized
+        index's stat cache would keep serving the normalized blob of every
+        unchanged file to a raw capture."""
+        suffix = f"|{mode}" if mode else ""
+        return hashlib.sha256(
+            f"{worktree.resolve()}|{git_dir}{suffix}".encode()
+        ).hexdigest()[:32]
+
+    def _refuse_info_attributes(self, worktree: Path) -> None:
+        """Fail closed where a raw capture cannot be byte-exact.
+
+        ``$GIT_COMMON_DIR/info/attributes`` outranks every flag in
+        :func:`_raw_args`, so a row captured under one may record converted
+        bytes. Refusing makes the boundary explicitly incomplete instead of
+        silently lossy.
+        """
+        common = _git_text(
+            ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=worktree).strip()
+        attrs = Path(common) / "info" / "attributes"
+        try:
+            text = attrs.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        if any(line.strip() and not line.lstrip().startswith("#")
+               for line in text.splitlines()):
+            raise ChangeLogError(
+                f"{attrs} sets git attributes; a raw capture cannot be "
+                "byte-exact under info/attributes"
+            )
 
     def sweep_shadow_indexes(self) -> int:
         """Drop persisted indexes whose worktree no longer exists."""
@@ -448,14 +538,47 @@ class ChangeLog:
         """
         worktree = Path(worktree).resolve()
         self.ensure_store()
+        self._refuse_info_attributes(worktree)
         index = self._shadow_index_path(worktree)
         index.with_suffix(".worktree").write_text(
             str(worktree) + "\n", encoding="utf-8")
         env = self._capture_env(worktree, index)
+        raw = _raw_args()
         if not index.exists():
-            _run(["read-tree", "--empty"], cwd=worktree, env=env)
-        _run(["add", "-A", "."], cwd=worktree, env=env)
-        return _git_text(["write-tree"], cwd=worktree, env=env).strip()
+            _run([*raw, "read-tree", "--empty"], cwd=worktree, env=env)
+        _run([*raw, "add", "-A", "."], cwd=worktree, env=env)
+        return _git_text([*raw, "write-tree"], cwd=worktree, env=env).strip()
+
+    def index_tree(self, worktree: Path) -> str:
+        """The worktree's real index as a tree, written into the sidecar.
+
+        Runs over a COPY of the index: ``write-tree`` stores a cache-tree
+        extension back into the index it read, and a capture must never write
+        into the user's ``.git``. Returns ``""`` when the index cannot be
+        written as a tree (unmerged entries); a restore then falls back to the
+        branch head, which is ruling 6's (b) behaviour for that one row.
+        """
+        worktree = Path(worktree).resolve()
+        git_dir = Path(_git_text(
+            ["rev-parse", "--absolute-git-dir"], cwd=worktree).strip())
+        real = git_dir / "index"
+        self.shadow_dir.mkdir(parents=True, exist_ok=True)
+        copy = self.shadow_dir / (
+            self._shadow_key(worktree, str(git_dir), mode="real") + ".tmp"
+        )
+        try:
+            if real.exists():
+                copy.write_bytes(real.read_bytes())
+            else:
+                copy.unlink(missing_ok=True)
+            env = self._capture_env(worktree, copy)
+            if not real.exists():
+                _run(["read-tree", "--empty"], cwd=worktree, env=env)
+            return _git_text(["write-tree"], cwd=worktree, env=env).strip()
+        except Exception:  # noqa: BLE001 - an unmerged index has no tree
+            return ""
+        finally:
+            copy.unlink(missing_ok=True)
 
     def _head(self, worktree: Path) -> str | None:
         try:
@@ -501,6 +624,7 @@ class ChangeLog:
         phase: str,
         branch: str | None = None,
         attribution: Any = None,
+        created: bool = False,
     ) -> SessionChange:
         """Record one turn boundary. Raises on a real failure.
 
@@ -522,6 +646,9 @@ class ChangeLog:
             tree_sha=tree,
             base_commit=self._head(worktree),
             branch=branch if branch is not None else self._branch(worktree),
+            created=created,
+            index_tree=self.index_tree(worktree),
+            capture_mode=CAPTURE_MODE_RAW,
         )
         if attribution is not None and phase == "after":
             fields = (
@@ -546,6 +673,7 @@ class ChangeLog:
         worktree_path: Path | str,
         phase: str,
         reason: str,
+        created: bool = False,
     ) -> SessionChange:
         """Record a boundary we FAILED to capture, as a first-class state.
 
@@ -560,6 +688,7 @@ class ChangeLog:
             worktree_path=str(Path(worktree_path).resolve()),
             phase=phase,
             tree_sha="",
+            created=created,
             complete=False,
             incomplete_reason=reason,
         )
@@ -575,6 +704,7 @@ class ChangeLog:
         phase: str,
         branch: str | None = None,
         attribution: Any = None,
+        created: bool = False,
     ) -> SessionChange:
         """Capture, degrading to an explicit incomplete record on failure.
 
@@ -585,7 +715,7 @@ class ChangeLog:
             return self.capture(
                 session_id=session_id, turn_id=turn_id,
                 worktree_path=worktree_path, phase=phase, branch=branch,
-                attribution=attribution,
+                attribution=attribution, created=created,
             )
         except Exception as exc:  # noqa: BLE001 - a turn must not die here
             try:
@@ -593,6 +723,7 @@ class ChangeLog:
                     session_id=session_id, turn_id=turn_id,
                     worktree_path=worktree_path, phase=phase,
                     reason=f"{type(exc).__name__}: {exc}",
+                    created=created,
                 )
             except Exception:  # noqa: BLE001
                 raise
@@ -617,19 +748,38 @@ class ChangeLog:
                 continue
         return out
 
-    def boundary(self, session_id: str, turn_id: str,
-                 phase: str) -> SessionChange | None:
-        """The record for one (turn, phase), or None."""
-        for change in self.changes(session_id):
-            if change.turn_id == turn_id and change.phase == phase:
-                return change
-        return None
+    def boundary(self, session_id: str, turn_id: str, phase: str, *,
+                 worktree_path: str | Path | None = None) -> SessionChange | None:
+        """The record for one (turn, phase, worktree), or None.
 
-    def state_before(self, session_id: str, turn_id: str) -> SessionChange | None:
-        return self.boundary(session_id, turn_id, "before")
+        A delegated turn has rows for the session's worktree AND its
+        children's, so ``(turn, phase)`` alone can name several. Without a
+        ``worktree_path`` this refuses to guess between them rather than
+        return whichever was written first (the 3b audit's finding 2).
+        """
+        rows = [
+            c for c in self.changes(session_id)
+            if c.turn_id == turn_id and c.phase == phase
+        ]
+        if worktree_path is not None:
+            want = _path_key(worktree_path)
+            rows = [c for c in rows if _path_key(c.worktree_path) == want]
+        elif len({_path_key(c.worktree_path) for c in rows}) > 1:
+            raise ChangeLogError(
+                f"turn {turn_id} has {phase} rows for more than one worktree; "
+                "name the worktree"
+            )
+        return rows[0] if rows else None
 
-    def state_after(self, session_id: str, turn_id: str) -> SessionChange | None:
-        return self.boundary(session_id, turn_id, "after")
+    def state_before(self, session_id: str, turn_id: str, *,
+                     worktree_path: str | Path | None = None) -> SessionChange | None:
+        return self.boundary(session_id, turn_id, "before",
+                             worktree_path=worktree_path)
+
+    def state_after(self, session_id: str, turn_id: str, *,
+                    worktree_path: str | Path | None = None) -> SessionChange | None:
+        return self.boundary(session_id, turn_id, "after",
+                             worktree_path=worktree_path)
 
     def sessions(self) -> list[str]:
         if not self.log_dir.is_dir():
@@ -749,6 +899,16 @@ class ChangeLog:
                     else after.incomplete_reason
                 ) or "boundary is not a rollback point",
             )
+        if before.capture_mode != after.capture_mode:
+            return Reconciliation(
+                turn_id=after.turn_id,
+                worktree_path=after.worktree_path,
+                complete=False,
+                incomplete_reason=(
+                    "before and after were captured in different modes; "
+                    "their trees are not comparable"
+                ),
+            )
         status = self._diff_name_status(before, after)
         changed = set(status)
         claimed = {str(p) for p in (attributed_paths or ())}
@@ -764,7 +924,8 @@ class ChangeLog:
         )
 
     def reconcile_turn(
-        self, session_id: str, turn_id: str
+        self, session_id: str, turn_id: str, *,
+        worktree_path: str | Path | None = None,
     ) -> Reconciliation:
         """Reconcile one recorded turn, using the attribution it stored.
 
@@ -772,8 +933,16 @@ class ChangeLog:
         will read: one call, one answer, no caller assembling it by hand from
         two rows and a diff.
         """
-        before = self.state_before(session_id, turn_id)
-        after = self.state_after(session_id, turn_id)
+        try:
+            before = self.state_before(session_id, turn_id,
+                                       worktree_path=worktree_path)
+            after = self.state_after(session_id, turn_id,
+                                     worktree_path=worktree_path)
+        except ChangeLogError as exc:
+            return Reconciliation(
+                turn_id=turn_id, worktree_path="", complete=False,
+                incomplete_reason=str(exc),
+            )
         if before is None or after is None:
             missing = "before" if before is None else "after"
             return Reconciliation(
@@ -815,7 +984,7 @@ class ChangeLog:
         phase: str,
         *,
         live_session_ids: Iterable[str] | None = None,
-        known_boundaries: dict[str, set[tuple[str, str]]] | None = None,
+        known_boundaries: dict[str, set[tuple[str, str, str]]] | None = None,
         note: str | None = None,
     ) -> Readiness:
         """Set the project's phase. Returns the readiness report it acted on.
@@ -872,7 +1041,7 @@ class ChangeLog:
         self,
         *,
         live_session_ids: Iterable[str] | None = None,
-        known_boundaries: dict[str, set[tuple[str, str]]] | None = None,
+        known_boundaries: dict[str, set[tuple[str, str, str]]] | None = None,
     ) -> Readiness:
         """Is the log authoritative-safe for this project yet?
 
@@ -891,8 +1060,14 @@ class ChangeLog:
                 lets undo target any user message, so this is every session
                 with messages -- the caller enumerates it, and must raise
                 rather than pass a partial list.
-            known_boundaries: ``{session_id: {(turn_id, phase)}}`` from the
-                store being replaced. Same contract: raise if un-enumerable.
+            known_boundaries: ``{session_id: {(turn_id, phase, worktree)}}``
+                from the store being replaced. Same contract: raise if
+                un-enumerable. Keyed per WORKTREE (3b.1): a delegated turn
+                has rows for its children too, and a ``(turn, phase)`` key
+                was satisfied by the session's own rows alone.
+
+        Only raw rows count (ruling 7): a row written before 3b cannot be
+        restored byte-exactly, so it is not coverage.
         """
         if live_session_ids is None or known_boundaries is None:
             return Readiness(
@@ -907,17 +1082,29 @@ class ChangeLog:
         live = sorted(set(live_session_ids))
         missing_sessions: list[str] = []
         missing_boundaries: list[str] = []
+        raw_rows: dict[str, list[SessionChange]] = {}
         for session_id in live:
-            rows = self.changes(session_id)
+            rows = [
+                r for r in self.changes(session_id)
+                if r.capture_mode == CAPTURE_MODE_RAW
+            ]
+            raw_rows[session_id] = rows
             if not rows:
                 missing_sessions.append(session_id)
                 continue
-            have = {(r.turn_id, r.phase) for r in rows}
-            for turn_id, phase in sorted(known_boundaries.get(session_id, set())):
-                if (turn_id, phase) not in have:
-                    missing_boundaries.append(f"{session_id}:{turn_id}:{phase}")
+            have = {(r.turn_id, r.phase, _path_key(r.worktree_path)) for r in rows}
+            for turn_id, phase, worktree in sorted(
+                known_boundaries.get(session_id, set())
+            ):
+                if (turn_id, phase, _path_key(worktree)) not in have:
+                    missing_boundaries.append(
+                        f"{session_id}:{turn_id}:{phase}:{worktree}"
+                    )
         unrecorded = self.trees_exist(
-            r.tree_sha for rows in (self.changes(s) for s in live) for r in rows
+            sha
+            for rows in raw_rows.values()
+            for r in rows
+            for sha in (r.tree_sha, r.index_tree)
         )
         if unrecorded:
             missing_boundaries.extend(f"tree:{sha}" for sha in unrecorded)

@@ -2320,10 +2320,8 @@ class ChatLoop:
             log = ChangeLog(
                 session.project_name,
                 project_dir,
-                metadata_dir=(
-                    self.project_manager.projects_dir
-                    / session.project_name
-                    / "changes"
+                metadata_dir=self.project_manager.change_log_dir(
+                    session.project_name
                 ),
             )
             with TraceLog(turn_id) as change_trace:

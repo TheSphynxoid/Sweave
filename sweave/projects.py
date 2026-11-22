@@ -677,6 +677,14 @@ class ProjectManager:
         with self._lock_for(project.name):
             atomic_write_json_sync(config_file, project.to_dict())
 
+    def change_log_dir(self, project_name: str) -> Path:
+        """Where a project's change log lives (one owner for the path).
+
+        Chat turns and child delegations both write it; a second spelling of
+        this path would split one session's rows across two logs.
+        """
+        return self.projects_dir / project_name / "changes"
+
     def _session_paths(self, session: Session) -> tuple[Path, Path]:
         """Meta + messages paths for a session (dirs created)."""
         project_dir = self.projects_dir / session.project_name

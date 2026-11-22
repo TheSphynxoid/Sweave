@@ -297,6 +297,9 @@ async def lifespan(app: FastAPI):
 
     state.job_runner = JobRunner(
         delegate_tool=state.delegate_tool,
+        # Change-log Step 3b.1: child worktrees write the session's change
+        # log, at the path the ProjectManager owns.
+        change_log_dir_resolver=project_manager.change_log_dir,
         # JobRunner uses the per-project store registry; it picks a store
         # for the project on each delegation. M1.1 step 2.
         delegation_stores=state.delegation_stores,
