@@ -1029,7 +1029,8 @@ text once (1.57 MB / 1.8 s on this repo); a repo with
 readiness; a sha256 repo fails the raw capture (empty-tree id) and records
 incomplete rows — fail closed in both cases.
 
-**Step 4 — Hand off per project (DETAILED 2026-11-22, NOT STARTED; was
+**Step 4 — Hand off per project (4.1-4.3 DONE 2026-11-22, `2aa90c4`..`fb71200`;
+4.4's real-turn run PENDING a user ruling; close below. Was
 "Retire the copy store").** Renamed because the audit below showed the
 retirement cannot happen in this step: the copy store's code serves every
 project still in Phase A, so this step makes the handoff *possible and
@@ -1147,6 +1148,63 @@ is silently partial (one enumerator, raising, tested with an unloaded
 manager). Flip-back loss surprising an operator (the flag lists the turns
 before it acts). Log GC deleting a live tree (reachability reuse plus the
 fail-closed test).
+
+##### Step 4 close — 4.1-4.3 DONE, 4.4 partial (2026-11-22)
+
+Commits: 4.1 `2aa90c4` (backfill), 4.2 `2f35e9b` (operator + enumerator),
+4.3 `049f66f` (log GC + the alternates fix), 4.4 `fb71200` (readiness fix
+found by the real-project dry run). Gates: pytest **1908**, ruff 0,
+`run.py --check` 14/14. Every new test was falsified (code broken on
+purpose, test watched fail) before being accepted.
+
+**4.4, what ran and what did not.** The read-only dry run ran against all
+of the user's real projects. It found a real defect (below, 4) and after the
+fix reports Sweave 27/27, Sublima 1/1, live-gate 3/3 sessions ready, with
+**0 copy-store boundaries to backfill on any project**: the one snapshot on
+disk belongs to a child run with no parent session, for a worktree that no
+longer exists. The real-turn run (Direct turns + undo/redo across a flip on
+the running server) did **not** run: every model call goes through the
+user's provider keys, which sessions may not use (local rule). That run is
+what row 1 of the defaults table waits on before `auto_flip` is built, so it
+stays owed and no project has been flipped.
+
+Executor deviations (one block, per the method):
+
+1. **Module named `authority.py`, not `handoff.py`** -- "handoff" already
+   names the session handoff (`runtime/handoff.py`); AGENTS.md A2.
+2. **A listed file missing from `files/` is not a gap** -- the plan said such
+   a snapshot imports incomplete; the copy store's own restore treats it as
+   a deleted tracked file, and the import mirrors the restore.
+3. **`import_snapshot` takes no `session_id`** -- the manifest carries it.
+4. **Readiness: a live session with no known boundary is covered.** It
+   marked every session with zero raw rows uncovered, so all 27 of Sweave's
+   chat-only sessions would have refused the flip. The stated definition
+   ("cover every boundary the copy store knows") never required that, and
+   undo for such a session moves no tree under either store. The dry run
+   also hid it (it never computed readiness); it now previews readiness as
+   `--flip` would find it after the backfill, and a not-ready preview blocks.
+5. **Undo in flight blocks a flip in either direction** -- not in the plan.
+   A staged undo pins the current store's ids (`snap_...` / `cl1:...`), which
+   the other store cannot resolve. Invariant, so a refusal, no flag.
+6. **A flip-back that loses nothing needs no `--accept-loss`.** The plan said
+   the flag is required; it is required exactly when the list it prints is
+   non-empty. Same safety, no ritual.
+7. **Log GC drops deleted sessions only**, not unreachable turns inside live
+   sessions. That is the plan's own wording; per-turn trimming would need the
+   staged-undo reasoning the copy store's GC carries, for bytes the dedup
+   already makes small.
+8. **The sidecar's `alternates` file was CRLF on Windows** (since Step 1):
+   `write_text` in text mode, so git read the path as `objects\r`. Captures
+   never noticed (they pass the object dirs in the environment); the first
+   plain git command on the sidecar (4.3's keep-refs) failed. Now written and
+   compared as bytes; an existing CRLF file is repaired on the next
+   `ensure_store`.
+
+Known limits carried forward: the dry-run preview is optimistic about an
+import that then fails (it records an incomplete row and `set_phase`
+refuses for real); a turn in flight during a flip is not detected (the CLI
+cannot see the server's memory; its rows still land through the turn's
+`finally`).
 
 **Step 5 — The faithful "what changed" projection (1 session).** In the first
 consumer set by ruling (2026-09-27). The log knows exactly what changed, so
