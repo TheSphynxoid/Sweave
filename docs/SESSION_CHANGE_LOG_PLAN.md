@@ -930,6 +930,38 @@ imports it lazily, as it does the copy store.
    file that is staged and then further edited comes back staged-and-
    modified after undo, on both backends.
 
+##### Ruling 7 — RULED (A, raw capture), user, 2026-11-22
+
+7. **Byte-exact capture.** Found by the 3b execution audit before any code:
+   the capture `git add -A`s into the shadow index with the repo's own
+   line-ending rules, so under `core.autocrlf=true` (this machine) the
+   recorded blob is LF-normalized. A CRLF file and an LF file with the same
+   text get the same blob, and the 3b.3 restore (`checkout-index`) writes
+   both back as CRLF: measured, an LF-only file and a mixed CRLF/LF file both
+   come back all-CRLF. Information lost at capture cannot be recovered by any
+   restore. GOTCHAS #23, which said the round trip was cleared, is corrected.
+   Options: (A) **raw capture** — capture and restore with conversion off,
+   measured byte-exact for CRLF, LF, mixed and binary under every `autocrlf`
+   value and a repo `.gitattributes`; (B) declare it a limit (undo rewrites
+   line endings). **Ruling: (A).** Consequences, all in 3b.1:
+   - `SessionChange` gains `capture_mode` (additive; `"raw"` for new rows,
+     empty for rows written before 3b). Only raw rows are undo points for
+     the log backend, and only raw rows count toward readiness: an old row
+     cannot be restored byte-exactly, and nothing read it (Phase A), so
+     nothing is lost.
+   - The shadow index is keyed by capture mode too, so a raw capture never
+     reuses a normalized index whose stat cache would keep serving the
+     normalized blobs.
+   - `$GIT_COMMON_DIR/info/attributes` is still honoured under the flags, so
+     a repo that has one records an **incomplete** boundary (fail closed)
+     rather than a row that restores wrong bytes.
+   - Cost, measured on this repo (612 files): the first raw capture writes
+     1.57 MB into the sidecar in 1.8 s (CRLF text no longer dedupes against
+     the user's LF-normalized blobs); later captures take 46 ms and add
+     nothing for unchanged files. A one-time cost per project, not per turn.
+   - `reconcile` across a raw and a non-raw row is incomplete (the trees are
+     not comparable), which only happens at the upgrade boundary.
+
 **Step 4 — Retire the copy store (1 session).** `WorktreeSnapshotStore`'s
 file copying, the byte caps, `excluded_files`, and the byte-budget machinery
 go away as each project completes the handoff. Retention simplifies to "which
