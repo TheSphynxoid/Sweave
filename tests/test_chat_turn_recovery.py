@@ -83,11 +83,17 @@ def _build_chat_loop(
     push_interval: float = 0.0,
     final_text: str | None = None,
     send_error: Exception | None = None,
+    gate: tuple[asyncio.Event, asyncio.Event] | None = None,
 ):
     """ChatLoop with a stubbed SpecialistRuntime._send_message.
 
     ``chunks`` are pushed one at a time via on_chunk (with
     ``push_interval`` between pushes) before returning ``final_text``.
+
+    ``gate`` is ``(started, release)``: the send sets ``started`` and then
+    holds the turn until the test sets ``release``. The turn is registered
+    in ``run_turn`` before the provider send, so ``started`` means the
+    snapshot exists: a barrier, not a wall-clock wait.
     """
     from sweave.chat.loop import ChatLoop
     from sweave.runtime.serve_runner import ServeRunnerRegistry
@@ -111,6 +117,9 @@ def _build_chat_loop(
         async def fake_send(
             self, body=None, trace=None, on_chunk=None, on_reasoning=None, **kwargs
         ):
+            if gate is not None:
+                gate[0].set()
+                await gate[1].wait()
             for chunk in pushed:
                 if on_chunk is not None:
                     result = on_chunk(chunk)
@@ -150,8 +159,13 @@ def _build_chat_loop(
     return chat, event_bus
 
 
-async def _wait_for_active(chat, session_id: str, timeout: float = 2.0) -> dict:
-    """Poll until the session's turn-activity registry has an entry."""
+async def _wait_for_active(chat, session_id: str, timeout: float = 30.0) -> dict:
+    """Poll until the session's turn-activity registry has an entry.
+
+    ``timeout`` only bounds a hang. Under ``-n auto`` the turn's setup
+    before registration has been seen to take over 2 s, so a tight deadline
+    here failed tests that were not broken.
+    """
     deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
         snap = chat.active_turn_snapshot(session_id)
@@ -430,11 +444,12 @@ async def test_get_turn_endpoint_idle_then_active_then_idle(tmp_path):
     pm = ProjectManager(base_path=tmp_path / "projects")
     pm.create_project("demo", path=tmp_path)
     session = pm.create_session("demo", session_name="s1")
+    started, release = asyncio.Event(), asyncio.Event()
     chat, _bus = _build_chat_loop(
         pm=pm,
         chunks=["grow "],
-        push_interval=0.2,
         final_text="grow done",
+        gate=(started, release),
     )
     state = MagicMock()
     state.chat_loop = chat
@@ -445,13 +460,15 @@ async def test_get_turn_endpoint_idle_then_active_then_idle(tmp_path):
     task = asyncio.create_task(
         chat.run_turn(session_id=session.id, user_content="hi")
     )
-    await _wait_for_active(chat, session.id)
+    # Hang guard only: the barrier decides, not the clock.
+    await asyncio.wait_for(started.wait(), timeout=30.0)
     data = await api_get_session_turn(session.id, state)
     assert data["active"] is True
     turn = data["turn"]
     assert turn["delegation_id"]
     assert turn["status"] == "running"
 
+    release.set()
     result = await task
     assert result["content"] == "grow done"
     await _wait_for_idle(chat, session.id)
