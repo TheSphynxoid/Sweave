@@ -83,6 +83,13 @@ CAPTURE_MODE_RAW = "raw"
 # tree; there the capture fails and records an incomplete row -- fail closed.)
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
+# Where a row came from (Step 4.1). A backfilled row is the same state as a
+# capture of it would have been, but the record says which it is (AGENTS.md
+# A2): "the log captured this" and "the log imported this from the copy
+# store" are different claims about provenance.
+SOURCE_CAPTURE = "capture"
+SOURCE_COPY_STORE = "copy_store"
+
 
 def _raw_args() -> list[str]:
     """Flags that make ``add`` record, and ``checkout-index`` write, raw bytes.
@@ -154,6 +161,8 @@ class SessionChange:
     # then say "we failed to record this" instead of leaving a hole.
     complete: bool = True
     incomplete_reason: str | None = None
+    # Step 4.1, additive: a row written before it loads as a capture.
+    source: str = SOURCE_CAPTURE
     schema_version: int = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -173,6 +182,7 @@ class SessionChange:
             "attributed_unresolved": self.attributed_unresolved,
             "complete": self.complete,
             "incomplete_reason": self.incomplete_reason,
+            "source": self.source,
             "schema_version": self.schema_version,
         }
 
@@ -194,6 +204,7 @@ class SessionChange:
             attributed_unresolved=int(data.get("attributed_unresolved", 0)),
             complete=bool(data.get("complete", True)),
             incomplete_reason=data.get("incomplete_reason"),
+            source=str(data.get("source") or SOURCE_CAPTURE),
             schema_version=int(data.get("schema_version", SCHEMA_VERSION)),
         )
 
@@ -729,6 +740,147 @@ class ChangeLog:
                 )
             except Exception:  # noqa: BLE001
                 raise
+
+    # -- backfill (Step 4.1) -------------------------------------------
+
+    def import_snapshot(self, manifest: dict[str, Any],
+                        snapshot_dir: Path | str) -> SessionChange:
+        """Record a copy-store snapshot as a raw log row. Idempotent.
+
+        Why it exists: readiness needs a raw row for every boundary the copy
+        store knows, for every session that can still be undone, and undo may
+        target any message -- so a project with history never becomes ready
+        by waiting. Importing is sound because the copy store kept the bytes
+        raw (``shutil.copy2``), the real index (``index.bin``) and HEAD: the
+        imported row IS that state, which the tests pin by tree-sha equality
+        with a raw capture of the same worktree.
+
+        The tree is exactly what the copy store's restore would put back: the
+        files present under ``files/`` plus ``links``. A listed file absent
+        from ``files/`` was a deleted tracked file, so it is absent from the
+        tree too -- not a gap.
+
+        A snapshot that left files out (``excluded_files``, over its byte
+        caps) imports as an INCOMPLETE row: the log's restore deletes paths
+        its target lacks, so a tree missing a capped file would destroy that
+        file on undo. Fail closed; the project stays in Phase A until that
+        session can no longer be undone to.
+        """
+        snapshot_dir = Path(snapshot_dir)
+        session_id = str(manifest["session_id"])
+        turn_id = str(manifest["turn_id"])
+        phase = str(manifest["phase"])
+        worktree = str(manifest["worktree_path"])
+        captured_at = datetime.fromisoformat(str(manifest["created_at"]))
+        key = _path_key(worktree)
+        for row in self.changes(session_id):
+            if (
+                row.source == SOURCE_COPY_STORE
+                and row.turn_id == turn_id
+                and row.phase == phase
+                and row.captured_at == captured_at
+                and _path_key(row.worktree_path) == key
+            ):
+                return row
+        change = SessionChange(
+            session_id=session_id,
+            turn_id=turn_id,
+            worktree_path=worktree,
+            phase=phase,
+            base_commit=manifest.get("head") or None,
+            branch=manifest.get("branch") or None,
+            created=bool(manifest.get("created", False)),
+            captured_at=captured_at,
+            source=SOURCE_COPY_STORE,
+        )
+        excluded = manifest.get("excluded_files") or []
+        if excluded:
+            change.complete = False
+            change.incomplete_reason = (
+                f"copy-store snapshot {manifest.get('snapshot_id')} excluded "
+                f"{len(excluded)} file(s) over its byte caps; restoring it "
+                "would delete them"
+            )
+        else:
+            try:
+                change.tree_sha = self._import_tree(manifest, snapshot_dir)
+                change.index_tree = self._import_index(snapshot_dir)
+                change.capture_mode = CAPTURE_MODE_RAW
+            except Exception as exc:  # noqa: BLE001 - recorded, not raised
+                change.tree_sha = ""
+                change.complete = False
+                change.incomplete_reason = (
+                    f"import failed: {type(exc).__name__}: {exc}"
+                )
+        self._append(change)
+        return change
+
+    def _import_env(self, work_tree: Path, index_file: Path) -> dict[str, str]:
+        """Read nothing of the user's repo but its objects; write only ours."""
+        return {
+            "GIT_DIR": str(self.store_path),
+            "GIT_WORK_TREE": str(work_tree),
+            "GIT_INDEX_FILE": str(index_file),
+            "GIT_OBJECT_DIRECTORY": str(self.store_path / "objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(self._project_objects_dir()),
+        }
+
+    def _project_bool(self, key: str, default: bool) -> bool:
+        out = _git_text(["config", "--bool", key], cwd=self.project_dir,
+                        check=False).strip()
+        return default if out not in ("true", "false") else out == "true"
+
+    def _import_tree(self, manifest: dict[str, Any], snapshot_dir: Path) -> str:
+        self.ensure_store()
+        files_dir = snapshot_dir / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        self.shadow_dir.mkdir(parents=True, exist_ok=True)
+        index = self.shadow_dir / f"import-{manifest.get('snapshot_id')}.idx"
+        index.unlink(missing_ok=True)
+        env = self._import_env(files_dir, index)
+        # The same flags a live capture runs with, plus the project's own
+        # fileMode, so the mode bits match what ``add -A`` in the worktree
+        # records. ``-f``: every file here was in scope when captured, and a
+        # tracked file that matches an ignore rule is still tracked.
+        raw = [
+            *_raw_args(),
+            "-c", f"core.fileMode={str(self._project_bool('core.fileMode', True)).lower()}",
+        ]
+        try:
+            _run([*raw, "read-tree", "--empty"], cwd=files_dir, env=env)
+            _run([*raw, "add", "-A", "-f", "."], cwd=files_dir, env=env)
+            for relative, target in sorted((manifest.get("links") or {}).items()):
+                proc = run_no_window(
+                    ["git", "hash-object", "-w", "--stdin"], cwd=files_dir,
+                    env=_merged_env(env), input=os.fsencode(str(target)),
+                    capture_output=True, check=True,
+                )
+                sha = proc.stdout.decode("ascii").strip()
+                _run([*raw, "update-index", "--add", "--cacheinfo",
+                      f"120000,{sha},{relative}"], cwd=files_dir, env=env)
+            return _git_text([*raw, "write-tree"], cwd=files_dir, env=env).strip()
+        finally:
+            index.unlink(missing_ok=True)
+
+    def _import_index(self, snapshot_dir: Path) -> str:
+        """``index.bin`` as a tree; ``""`` when it cannot be one (ruling 6's
+        fallback, exactly as :meth:`index_tree` returns for a live capture)."""
+        saved = snapshot_dir / "index.bin"
+        self.shadow_dir.mkdir(parents=True, exist_ok=True)
+        copy = self.shadow_dir / f"import-{snapshot_dir.name}.real.tmp"
+        try:
+            data = saved.read_bytes() if saved.exists() else b""
+            env = self._import_env(snapshot_dir, copy)
+            if data:
+                copy.write_bytes(data)
+            else:
+                copy.unlink(missing_ok=True)
+                _run(["read-tree", "--empty"], cwd=snapshot_dir, env=env)
+            return _git_text(["write-tree"], cwd=snapshot_dir, env=env).strip()
+        except Exception:  # noqa: BLE001 - unmerged entries / pruned blobs
+            return ""
+        finally:
+            copy.unlink(missing_ok=True)
 
     # -- query ---------------------------------------------------------
 
