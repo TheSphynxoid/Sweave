@@ -8,12 +8,16 @@ worth a line) and prints one line per change worth acting on:
   new / status   a delegation appears or changes status
   ask            a question or permission ask is waiting on a human
   stall          a running delegation has been silent past --stall
-                 (a waiting question is not a stall)
+                 (a waiting question is not a stall); names the open
+                 call — "in: bash `pytest -q ...`" — when one is
+                 in flight, so a long test run reads as one
   cache          the last-20-step cache share fell under --cache-floor
   repeat         the same bash command ran --repeat, 2x, 4x... times
   loop           the engine's repeated-command detector asked
                  keep/stop (A4), and its answer
   ceiling        the ceiling keep/stop question was filed
+  compact        the engine compacted history (per increase; names the
+                 covered message count, flags a fallback summary)
 
 When every delegation has ended it prints the Measurement rows for
 ``docs/HARNESS_HARDENING_PLAN.md`` and exits 0. Each line is flushed,
@@ -58,14 +62,35 @@ def _duration(seconds: int | None) -> str:
 
 
 def measurement_row(row: dict[str, Any]) -> str:
-    """One row of the plan's Measurement table (the run column blank)."""
+    """One row of the plan's Measurement table (the run column blank).
+
+    Columns (plan order): Delegation | Steps | Input tokens | Cache
+    read | Wall time | Tool calls | `bash` | Compactions | Asks |
+    Ended — per-model work grouped before the human-facing asks.
+    """
     return (
         f"| | {row.get('agent')} | {row.get('steps', 0)} | "
         f"{row.get('input_tokens', 0) / 1e6:.2f}M | {_pct(row.get('cache_share'))} | "
         f"{_duration(row.get('wall_seconds'))} | {row.get('tool_calls', 0)} | "
-        f"{row.get('bash_calls', 0)} | {row.get('asks', 0)} | "
-        f"{row.get('ended') or row.get('status')} |"
+        f"{row.get('bash_calls', 0)} | {row.get('compactions', 0)} | "
+        f"{row.get('asks', 0)} | {row.get('ended') or row.get('status')} |"
     )
+
+
+def _in_clause(row: dict[str, Any]) -> str:
+    """The "in: <tool> `<command>`" clause naming the open call.
+
+    A4 small fix: a stall during a long legitimate test run must read
+    as one — the stall line names what the agent is stuck in (inside
+    its parentheses). The command appears only when the fold carries
+    one (bash); the waiting-tool skip above means an open
+    defer/ask_human/hand_off never reaches this text.
+    """
+    tool = row.get("open_tool")
+    if not tool:
+        return ""
+    detail = row.get("open_detail")
+    return f", in: {tool} `{detail}`" if detail else f", in: {tool}"
 
 
 def all_ended(snapshot: dict[str, Any]) -> bool:
@@ -122,7 +147,8 @@ class Watcher:
                 and isinstance(idle, int) and idle >= self.stall_seconds
             ):
                 if not mem["stalled"]:
-                    lines.append(f"stall: {who} idle {idle}s (last {row.get('steps', 0)} steps)")
+                    steps_txt = f"last {row.get('steps', 0)} steps"
+                    lines.append(f"stall: {who} idle {idle}s ({steps_txt}{_in_clause(row)})")
                     mem["stalled"] = True
             elif isinstance(idle, int) and idle < self.stall_seconds:
                 mem["stalled"] = False
@@ -164,6 +190,17 @@ class Watcher:
                 "repeat_command_answered", 0
             ):
                 lines.append(f"loop: {who} repeat answer recorded")
+
+            # A4 small fix: history compactions are visible. One line
+            # per increase (like ceiling/loop), naming the LAST
+            # compaction's covered count — so "steps stopped moving but
+            # the run kept going" has an answer.
+            if prev is not None and row.get("compactions", 0) > prev.get("compactions", 0):
+                last = row.get("last_compaction") or {}
+                covered = last.get("covered")
+                fallback = " (fallback summary)" if last.get("fallback") else ""
+                covered_txt = f" (covered {covered} messages)" if covered else ""
+                lines.append(f"compact: {who} compaction #{row.get('compactions', 0)}{covered_txt}{fallback}")
 
             self._seen[did] = {**row, "_mem": mem}
         return lines

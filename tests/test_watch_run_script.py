@@ -24,6 +24,7 @@ def _row(did="abcdef123456", **kw):
         "tool_calls": 10, "bash_calls": 5, "asks": 0, "pending": None,
         "top_command": None, "idle_seconds": 5, "wall_seconds": 600,
         "ceiling_asked": 0, "masked_failures": 0, "ended": None,
+        "compactions": 0, "last_compaction": None,
     }
     base.update(kw)
     return base
@@ -101,10 +102,18 @@ def test_ceiling_question_is_named():
 
 def test_measurement_row_matches_the_plan_table():
     row = _row(steps=192, input_tokens=14_023_817, cache_share=0.015, wall_seconds=6756,
-               tool_calls=192, bash_calls=112, asks=2, status="review", ended="review")
+               tool_calls=192, bash_calls=112, asks=2, status="review", ended="review",
+               compactions=3)
     assert watch_run.measurement_row(row) == (
-        "| | eng | 192 | 14.02M | 2% | 1h52 | 192 | 112 | 2 | review |"
+        "| | eng | 192 | 14.02M | 2% | 1h52 | 192 | 112 | 3 | 2 | review |"
     )
+
+
+def test_measurement_row_without_compactions_key_still_works():
+    """Old rows (pre-additive key) render 0 — the column never crashes."""
+    row = _row(steps=1, input_tokens=100, status="review", ended="review")
+    del row["compactions"]
+    assert watch_run.measurement_row(row).split("|")[9].strip() == "0"
 
 
 def test_all_ended_is_detected():
@@ -120,3 +129,52 @@ def test_a_parent_waiting_on_a_joined_child_is_not_a_stall():
     w2 = watch_run.Watcher(stall_seconds=300)
     w2.step(_snap(_row(open_tool="bash")))
     assert w2.step(_snap(_row(open_tool="bash", idle_seconds=900))) != []
+
+
+def test_stall_line_names_the_open_bash_command():
+    """A4 small fix: a long legitimate test run must read as one — the
+    stall line names the call in flight (tool + command), on one line,
+    printed once with rearm as today."""
+    w = watch_run.Watcher(stall_seconds=300)
+    w.step(_snap(_row(open_tool="bash", open_detail="pytest -q tests/x")))
+    lines = w.step(_snap(_row(open_tool="bash", open_detail="pytest -q tests/x",
+                              idle_seconds=301)))
+    assert lines == [
+        "stall: 123456 eng idle 301s (last 10 steps, in: bash `pytest -q tests/x`)"
+    ]
+    assert w.step(_snap(_row(open_tool="bash", open_detail="pytest -q tests/x",
+                             idle_seconds=400))) == []
+
+
+def test_stall_line_names_a_detail_less_open_tool():
+    """An open tool with no detail (non-bash) still names the tool."""
+    w = watch_run.Watcher(stall_seconds=300)
+    w.step(_snap(_row(open_tool="read")))
+    lines = w.step(_snap(_row(open_tool="read", idle_seconds=301)))
+    assert lines == ["stall: 123456 eng idle 301s (last 10 steps, in: read)"]
+
+
+def test_stall_without_an_open_call_keeps_todays_shape():
+    """open_tool None: the line is exactly what it was before."""
+    w = watch_run.Watcher(stall_seconds=300)
+    w.step(_snap(_row()))
+    assert w.step(_snap(_row(idle_seconds=301))) == [
+        "stall: 123456 eng idle 301s (last 10 steps)"
+    ]
+
+
+def test_compaction_increase_prints_once_per_increase():
+    """Each new compaction prints one line with the LAST compaction's
+    covered count (and flags a fallback summary); same count is quiet."""
+    w = watch_run.Watcher()
+    w.step(_snap(_row()))
+    lines = w.step(_snap(_row(compactions=1,
+                              last_compaction={"covered": 180, "fallback": False})))
+    assert lines == ["compact: 123456 eng compaction #1 (covered 180 messages)"]
+    assert w.step(_snap(_row(compactions=1,
+                             last_compaction={"covered": 180, "fallback": False}))) == []
+    lines = w.step(_snap(_row(compactions=2,
+                              last_compaction={"covered": 260, "fallback": True})))
+    assert lines == [
+        "compact: 123456 eng compaction #2 (covered 260 messages) (fallback summary)"
+    ]

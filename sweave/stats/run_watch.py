@@ -11,8 +11,9 @@ per-step numbers already sit in ``step.boundary`` / ``tool.*`` /
 measured" (the hardening plan's Measurement fields); the watch
 endpoints, ``scripts/watch_run.py`` and later the Stats page consume
 it. Never writes, never raises on bad rows, never reads prompt or
-response text (tool *inputs* are read only for the bash command, to
-spot repeats; it is truncated). A4 adds the detector's own events:
+response text (tool *inputs* are read only for the bash command: to
+spot repeats, and to name the open call in the watcher's stall line;
+it is truncated). A4 adds the detector's own events:
 ``loop_repeat_asked`` / ``loop_repeat_answered`` count into
 ``repeat_command_asked`` / ``repeat_command_answered`` (orchestrator
 trace vocabulary is free-form — GOTCHAS #8).
@@ -32,6 +33,9 @@ _ENDED = frozenset({"done", "failed", "review", "cancelled", "canceled"})
 
 #: Characters of a bash command kept for the repeat count / display.
 _COMMAND_CHARS = 200
+
+#: Characters of the open bash command kept for the stall line.
+_OPEN_DETAIL_CHARS = 120
 
 #: The A1 annotation (``runBash``): an earlier pipeline stage failed.
 _STAGE_MARK = "[pipeline stages exited:"
@@ -87,8 +91,19 @@ def fold_run(
     # the fold counts them so the watcher can surface a live loop.
     repeat_asked = repeat_answered = 0
     last_repeat: dict[str, Any] | None = None
+    # A4 small fix (2026-11-23): a compaction boundary (reason
+    # "compaction", engine loop.js) carries the SUMMARY call's tokens,
+    # not a model step's — counted separately, excluded from the
+    # step/token math. last_compaction mirrors the newest one for the
+    # watcher's ``compact:`` line (same pattern as last_repeat).
+    compactions = 0
+    last_compaction: dict[str, Any] | None = None
     commands: Counter[str] = Counter()
-    open_calls: dict[str, str] = {}  # callID -> tool, started and not settled
+    # callID -> (tool, detail): the open bash call's shortened command
+    # rides beside its tool so the stall line can name what the agent
+    # is stuck in (``open_tool`` stays the bare tool name — the
+    # watcher's WAITING_TOOLS check compares against it).
+    open_calls: dict[str, tuple[str, str | None]] = {}
     first_ts: datetime | None = None
     last_ts: datetime | None = None
     last_event: str | None = None
@@ -115,6 +130,15 @@ def fold_run(
                     # Trip boundary: it carries the TURN totals, not a step.
                     tripped = str(ev.get("reason") or "trip")
                     continue
+                if ev.get("reason") == "compaction":
+                    # Not a step: its tokens belong to the summary call.
+                    comp = ev.get("compaction") or {}
+                    compactions += 1
+                    last_compaction = {
+                        "covered": int(_num(comp.get("coveredMessages"))),
+                        "fallback": bool(comp.get("fallback")),
+                    }
+                    continue
                 cache = tokens.get("cache") or {}
                 inp = _num(tokens.get("input"))
                 boundaries.append(
@@ -128,12 +152,17 @@ def fold_run(
                 }
             elif name == "tool.started":
                 tool_calls += 1
-                open_calls[str(ev.get("callID") or tool_calls)] = str(ev.get("tool") or "?")
+                detail: str | None = None
                 if ev.get("tool") == "bash":
                     bash_calls += 1
                     cmd = ((ev.get("state") or {}).get("input") or {}).get("command")
                     if isinstance(cmd, str) and cmd.strip():
+                        flat = " ".join(cmd.split())
                         commands[cmd.strip()[:_COMMAND_CHARS]] += 1
+                        detail = flat[:_OPEN_DETAIL_CHARS]
+                open_calls[str(ev.get("callID") or tool_calls)] = (
+                    str(ev.get("tool") or "?"), detail
+                )
             elif name == "tool.failed":
                 open_calls.pop(str(ev.get("callID") or ""), None)
                 if ev.get("tool") == "bash":
@@ -221,11 +250,21 @@ def fold_run(
         "repeat_command_asked": repeat_asked,
         "repeat_command_answered": repeat_answered,
         "last_repeat": last_repeat,
+        # A4 small fix: compactions are counted apart from steps (their
+        # tokens belong to the summary call); last_compaction mirrors
+        # the newest one ({covered, fallback}) for the watcher's line.
+        "compactions": compactions,
+        "last_compaction": last_compaction,
         "pending": pend,
         "top_command": {"command": top[0][0], "count": top[0][1]} if top else None,
         # The newest tool call still in flight (None = between calls).
         # A parent inside a joined ``defer`` is waiting, not stalled.
-        "open_tool": list(open_calls.values())[-1] if open_calls and not ended else None,
+        # open_detail is that SAME call's bash command (shortened,
+        # whitespace collapsed) or None — the stall line's "in:" clause.
+        "open_tool": list(open_calls.values())[-1][0] if open_calls and not ended else None,
+        "open_detail": (
+            list(open_calls.values())[-1][1] if open_calls and not ended else None
+        ),
         "last_event": last_event,
         "last_event_ts": last_ts.isoformat() if last_ts else None,
         "idle_seconds": int((reference - last_ts).total_seconds()) if last_ts else None,

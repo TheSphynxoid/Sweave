@@ -173,3 +173,91 @@ def test_a_batched_question_is_named_by_its_first_entry():
                           {"question": "And this?"}]}
     out = fold_run([], pending=pend)
     assert out["pending"]["question"] == "Which way? (+1 more)"
+
+
+# -- Compactions and open_detail (A4 small fixes, 2026-11-23) ----------
+
+
+def _compaction(sec, covered=180, *, fallback=False, inp=5000):
+    """The engine's compaction boundary (sweave-engine/src/loop.js):
+    a step.boundary with reason "compaction", a tokens payload that
+    belongs to the SUMMARY call, and a compaction object."""
+    return {
+        "ts": _ts(sec), "event": "step.boundary", "reason": "compaction",
+        "tokens": {"input": inp, "output": 300, "reasoning": 0,
+                   "cache": {"read": 0, "write": 0}},
+        "compaction": {"coveredMessages": covered, "filesRead": 4,
+                       "filesChanged": 1, "fallback": fallback},
+    }
+
+
+def test_a_compaction_boundary_is_counted_and_excluded_from_steps():
+    """A compaction boundary's tokens belong to the summary call, not a
+    model step: excluded from steps/input_tokens, counted separately."""
+    ev = [_boundary(0, 1000, 900), _compaction(1), _boundary(2, 2000, 100)]
+    out = fold_run(ev)
+    assert out["steps"] == 2  # the compaction is not a step
+    assert out["input_tokens"] == 3000  # its 5000 belongs to the summary call
+    assert out["compactions"] == 1
+    assert out["last_compaction"] == {"covered": 180, "fallback": False}
+    assert isinstance(out["last_compaction"]["covered"], int)  # renders "180", not "180.0"
+
+
+def test_compaction_fallback_is_surfaced():
+    """A summary call that fell back (engine sets comp.fallback) is
+    visible in last_compaction — a fallback summary is lossy."""
+    ev = [_compaction(0, covered=90, fallback=True)]
+    out = fold_run(ev)
+    assert out["compactions"] == 1
+    assert out["steps"] == 0 and out["input_tokens"] == 0
+    assert out["last_compaction"] == {"covered": 90, "fallback": True}
+
+
+def test_open_bash_call_carries_its_command():
+    """The stall line must name what the agent is stuck IN: an open
+    bash call carries the shortened command; other tools carry None;
+    completion clears both."""
+    long_cmd = "pytest -q tests/  " + "-x  " * 80 + "  \n  tail more"
+    ev = [{"ts": _ts(0), "event": "tool.started", "tool": "bash", "callID": "c1",
+           "state": {"status": "pending", "input": {"command": long_cmd}}}]
+    out = fold_run(ev)
+    assert out["open_tool"] == "bash"
+    detail = out["open_detail"]
+    assert detail.startswith("pytest -q tests/ -x")
+    assert len(detail) <= 120 and "\n" not in detail and "  " not in detail
+    ev.append({"ts": _ts(5), "event": "tool.completed", "tool": "bash", "callID": "c1",
+               "state": {"status": "completed", "output": "ok"}})
+    cleared = fold_run(ev)
+    assert cleared["open_tool"] is None and cleared["open_detail"] is None
+
+
+def test_open_non_bash_call_has_no_detail():
+    """A non-bash open call names the tool; open_detail stays None."""
+    ev = [{"ts": _ts(0), "event": "tool.started", "tool": "read", "callID": "c2",
+           "state": {"status": "pending", "input": {"filePath": "a.py"}}}]
+    out = fold_run(ev)
+    assert out["open_tool"] == "read"
+    assert out["open_detail"] is None
+
+
+def test_open_detail_tracks_the_same_call_open_tool_names():
+    """Two calls in flight: the detail belongs to the LAST one started
+    (the same selection open_tool uses) — a finished older call must
+    not leak its command."""
+    ev = [
+        {"ts": _ts(0), "event": "tool.started", "tool": "bash", "callID": "c1",
+         "state": {"status": "pending", "input": {"command": "old-done-cmd"}}},
+        {"ts": _ts(1), "event": "tool.completed", "tool": "bash", "callID": "c1",
+         "state": {"status": "completed", "output": "ok"}},
+        {"ts": _ts(2), "event": "tool.started", "tool": "bash", "callID": "c2",
+         "state": {"status": "pending", "input": {"command": "pytest -q tests/x"}}},
+        {"ts": _ts(3), "event": "tool.started", "tool": "read", "callID": "c3",
+         "state": {"status": "pending", "input": {"filePath": "a.py"}}},
+    ]
+    out = fold_run(ev)
+    assert out["open_tool"] == "read"
+    assert out["open_detail"] is None
+    ev.pop()  # the read call never lands: bash is the open one again
+    out = fold_run(ev)
+    assert out["open_tool"] == "bash"
+    assert out["open_detail"] == "pytest -q tests/x"

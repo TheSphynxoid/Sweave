@@ -74,13 +74,14 @@ Most of these were already specified and never built (see Spec debt).
 
 Per delegation, from its trace (until B3 makes Sweave record them):
 steps, input tokens, cache-read share, wall time, tool calls, `bash`
-calls, permission asks, how it ended. Per run: the Sweave commit the
+calls, compactions (the engine's history summaries, counted apart
+from steps), permission asks, how it ended. Per run: the Sweave commit the
 server ran, the model, human stops.
 
 ### Baseline (all on `opencode-go/glm-5.3-flash`)
 
-| Run (server commit) | Delegation | Steps | Input tokens | Cache read | Wall time | Tool calls | `bash` | Asks | Ended |
-|---|---|---|---|---|---|---|---|---|---|
+| Run (server commit) | Delegation | Steps | Input tokens | Cache read | Wall time | Tool calls | `bash` | Compactions | Asks | Ended |
+|---|---|---|---|---|---|---|---|---|---|---|
 | Step 2 (`5d61826`) | orchestrator | 42 | 2.45M | 92% | 55 min | 54 | 0 | 0 | done |
 | | backend-specialist | 277 | 24.75M | 73% | 51 min | 281 | 188 | 15 | review (approved) |
 | | reviewer | 39 | 1.31M | 91% | 19 min | 51 | 38 | 0 | APPROVE |
@@ -96,7 +97,10 @@ bug, fixed in `d400c10`); from Step 3 on, `bash` is mostly test runs.
 In Step 3 #1, 174 test runs were piped or redirected and 170 reported
 success. (Corrected 2026-11-23 with the Step W fold: the first hand-made
 row read 301 steps / 55.84M because it counted the trip boundary, which
-carries the whole turn's totals, as one more step.) Step 3 had no reviewer: the orchestrator had already ended
+carries the whole turn's totals, as one more step.) Rows from
+2026-11-23 on carry a Compactions column (before it, compaction
+boundaries inflated `steps`); the baseline rows above predate it.
+Step 3 had no reviewer: the orchestrator had already ended
 its turn when #2 landed in review, so the operator review (gates +
 diff) was the only gate. Both of #2's asks were commit-message files in
 `%TEMP%` (`sweave-step3-commit1.txt`, then `...commit2.txt`); "always
@@ -337,8 +341,14 @@ question now says how long the turn has actually run (the trace's
 first ts) and what it was last doing (the newest pulse event, e.g.
 "tool.started bash (8 minutes ago)"), with honest fallbacks; the
 measured facts ride the record metadata and the
-`turn_soft_limit_asked` event. The watcher's stall line should name
-the open command, so a long test run reads as one. A batched `ask_human`
+`turn_soft_limit_asked` event. **The watcher stall-line half is fixed
+2026-11-23 too**: the stall line names the open call
+(`… (last 10 steps, in: bash `pytest -q …`)`), `open_detail` rides
+`fold_run`'s output beside `open_tool`, and compactions (the engine's
+`step.boundary` with `reason: "compaction"`) are counted separately
+from steps — their tokens belong to the summary call — and surface as
+a `compact:` line per increase and a Measurement column. A batched
+`ask_human`
 mojibakes em dashes (`â€”`), seen a second time this run.
 
 Tests that need the gitignored `models.yaml` / `models.meta.json`;
