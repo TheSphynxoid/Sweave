@@ -221,8 +221,10 @@ the new watcher.
   of the `;`-chain with the --test-name-pattern VALUE masked (the
   stretch's own variation), cd prefixes and redirections stripped;
   the timeout value stays (a different timeout is a different probe);
-  interleaved non-bash calls never reset the streak (the stretch
-  interleaved them). Acceptance fixture CUT FROM THE REAL TRACE
+  reads never reset the streak, but a successful write or edit does
+  (operator fix `02e0725`: the A4 run's own reviewer alternated
+  write-probe / run-probe and the no-reset key fired on it; resetting
+  keeps all four firings on the Step 3 #1 trace). Acceptance fixture CUT FROM THE REAL TRACE
   (user-ruled): `sweave-engine/test/fixtures/step3-repeat-cut.json` —
   the tool.started + tool.completed events of 6 consecutive doomed
   probes (raw indices 10691-10707 of `5f08a13b8ba0`, all
@@ -235,7 +237,7 @@ the new watcher.
   FIRES with the honest question; distinct successes never fire;
   mixed outcomes never fire; genuinely different commands never
   fire; override 2 / absent 5; keep continues; stop = reject shape;
-  once-per-turn; asked→answered in stream; the edit-interleave pin);
+  once-per-turn; asked→answered in stream; write/edit resets);
   pytest 2008 (validator, harness forwarding, fold fields, watcher);
   ruff 0.
 
@@ -245,6 +247,16 @@ the new watcher.
   | `review`); the chat card names it and holds its action; a running
   review shows on the card it reviews; the reviewer's verdict settles
   the reviewer and lands on the reviewed record.
+  Evidence from the B2 and A4 runs (2026-11-23), all to fold in here:
+  (1) an ask from a grandchild (a reviewer under a specialist) has no
+  card in the chat: the lanes look one level down, so the reviewer's
+  permission ask (B2 run) and its keep/stop question (A4 run) were
+  invisible and answerable only from the Children page or the API;
+  (2) the Children page answers permission asks with a free-text box,
+  not the three options; (3) "needs input" on a card means "a review
+  is owed", the same badge a pending question would get; (4) a notice
+  for the orchestrator shows as "Notice (pending)" in amber, which
+  reads as waiting on the human.
 - **B2. Permissions (done 2026-11-23, `96679e6`/`c298c97`/`006b135`;
   amended same day by the round-2 ruling, `efb536f`/`57bb402`).**
   Folder-scoped always-allow EVERYWHERE (the old project-subtree bound
@@ -315,6 +327,14 @@ security sweep (`docs/SECURITY_PLAN.md`), required before the
 web-search tool.
 
 ### Small fixes (anytime)
+
+Found in the A4 run (2026-11-23): the soft-limit question says
+"running 14400s with no new defer activity" for a reviewer that had
+run 14 minutes in one long tool call. 14400 is the budget, not the
+elapsed time, and a reviewer never defers (`_ask_soft_limit` in
+`job_runner.py`). The watcher's stall line should name the open
+command, so a long test run reads as one. A batched `ask_human`
+mojibakes em dashes (`â€”`), seen a second time this run.
 
 Tests that need the gitignored `models.yaml` / `models.meta.json`;
 package data for `sweave/skills/**`.
@@ -536,6 +556,35 @@ build inside A4; name an owner first.
   success". Gates after the amendment: `npm test` 137 pass / 0 fail;
   `pytest tests -n auto -q` (with the three standing deselects)
   2008 passed; `ruff check .` 0 errors.
+
+- **A4 run (2026-11-23), done; cherry-picked with three operator
+  fixes.** The second dogfood run on the rebuilt server, first live use
+  of B2. The orchestrator found the masked-success hole in its own
+  specialist's work before reporting and asked a ruling (user: B,
+  outcome-inclusive); a second specialist amended it. The backstop
+  reviewer verified the gates and found that the harness did not
+  forward the detector's events, then died at the 300-step ceiling
+  with no keep/stop question and no verdict: its own pending notice to
+  the orchestrator held the one escalation slot, and the ceiling flow
+  read it as a live ask. Operator fixes on master: `02e0725` (a write
+  or edit resets the streak), `64597de` (the harness forwards
+  `loop_repeat_*`), `ce40462` (a pending notice never blocks a human
+  ask; it rides the new record as `superseded_notice` and synthesis
+  still shows it). Replay of the final detector over 12 traces: fires
+  on Step 3 #1 at bash calls 76, 129, 142, 221; silent on the other 11.
+
+  | Delegation | Steps | Input | Cache | Time | Tools | `bash` | Asks | Ended |
+  |---|---|---|---|---|---|---|---|---|
+  | orchestrator | 79 | 7.45M | 93% | 1h31 | 99 | 0 | 0 | done |
+  | backend-specialist #1 | 230 | 34.59M | 98% | 32 min | 234 | 99 | 0 | review |
+  | backend-specialist #2 (ruling B) | 171 | 47.53M | 98% | 36 min | 170 | 98 | 0 | review |
+  | reviewer | 300 | 25.14M | 99% | 1h06 | 306 | 261 | 0 | died at the ceiling, no verdict |
+
+  Zero permission asks (the B2 scratch folder held: the reviewer
+  wrote and ran its probes in `%TEMP%\sweave\<id>\`). Human stops: 2
+  (the ruling, and the soft-limit question). The orchestrator's own
+  catch of the masked-success hole is the first time a dogfood run's
+  orchestrator reviewed its specialist against the evidence.
 
 ## Non-goals
 
