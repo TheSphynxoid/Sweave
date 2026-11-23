@@ -333,6 +333,12 @@ UI regression pattern: headless Edge via `playwright-core` (`channel: 'msedge'`)
 `offsetParent` visibility (not just classList), capture console + pageerror. Write the
 test before the fix; watch it fail; then fix.
 
+## When you add a surface — the security register
+`docs/SECURITY_PLAN.md` is the living list of security properties
+Sweave must hold. Any new tool, route, provider, export or harness adds
+or updates its rows **in the same change**, before it ships; a row is
+✅ only with a pinned test.
+
 ## When you change the delegation contract
 The shipped skill `sweave/skills/sweave-harness/SKILL.md` is what agents
 read to use Sweave's tools. Any change to what `defer`, `ask_human`,

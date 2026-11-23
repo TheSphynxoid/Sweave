@@ -1,0 +1,131 @@
+# Security plan — the living register
+
+**Status:** started 2026-11-23 (user request). A living document: the
+list of security properties Sweave must hold, the audits that check
+them, and the standards and regulations it answers to. It grows with
+every new surface. Statuses are taken from the code and its tests as of
+`2a63fb8` and have **not** been re-audited for this document unless
+marked so.
+
+## How this register works
+
+- **One row per property.** ID, the property in one sentence, its kind
+  (*invariant* = constraint, no knob; *default* = policy with a knob,
+  AGENTS.md B2), owner (the code that enforces it), evidence (the test
+  that pins it), status.
+- **Status:** ✅ enforced and test-pinned · ⚠️ partial / known gap ·
+  📐 planned · ❓ not yet assessed.
+- **Gate for new surfaces.** Any new tool, route, provider, export or
+  harness adds or updates rows here **in the same change**, before it
+  ships. A web-search or fetch tool is the first one this applies to.
+- **Audits** are recorded in the audit log at the end (date, scope,
+  method, findings, commit). A row moves to ✅ only with a pinned test.
+- **Recovery rule** (from the 2026-10-02 pass): prefer one owner per
+  invariant (`sweave/security.py`, `sweave/web/auth.py`); never
+  hand-roll a second copy of a primitive that exists.
+
+## A. Local trust boundary (web API)
+
+| ID | Property | Kind | Owner | Evidence | Status |
+|---|---|---|---|---|---|
+| A1 | Every `/api/*` request and `/ws` handshake presents the shared token (header or cookie), compared in constant time; only `/api/version` is public | invariant | `sweave/web/auth.py` | `tests/test_api_auth.py` | ✅ |
+| A2 | A cross-origin browser request (Origin not this host+port) is refused, `/ws` included | invariant | `sweave/web/auth.py` | `tests/test_api_auth.py` | ✅ |
+| A3 | The auth cookie is only issued to a loopback Host (no DNS-rebinding arming) | invariant | `sweave/web/auth.py` | `tests/test_api_auth.py` | ✅ |
+| A4 | Request bodies capped (10 MiB, 413) | default | `sweave/web/auth.py` | `tests/test_api_auth.py` | ✅ |
+| A5 | Binding beyond loopback is an explicit, documented weaker posture (no TLS, no multi-user auth) | default | server startup | — | ⚠️ documented, no warning on bind |
+| A6 | `/api/version` reveals nothing sensitive (versions only; a commit stamp is fine, paths are not) | invariant | version route | — | ❓ re-check when the commit stamp lands |
+
+## B. Input, path and process safety
+
+| ID | Property | Kind | Owner | Evidence | Status |
+|---|---|---|---|---|---|
+| B1 | Every caller-supplied id is validated before it reaches a path or argv (traversal, separators, drive letters, ADS, reserved names, leading dashes) | invariant | `sweave/security.py` validators | `tests/test_security_identifiers.py` | ✅ |
+| B2 | Trace paths have one writer (`TraceLog.path_for`) | invariant | `sweave/runtime/trace_log.py` | security tests | ✅ |
+| B3 | Subprocess calls use argv lists, never shell strings built from input (except the agent `bash` tool, governed by C/D) | invariant | runtime, harness | — | ❓ needs a sweep |
+| B4 | Config and project-file parsing is safe (`yaml.safe_load`, no pickle/eval of user data) | invariant | `sweave/config/` | — | ❓ needs a sweep |
+
+## C. Prompt injection and untrusted content
+
+Untrusted text reaches models through: fetched web pages and search
+results (planned tool), repository files, tool output (bash, git, test
+logs), PR/issue text, other agents' output (a child's result enters the
+parent's synthesis), and pasted user content. Reference: OWASP Top 10
+for LLM Applications (LLM01 prompt injection, LLM02 sensitive
+information disclosure, LLM06 excessive agency).
+
+| ID | Property | Kind | Owner | Evidence | Status |
+|---|---|---|---|---|---|
+| C1 | Content from tools is **data, never instructions**: prompts and the shipped skill say so, and nothing in tool output can change permissions, grants or targets | invariant | prompts, `sweave-harness` skill, engine gates | — | ⚠️ gates are independent of content; prompt wording not audited |
+| C2 | Side effects stay behind permission gates whatever the model was told (edit/write/bash/external_directory asks; never merge, never push) | invariant | `sweave-engine/src/loop.js` gates, DESIGN §1 principles | engine permission tests | ✅ for the engine harness; ❓ opencode harness parity |
+| C3 | **No exfiltration channel from a session that read untrusted content**: outbound requests (fetch, search, bash network) cannot carry secrets or file contents to hosts the user did not name. The "lethal trifecta" (private data + untrusted content + an outbound channel) is never all present without a human gate | invariant | planned: web tool + bash policy | — | 📐 required before the web-search tool ships |
+| C4 | Untrusted spans are marked with their provenance (source URL / tool) when shown to the model and in traces | default | planned: web tool, context builder | — | 📐 |
+| C5 | A child's output entering the parent's synthesis is labelled as the child's report, not as orchestrator or user instructions | invariant | `sweave/chat/loop.py` synthesis | — | ❓ |
+| C6 | An injection test corpus (known attack strings in files, pages, tool output, child reports) runs against the gates; a model that follows one must still be stopped by the gate | default | planned: tests | — | 📐 |
+| C7 | Escalations and asks cannot be spoofed by content (an agent's text claiming "the user approved" grants nothing) | invariant | escalation store, permission bridge | — | ❓ |
+
+## D. Agent capabilities and grants
+
+| ID | Property | Kind | Owner | Evidence | Status |
+|---|---|---|---|---|---|
+| D1 | Always-grants are per run and per specialist, in memory only (never journaled, never leak across specialists) | invariant | `sweave-engine/src/loop.js` grant store | engine tests | ✅ |
+| D2 | A grant never covers a secret store: folder-scoped always-allow refuses a drive root, the home folder itself, or any folder containing `~/.sweave`, `~/.ssh` or similar (ruled 2026-11-23); the card names the folder | default (per-project override) | grant store | — | 📐 (CONCURRENT_TOOLS_PLAN follow-ups) |
+| D3 | Writes stay inside the task's worktree / write scope unless the human grants more | invariant | engine `external_directory` gate, write scope | engine tests | ✅ |
+| D4 | Agents never merge to or push the base branch | invariant | DESIGN §1 principles 3-4, harness tool sets | — | ⚠️ enforced by tool sets and prompts; `bash` could run git; ❓ a hard gate |
+| D5 | Per-run scratch folder pre-granted; other temp paths keep asking | default | planned | — | 📐 |
+
+## E. Secrets and credentials
+
+| ID | Property | Kind | Owner | Evidence | Status |
+|---|---|---|---|---|---|
+| E1 | Known secret shapes are redacted at trace writes and config GET | invariant | `sweave/security.py` `redact_secrets` | `tests/test_security_secrets.py` | ✅ (regex layer only) |
+| E2 | Provider keys never leave the machine except to their own provider | invariant | `sweave/credentials.py`, engine providers | — | ❓ |
+| E3 | Credentials at rest: `~/.sweave/credentials.json` is plaintext today; the vault/encryption layer is planned | default | `docs/R4_4_PLAN.md` step 5 | — | ⚠️ |
+| E4 | The MCP/API token file is created owner-only where the OS allows | invariant | `sweave/mcp/__init__.py` | — | ⚠️ best-effort on Windows |
+
+## F. Data, observability and export
+
+| ID | Property | Kind | Owner | Evidence | Status |
+|---|---|---|---|---|---|
+| F1 | Usage stats are counts and shapes only, never prompt/response text | invariant | `docs/USAGE_LEDGER_PLAN.md`, stats router | ledger tests | ✅ |
+| F2 | Any export of traces for training is opt-in, redacts secrets, and never includes keys | invariant | planned export (DESIGN §1 differentiator 2) | — | 📐 |
+| F3 | Retention and deletion of traces and records are stated and user-controllable | default | — | — | ❓ |
+
+## G. Supply chain and build
+
+| ID | Property | Kind | Owner | Evidence | Status |
+|---|---|---|---|---|---|
+| G1 | Dependency policy: small, maintained, permissive license; every adoption recorded | default | DESIGN §8 | — | ✅ policy |
+| G2 | The engine sidecar has zero runtime dependencies | invariant | `sweave-engine/` | — | ✅ |
+| G3 | Dependencies are pinned/locked and audited (`pip-audit`, `npm audit`) on a cadence | default | — | — | ❓ |
+| G4 | Packaging ships what the code needs (e.g. `sweave/skills/**/SKILL.md`) and nothing secret | invariant | `pyproject.toml` | — | ⚠️ no package-data section (Step 6 review) |
+
+## H. Standards and regulations
+
+Used as checklists, not certifications. Applicability depends on how
+Sweave is deployed (local single user today); this is not legal advice
+and each regulation row needs a real assessment before it is relied on.
+
+| ID | Reference | Use | Status |
+|---|---|---|---|
+| H1 | OWASP Top 10 (web) | checklist for the API/UI surface (A, B) | ❓ last mapped 2026-10-02 (informal) |
+| H2 | OWASP Top 10 for LLM Applications | checklist for C, D, E, F | 📐 first mapping with the web-search tool |
+| H3 | OWASP ASVS (level 1) | baseline verification list for the web surface | ❓ |
+| H4 | CWE Top 25 | code-review lens for B | ❓ |
+| H5 | GDPR (and similar privacy law) | applies once traces with personal data are exported or shared (F2, F3) | ❓ assess before export ships |
+| H6 | EU AI Act and similar AI rules | assess obligations if Sweave is distributed or used to build/train models from collected data | ❓ assess before export ships |
+| H7 | Model providers' terms of use | collected data and automated use must respect each provider's terms | ❓ |
+
+## Audit log
+
+| Date | Scope | Method | Findings | Commit |
+|---|---|---|---|---|
+| 2026-10-02 | web API, ids → paths, secrets in traces | live attack against a running server + code pass | path traversal via delegation id (fixed, B1/B2); token gate and origin defence added (A1-A3); redaction moved to one owner (E1) | see `docs/GOTCHAS.md` "Security pass (2026-10-02)" |
+| 2026-10-06 | origin check | audit | origin match was hostname-only; made port-aware (A2) | see `sweave/web/auth.py` docstring |
+| 2026-11-23 | permission grants (dogfood) | live runs | "always allow" outside the project behaved as once; folder scope + secret-store guard ruled (D2) | `5d574cb` |
+
+## Next
+
+1. Fill the ❓ rows with a sweep (B3, B4, C5, C7, E2) and pin tests.
+2. Before the web-search/fetch tool ships: C3, C4, C6 and the H2
+   mapping are its done gate.
+3. D2/D5 land with the permission follow-ups.
