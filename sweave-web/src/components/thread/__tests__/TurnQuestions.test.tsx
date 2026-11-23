@@ -190,6 +190,88 @@ describe("TurnQuestions", () => {
       expect(answerMock).toHaveBeenCalledWith("chat-abc", "always allow"),
     );
   });
+
+  it("guarded folder: null scope_folder + scope_guard states the exact grant and why (B2)", async () => {
+    // The engine refused the folder grant (home folder / drive root /
+    // secret store): the card must say the grant STAYS exact-path and
+    // name the reason the engine computed, not imply folder coverage.
+    getMock.mockResolvedValue(
+      rec({
+        kind: "permission",
+        question:
+          "Engine asks external_directory for C:\\Users\\user\\commit1.txt. 'Always allow' would cover only C:\\Users\\user\\commit1.txt — is the home folder; 'allow once' covers it for this turn. Answer 'allow once' / 'always allow' / 'deny'.",
+        options: ["allow once", "always allow", "deny"],
+        metadata: {
+          requestID: "eng_02",
+          permission: "external_directory",
+          patterns: ["C:\\Users\\user\\commit1.txt"],
+          scope_folder: null,
+          scope_guard: "is the home folder",
+          scope_once: "this turn",
+        },
+      }) as EscalationRecord,
+    );
+    answerMock.mockResolvedValue(rec({ status: "answered", response: "always allow" }));
+    render(<TurnQuestions delegationId="chat-abc" />);
+    await screen.findByTestId("turn-question-card");
+    expect(
+      screen.getByText(
+        /'always allow' grants exactly: C:\\Users\\user\\commit1\.txt \(stays exact-path: is the home folder\)/,
+      ),
+    ).toBeTruthy();
+    // Never imply folder coverage when the guard refused it.
+    expect(screen.queryByText(/and everything under it/)).toBeNull();
+    fireEvent.click(screen.getByTestId("turn-question-option-always allow"));
+    await waitFor(() =>
+      expect(answerMock).toHaveBeenCalledWith("chat-abc", "always allow"),
+    );
+  });
+
+  it("guarded folder with a secret-store reason names the store", async () => {
+    getMock.mockResolvedValue(
+      rec({
+        kind: "permission",
+        options: ["allow once", "always allow", "deny"],
+        metadata: {
+          requestID: "eng_03",
+          permission: "external_directory",
+          patterns: ["C:\\Users\\user\\proj\\sibling.txt"],
+          scope_folder: null,
+          scope_guard: "contains a secret store (~/.sweave)",
+          scope_once: "this turn",
+        },
+      }) as EscalationRecord,
+    );
+    render(<TurnQuestions delegationId="chat-abc" />);
+    await screen.findByTestId("turn-question-card");
+    expect(
+      screen.getByText(
+        /stays exact-path: contains a secret store \(~\/\.sweave\)/,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("legacy metadata without scope_guard keeps the plain exact-grant line", async () => {
+    // An older engine record (no scope_guard field): the legacy
+    // 'grants exactly' line stands unchanged.
+    getMock.mockResolvedValue(
+      rec({
+        kind: "permission",
+        options: ["allow once", "always allow", "deny"],
+        metadata: {
+          requestID: "eng_04",
+          permission: "external_directory",
+          patterns: ["C:\\Windows\\win.ini"],
+        },
+      }) as EscalationRecord,
+    );
+    render(<TurnQuestions delegationId="chat-abc" />);
+    await screen.findByTestId("turn-question-card");
+    expect(
+      screen.getByText(/'always allow' grants exactly: C:\\Windows\\win\.ini/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/stays exact-path/)).toBeNull();
+  });
 });
 
 // ---- TOOL_CARDS Step 3: batched multi-question escalation -----------------

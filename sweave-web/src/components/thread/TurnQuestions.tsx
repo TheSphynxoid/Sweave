@@ -175,6 +175,7 @@ export function TurnQuestions({ delegationId }: { delegationId: string }) {
                   patterns?: string[];
                   command?: string;
                   scope_folder?: string | null;
+                  scope_guard?: string | null;
                   scope_once?: string | null;
                 };
                 const parts = [
@@ -183,16 +184,23 @@ export function TurnQuestions({ delegationId }: { delegationId: string }) {
                   meta.command ? `command: ${meta.command}` : "",
                 ].filter(Boolean);
                 // Folder-granularity ruling (2026-09-15, extended to
-                // "allow once"): a grant on a path-keyed ask covers the
-                // containing folder and everything under it — never the
-                // single file. The card states both scopes honestly when
-                // the backend carried them (`scope_folder` + `scope_once`
-                // metadata, both harnesses); without them (legacy
-                // records, exact outside-project grants) the grant is
-                // exactly the checked patterns.
+                // "allow once"; B2 2026-11-23): a grant on a path-keyed
+                // ask covers the containing folder and everything under
+                // it — everywhere, except guarded folders. The card
+                // states the scope honestly:
+                // - `scope_folder` present → the folder an always-grant
+                //   covers (both options say so);
+                // - `scope_folder` null + `scope_guard` present → the
+                //   grant STAYS exact-path, and the card says why (a
+                //   drive root, the home folder, or a folder containing
+                //   a secret store — the engine computed the reason);
+                // - neither (legacy records, older engines) → the
+                //   grant is exactly the checked patterns.
                 if (meta.scope_folder) {
                   parts.push(`'always allow' covers ${meta.scope_folder} and everything under it`);
                   parts.push(`'allow once' covers ${meta.scope_folder} and everything under it for ${meta.scope_once ?? "this turn or session"}`);
+                } else if (meta.scope_guard) {
+                  parts.push(`'always allow' grants exactly: ${meta.patterns?.join(", ") ?? "the checked paths"} (stays exact-path: ${meta.scope_guard})`);
                 } else {
                   parts.push(`'always allow' grants exactly: ${meta.patterns?.join(", ") ?? "the checked paths"}`);
                 }
