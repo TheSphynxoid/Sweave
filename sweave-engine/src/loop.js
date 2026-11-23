@@ -15,7 +15,7 @@
 // executing (typed error the model can adjust to — the native
 // direction; opencode routes this through a permission ask).
 
-import { newMessageId, sanitizeHistory, capHistory, historyTruncationNote, REASONING_MAX_CHARS } from "./sessions.js";
+import { newMessageId, sanitizeHistory, capHistory, historyBudgetFor, historyTruncationNote, REASONING_MAX_CHARS } from "./sessions.js";
 import { providerFetch } from "./http-client.js";
 import { resolve as resolvePath, sep, dirname, relative, join as joinPath } from "node:path";
 import { existsSync } from "node:fs";
@@ -185,10 +185,10 @@ function worktreeKey(p, fallback, cache) {
   return key;
 }
 
-export function historyToProviderMessages(entries) {
+export function historyToProviderMessages(entries, budget = null) {
   // Cap FIRST, sanitize SECOND (sessions.js ordering rule): capping
   // a sanitized history severs validated pairs into replay poison.
-  const capped = capHistory(entries || []);
+  const capped = capHistory(entries || [], budget);
   const clean = sanitizeHistory(capped.entries);
   const omitted = (entries || []).length - clean.length;
   const out = [];
@@ -726,6 +726,8 @@ export async function runLoop(loopCtx) {
   const { exec, sweave, all } = toolDefsFor(body);
   const execNames = new Set(exec.map((d) => d.name));
   const offeredSweave = new Set(sweave.map((d) => d.name));
+  // Model-sized history budget (Step R): null = engine constants.
+  const historyBudget = historyBudgetFor(body.context_limit, body.history_fraction);
   // Joined-defer deadline (Concurrent tools Step 3): the turn's OWN
   // timeout, computed once at entry (no second constant — the
   // sidecar's turn timer at serve.js stays the hard backstop on the
@@ -842,10 +844,10 @@ export async function runLoop(loopCtx) {
     const rawHistory = store.historyForRun(session, liveMessageId);
     const messages =
       resolved.flavor === "responses"
-        ? historyToResponsesInput(rawHistory)
+        ? historyToResponsesInput(rawHistory, historyBudget)
         : resolved.flavor === "messages"
-          ? historyToMessagesInput(rawHistory)
-          : historyToProviderMessages(rawHistory);
+          ? historyToMessagesInput(rawHistory, historyBudget)
+          : historyToProviderMessages(rawHistory, historyBudget);
     let stepText = "";
     let stepCalls = [];
     let stepUsage = null;

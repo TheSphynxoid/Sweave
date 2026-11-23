@@ -118,6 +118,10 @@ RUN_REQUEST_REQUIRED: tuple[str, ...] = (
 #: ``max_retries`` (v3, retry ruling) is the provider-call retry budget
 #: for the turn — retries AFTER the first attempt (default 3 when
 #: absent; the sidecar default covers turns that carry nothing).
+#: ``context_limit`` / ``history_fraction`` (HARNESS_HARDENING_PLAN
+#: Step R, additive, no bump): the model's context window in tokens
+#: (registry ``limit.context``) and an optional override of the share of
+#: it history may use; absent = the engine's fixed history constants.
 RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "delegation_id",
     "role",
@@ -127,6 +131,8 @@ RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "turn_id",
     "mode",
     "handoff_id",
+    "context_limit",
+    "history_fraction",
 )
 ROLE_ORCHESTRATOR = "orchestrator"
 ROLE_SPECIALIST = "specialist"
@@ -204,6 +210,14 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
         or not body["max_retries"] >= 0
     ):
         raise ValueError("bad:max_retries (must be >= 0 when present)")
+    if "context_limit" in body:
+        limit = body["context_limit"]
+        if isinstance(limit, bool) or not isinstance(limit, int | float) or not limit > 0:
+            raise ValueError("bad:context_limit (tokens, must be > 0 when present)")
+    if "history_fraction" in body:
+        frac = body["history_fraction"]
+        if isinstance(frac, bool) or not isinstance(frac, int | float) or not 0 < frac <= 1:
+            raise ValueError("bad:history_fraction (must be in (0, 1] when present)")
     return body
 
 

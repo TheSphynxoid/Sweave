@@ -16,10 +16,10 @@ import { sanitizeHistory, capHistory, historyTruncationNote } from "./sessions.j
 import { providerHttpError } from "./retry.js";
 import { providerFetch } from "./http-client.js";
 
-export function historyToResponsesInput(entries) {
+export function historyToResponsesInput(entries, budget = null) {
   // Cap FIRST, sanitize SECOND (sessions.js ordering rule): capping
   // a sanitized history severs validated pairs into replay poison.
-  const capped = capHistory(entries || []);
+  const capped = capHistory(entries || [], budget);
   const clean = sanitizeHistory(capped.entries);
   const omitted = (entries || []).length - clean.length;
   const out = [];

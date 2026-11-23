@@ -544,7 +544,40 @@ export function historyTruncationNote(omittedMessages, droppedChars, omittedTurn
   );
 }
 
-export function capHistory(entries) {
+// Model-sized budget (HARNESS_HARDENING_PLAN Step R, ruling 5): the
+// constants above are the FALLBACK for an unknown model. With the
+// model's context window known (`context_limit` on the run body, read
+// from the registry's `limit.context`), history may use a default
+// FRACTION of it, overridable per run (`history_fraction`). Evidence
+// for the defaults (AGENTS.md B2): 0.5 leaves half the window for the
+// system prompt, tool definitions, the reply and the per-message
+// overhead a char count misses; Step 3's peak live context was ~121k
+// tokens on a ~1M window, so a run that size never slides. 3 chars per
+// token is conservative for code and JSON (which tokenize denser than
+// prose). Evidence that would change them: a provider context-length
+// 400 under a model-sized budget (lower the fraction or the ratio), or
+// a run that slides while the window is mostly empty (raise them).
+// The message-count cap is dropped when the window is known: count is
+// not a context measure, and in Step 3 it tripped together with the
+// char cap at ~step 200.
+export const HISTORY_CONTEXT_FRACTION = 0.5;
+export const HISTORY_CHARS_PER_TOKEN = 3;
+
+export function historyBudgetFor(contextLimit, fraction) {
+  if (typeof contextLimit !== "number" || !(contextLimit > 0)) return null;
+  const f =
+    typeof fraction === "number" && fraction > 0 && fraction <= 1
+      ? fraction
+      : HISTORY_CONTEXT_FRACTION;
+  return {
+    maxChars: Math.floor(contextLimit * f * HISTORY_CHARS_PER_TOKEN),
+    maxMessages: Infinity,
+  };
+}
+
+export function capHistory(entries, budget = null) {
+  const maxMessages = budget ? budget.maxMessages : HISTORY_MAX_MESSAGES;
+  const maxChars = budget ? budget.maxChars : HISTORY_MAX_CHARS;
   const list = Array.isArray(entries) ? [...entries] : [];
   let chars = list.reduce((n, m) => n + entryChars(m), 0);
   let droppedMessages = 0;
@@ -555,7 +588,7 @@ export function capHistory(entries) {
   // from index 1 while more than two messages remain; the anchor and
   // the live prompt are never capped away from the model.
   while (
-    (list.length > HISTORY_MAX_MESSAGES || chars > HISTORY_MAX_CHARS) &&
+    (list.length > maxMessages || chars > maxChars) &&
     list.length > 2
   ) {
     const m = list.splice(1, 1)[0];

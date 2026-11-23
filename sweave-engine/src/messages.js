@@ -134,12 +134,12 @@ export function thinkingFor(modelId, variant, maxTokens) {
   };
 }
 
-export function historyToMessagesInput(entries) {
+export function historyToMessagesInput(entries, budget = null) {
   // Cap FIRST, sanitize SECOND (sessions.js ordering rule — same
   // severed-pair poison class as the other flavors). The merge pass
   // below additionally guarantees role alternation no matter what
   // the cap/sanitize drop.
-  const capped = capHistory(entries || []);
+  const capped = capHistory(entries || [], budget);
   const clean = sanitizeHistory(capped.entries);
   const omitted = (entries || []).length - clean.length;
   const out = [];

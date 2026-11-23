@@ -541,3 +541,29 @@ def test_chat_loop_retry_default():
 
     sig = inspect.signature(ChatLoop.__init__)
     assert sig.parameters["turn_retries"].default == 3
+
+
+def test_run_request_accepts_the_model_sized_history_fields():
+    """Step R (HARNESS_HARDENING_PLAN): ``context_limit`` (tokens, from
+    the registry) and ``history_fraction`` ride the run body as additive
+    optional fields (no protocol bump, ``a3c9ee2`` precedent); the
+    Python validator mirrors serve.js validateRun."""
+    from sweave.engine.protocol import validate_run_request
+
+    body = {
+        "session_id": "eng_x",
+        "composed_prompt": "hi",
+        "tools": [],
+        "permission_map": {},
+        "model": {"provider": "openrouter", "model_id": "m"},
+        "turn_timeout": 60.0,
+        "cwd": ".",
+    }
+    ok = validate_run_request({**body, "context_limit": 1_000_000, "history_fraction": 0.5})
+    assert ok["context_limit"] == 1_000_000
+    for bad in (0, -5, "big", True):
+        with pytest.raises(ValueError, match="bad:context_limit"):
+            validate_run_request({**body, "context_limit": bad})
+    for bad in (0, 1.5, "half"):
+        with pytest.raises(ValueError, match="bad:history_fraction"):
+            validate_run_request({**body, "history_fraction": bad})

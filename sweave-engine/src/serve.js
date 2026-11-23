@@ -14,7 +14,7 @@ import { sseEvent } from "./sse.js";
 import { providerFetch } from "./http-client.js";
 import { join } from "node:path";
 import { withProviderRetry, providerHttpError, DEFAULT_MAX_RETRIES } from "./retry.js";
-import { SessionStore, newMessageId, capHistory, sanitizeHistory, historyTruncationNote, REASONING_MAX_CHARS } from "./sessions.js";
+import { SessionStore, newMessageId, capHistory, historyBudgetFor, sanitizeHistory, historyTruncationNote, REASONING_MAX_CHARS } from "./sessions.js";
 import { resolveProvider, KNOWN_TOOLS, TOOL_BASELINE, SWEAVE_NATIVE_TOOLS, ENGINE_USER_AGENT, SESSION_HEADER, reasoningEffortFor, shouldStripReasoningFeatures } from "./providers.js";
 import {
   historyToResponsesInput,
@@ -118,6 +118,15 @@ function validateRun(body) {
   // Retry budget (additive): retries AFTER the first provider attempt
   // (default 3). Absent keeps the default; the orchestrator sends its
   // configured value per turn.
+  if (body.context_limit !== undefined && (typeof body.context_limit !== "number" || !(body.context_limit > 0))) {
+    return "bad:context_limit (tokens, must be > 0 when present)";
+  }
+  if (
+    body.history_fraction !== undefined &&
+    (typeof body.history_fraction !== "number" || !(body.history_fraction > 0 && body.history_fraction <= 1))
+  ) {
+    return "bad:history_fraction (must be in (0, 1] when present)";
+  }
   if (body.max_retries !== undefined && (typeof body.max_retries !== "number" || !(body.max_retries >= 0))) {
     return "bad:max_retries (must be >= 0 when present)";
   }
@@ -333,7 +342,7 @@ async function runTurn(sessionId, body, res) {
     .historyForRun(session)
     .filter((m) => m.id !== userMsg.id); // appended above; re-add below in order
   _base.push({ role: "user", content: body.composed_prompt });
-  const _capped = capHistory(_base);
+  const _capped = capHistory(_base, historyBudgetFor(body.context_limit, body.history_fraction));
   const _clean = sanitizeHistory(_capped.entries);
   const history = _clean.map((m) => ({
     role: m.role === "assistant" ? "assistant" : "user",
@@ -369,9 +378,10 @@ async function runTurn(sessionId, body, res) {
       .filter((m) => m.id !== userMsg.id);
     entries.push({ role: "user", content: body.composed_prompt });
     const isMessages = resolved.flavor === "messages";
+    const budget = historyBudgetFor(body.context_limit, body.history_fraction);
     const mappedInput = isMessages
-      ? historyToMessagesInput(entries)
-      : historyToResponsesInput(entries);
+      ? historyToMessagesInput(entries, budget)
+      : historyToResponsesInput(entries, budget);
     try {
       const maxRetries = body.max_retries ?? DEFAULT_MAX_RETRIES;
       const streamOnce = isMessages
