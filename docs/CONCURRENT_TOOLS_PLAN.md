@@ -322,6 +322,20 @@ stays green.
 **Done gate:** pytest (discovery order, drift guard); the skill appears
 in the orchestrator's skill index.
 
+**Amendment 2026-11-23 (user-ruled): Step 6 runs before Step 3.** The
+skill helps every later dogfood run, so it lands first and documents the
+contract **as it is today**: `defer` returns `queued:`, a joined child
+is delivered by the follow-up synthesis turn, never poll (neither
+re-deferring nor re-reading `delegations.json` or other state files),
+`review` = waiting on the human. The drift guard covers the result
+prefixes `sweave.js` returns today. Steps 3, 4 and 5 each update the
+skill and extend the guard in their own commit (`done:`/`failed:`/
+`timeout:`; the remedy table; batching and `multiSelect`). Scope: the
+skill ships with Sweave for **every** project, so it holds harness
+knowledge only; facts about Sweave's own repo (e.g. tests that need the
+gitignored `models.yaml`) belong in this repo's AGENTS.md/GOTCHAS, not
+in the skill.
+
 ### Step 7 — Live gate
 
 On a running server with the user's working model: one engine
