@@ -422,6 +422,37 @@ async def test_ask_allow_once_round_trip(sidecar, worktree):
 
 
 @needs_node
+async def test_repeat_detector_events_reach_the_trace(sidecar, worktree):
+    """A4 review finding (2026-11-23): the engine emitted
+    loop_repeat_asked / loop_repeat_answered but the harness had no
+    branch for them, so the trace that fold_run reads never saw the
+    detector's asks and the watcher could not count them."""
+    _reset_stub()
+    STUB["permission_status"] = {"status": "answered", "response": "Keep waiting"}
+    STUB["script"] = [
+        {"calls": [_call("bash", {"command": "echo same"})]},
+        {"calls": [_call("bash", {"command": "echo same"})]},
+        {"text": "DONE"},
+    ]
+    from sweave.harness.engine import SweaveEngineHarness
+
+    proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["bash"]))
+    trace = _FakeTrace()
+    result = await proc.send(
+        _message(
+            "probe twice",
+            metadata={"delegation_id": "dlg-repeat-1", "repeat_command_threshold": 2},
+        ),
+        trace=trace,
+    )
+    assert result.success, result.error
+    asked = trace.of("loop_repeat_asked")
+    assert len(asked) == 1 and asked[0]["count"] == 2
+    assert asked[0]["outcome"] == "ok"
+    assert trace.of("loop_repeat_answered") == [{"answer": "keep"}]
+
+
+@needs_node
 async def test_ask_reject_fails_tool_loudly(sidecar, worktree):
     _reset_stub()
     STUB["permission_status"] = {"status": "answered", "response": "deny"}

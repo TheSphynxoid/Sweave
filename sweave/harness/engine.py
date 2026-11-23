@@ -823,10 +823,14 @@ class SweaveEngineProcess:
                             "step.boundary",
                             "permission.asked",
                             "tokens_used",
+                            "loop_repeat_asked",
+                            "loop_repeat_answered",
                         ):
                             # Frozen-vocabulary trace parity with the
                             # opencode adapter: identical event names so
                             # `sweave log` and DetailView work unchanged.
+                            # The loop_repeat_* pair is the A4 detector's
+                            # (engine-only); fold_run counts it.
                             if trace is not None:
                                 try:
                                     trace.append(
