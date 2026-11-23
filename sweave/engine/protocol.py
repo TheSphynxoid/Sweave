@@ -148,6 +148,18 @@ RUN_REQUEST_REQUIRED: tuple[str, ...] = (
 #:   orchestrator can only RAISE the breadth limit (a config choice,
 #:   logged nowhere secretly — it is in the run body) — never disable
 #:   the guard.
+#: - ``repeat_command_threshold`` (int >= 2, default absent = the
+#:   engine's 5): the repeated-command detector's ask threshold
+#:   (HARNESS_HARDENING_PLAN A4, the loop detector's first slice — an
+#:   ASK at the step boundary, never a kill). Evidenced default (the
+#:   engine's own comment carries the numbers): the Step 3 #1 trace
+#:   (5f08a13b8ba0) never repeated a command byte-identically (the
+#:   doom guard's job, 3, never fired there) yet ran one command core
+#:   77x under cosmetic variation; 5 sits above the doom guard and
+#:   matched that stretch while healthy stretches ran distinct probes.
+#:   A POLICY knob (defaults, not constraints): a project tunes when
+#:   the nudge fires, never WHETHER the detector can ask — no on/off
+#:   boolean exists over the wire.
 RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "delegation_id",
     "role",
@@ -161,6 +173,7 @@ RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "history_fraction",
     "folder_scope",
     "max_subfolders",
+    "repeat_command_threshold",
 )
 ROLE_ORCHESTRATOR = "orchestrator"
 ROLE_SPECIALIST = "specialist"
@@ -257,6 +270,17 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
             or limit < 0
         ):
             raise ValueError("bad:max_subfolders (must be an integer >= 0 when present)")
+    if "repeat_command_threshold" in body:
+        threshold = body["repeat_command_threshold"]
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, int | float)
+            or not float(threshold).is_integer()
+            or threshold < 2
+        ):
+            raise ValueError(
+                "bad:repeat_command_threshold (must be an integer >= 2 when present)"
+            )
     return body
 
 

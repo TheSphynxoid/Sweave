@@ -12,7 +12,10 @@ measured" (the hardening plan's Measurement fields); the watch
 endpoints, ``scripts/watch_run.py`` and later the Stats page consume
 it. Never writes, never raises on bad rows, never reads prompt or
 response text (tool *inputs* are read only for the bash command, to
-spot repeats; it is truncated).
+spot repeats; it is truncated). A4 adds the detector's own events:
+``loop_repeat_asked`` / ``loop_repeat_answered`` count into
+``repeat_command_asked`` / ``repeat_command_answered`` (orchestrator
+trace vocabulary is free-form — GOTCHAS #8).
 """
 
 from __future__ import annotations
@@ -78,6 +81,12 @@ def fold_run(
     boundaries: list[tuple[float, float, float]] = []  # input, cache read, context
     fallback: dict[str, float] | None = None
     tool_calls = bash_calls = bash_failures = masked = asks = ceiling_asked = 0
+    # A4: the detector's own trace events. The engine emits
+    # ``loop_repeat_asked`` at the step boundary (once per key per
+    # turn) and ``loop_repeat_answered`` when the human settles it;
+    # the fold counts them so the watcher can surface a live loop.
+    repeat_asked = repeat_answered = 0
+    last_repeat: dict[str, Any] | None = None
     commands: Counter[str] = Counter()
     open_calls: dict[str, str] = {}  # callID -> tool, started and not settled
     first_ts: datetime | None = None
@@ -139,6 +148,15 @@ def fold_run(
                 asks += 1
             elif name == "turn_ceiling_asked":
                 ceiling_asked += 1
+            elif name == "loop_repeat_asked":
+                repeat_asked += 1
+                last_repeat = {
+                    "command": ev.get("command"),
+                    "count": ev.get("count"),
+                    "outcome": ev.get("outcome"),
+                }
+            elif name == "loop_repeat_answered":
+                repeat_answered += 1
         except Exception:  # noqa: BLE001 — a bad row never breaks the fold
             continue
 
@@ -197,6 +215,12 @@ def fold_run(
         "masked_failures": masked,
         "asks": asks,
         "ceiling_asked": ceiling_asked,
+        # A4: the repeated-command detector's asks (and their answers).
+        # last_repeat names the CURRENT loop so a live card can show it;
+        # None when the detector has not fired.
+        "repeat_command_asked": repeat_asked,
+        "repeat_command_answered": repeat_answered,
+        "last_repeat": last_repeat,
         "pending": pend,
         "top_command": {"command": top[0][0], "count": top[0][1]} if top else None,
         # The newest tool call still in flight (None = between calls).

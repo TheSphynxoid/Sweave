@@ -11,6 +11,8 @@ worth a line) and prints one line per change worth acting on:
                  (a waiting question is not a stall)
   cache          the last-20-step cache share fell under --cache-floor
   repeat         the same bash command ran --repeat, 2x, 4x... times
+  loop           the engine's repeated-command detector asked
+                 keep/stop (A4), and its answer
   ceiling        the ceiling keep/stop question was filed
 
 When every delegation has ended it prints the Measurement rows for
@@ -146,6 +148,22 @@ class Watcher:
 
             if prev is not None and row.get("ceiling_asked", 0) > prev.get("ceiling_asked", 0):
                 lines.append(f"ceiling: {who} asked keep/stop")
+
+            # A4: the engine's own repeated-command detector asked (and
+            # what the human answered). New counts print once.
+            if prev is not None and row.get("repeat_command_asked", 0) > prev.get(
+                "repeat_command_asked", 0
+            ):
+                last = row.get("last_repeat") or {}
+                cmd_txt = " ".join(str(last.get("command") or "").split())[:160]
+                lines.append(
+                    f"loop: {who} same command {last.get('count')}x "
+                    f"({last.get('outcome')}) — asked keep/stop: {cmd_txt}"
+                )
+            if prev is not None and row.get("repeat_command_answered", 0) > prev.get(
+                "repeat_command_answered", 0
+            ):
+                lines.append(f"loop: {who} repeat answer recorded")
 
             self._seen[did] = {**row, "_mem": mem}
         return lines

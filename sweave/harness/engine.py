@@ -632,6 +632,18 @@ class SweaveEngineProcess:
                 and _max_sub >= 0
             ):
                 body["max_subfolders"] = int(_max_sub)
+            # Repeated-command detector (HARNESS_HARDENING_PLAN A4,
+            # additive): the ask threshold, when a project overrides the
+            # engine's evidenced default of 5. Only a plain int >= 2
+            # rides the wire; absent = the engine default.
+            _repeat_threshold = message.metadata.get("repeat_command_threshold")
+            if (
+                isinstance(_repeat_threshold, int | float)
+                and not isinstance(_repeat_threshold, bool)
+                and float(_repeat_threshold).is_integer()
+                and _repeat_threshold >= 2
+            ):
+                body["repeat_command_threshold"] = int(_repeat_threshold)
             # Step-2 additive passthrough (runtime-owned; absent keeps
             # step-1 behavior): delegation_id links sweave-tool calls,
             # role gates which sweave tools the loop offers.
