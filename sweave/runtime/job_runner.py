@@ -1547,6 +1547,69 @@ class JobRunner:
                 best = (age, desc)
         return best
 
+    @staticmethod
+    def _fmt_duration(seconds: float) -> str:
+        """Human duration: "14 minutes", "1 hour 30 minutes", "45 seconds".
+
+        For the soft-limit question text — minutes under an hour,
+        hours+minutes above (the A4 run read "14400s" as a runtime).
+        """
+        secs = max(0, int(seconds))
+        if secs < 60:
+            return f"{secs} seconds"
+        if secs < 3600:
+            return f"{secs // 60} minutes"
+        hours, mins = divmod(secs // 60, 60)
+        if mins == 0:
+            return f"{hours} hour" if hours == 1 else f"{hours} hours"
+        return (
+            f"{hours} hour {mins} minutes"
+            if hours == 1
+            else f"{hours} hours {mins} minutes"
+        )
+
+    def _turn_elapsed(self, trace: TraceLog) -> float | None:
+        """Seconds since the trace's FIRST event, or None (best-effort).
+
+        The A4 small fix: the soft-limit question said how long the
+        turn may run (the budget), not how long it HAS run. The turn's
+        start is the trace's first event ts (TraceLog stamps every
+        line, and it is the only writer); elapsed is now minus that.
+        Same best-effort style as :meth:`_last_pulse`: missing or
+        unreadable trace → None, never raises. The start is the FIRST
+        event's ts: corrupt JSON lines are skipped (not events), but a
+        first event with an unreadable stamp means the start is unknown
+        → None (the question falls back to the pulse age rather than
+        under-report with a later event's ts). Called only on the quiet
+        path (once per filed question), so the full-file read costs
+        nothing per token.
+        """
+        try:
+            path = getattr(trace, "path", None)
+            if path is None:
+                return None
+            lines = Path(path).read_text(encoding="utf-8").splitlines()
+        except Exception:  # noqa: BLE001
+            return None
+        for line in lines:
+            try:
+                import json as _json
+
+                ev = _json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue  # a corrupt line is not an event
+            if not isinstance(ev, dict):
+                continue
+            try:
+                ts = datetime.fromisoformat(str(ev.get("ts", "")))
+            except ValueError:
+                return None  # first event's stamp unreadable → start unknown
+            elapsed = (datetime.now() - ts).total_seconds()
+            if elapsed < 0:
+                return None  # a stamp in the future is not a start
+            return max(0.0, elapsed)
+        return None
+
     async def _ask_pulsed_rerun(
         self,
         delegation: Delegation,
@@ -1687,11 +1750,7 @@ class JobRunner:
             # would destroy the live ask. Resolved records keep the
             # old rule (soft → no re-ask; anything else → may file).
             return False
-        question = (
-            f"Specialist '{delegation.agent}' has been running "
-            f"{budget:.0f}s with no new defer activity. "
-            f"Keep waiting or stop it?"
-        )
+        question, meta, asked = self._soft_limit_facts(delegation, trace)
         try:
             await store.create(
                 delegation_id=delegation.delegation_id,
@@ -1700,7 +1759,7 @@ class JobRunner:
                 kind="question",
                 audience="human",
                 timeout_seconds=None,
-                metadata={"soft_limit": True, "agent": delegation.agent},
+                metadata={"soft_limit": True, "agent": delegation.agent, **meta},
             )
         except Exception:  # noqa: BLE001
             logger.warning(
@@ -1709,8 +1768,66 @@ class JobRunner:
                 exc_info=True,
             )
             return False
-        trace.append("turn_soft_limit_asked", {"budget": budget})
+        trace.append("turn_soft_limit_asked", {**asked, "budget": budget})
         return True
+
+    def _soft_limit_facts(
+        self, delegation: Delegation, trace: TraceLog
+    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        """Question text + measured facts for the keep/stop ask.
+
+        The A4 small fix: the old text said "{budget:.0f}s with no new
+        defer activity" — the budget (e.g. 14400s) is what the turn may
+        run, not what it has run, and a specialist never defers, so the
+        human had nothing to judge keep/stop on. Now the question names
+        (a) the ACTUAL elapsed run time — the trace's first event ts
+        (:meth:`_turn_elapsed`) — or, when that is unreadable, an honest
+        "quiet for {pulse age}" fallback, never an invented number; and
+        (b) the last observable activity — :meth:`_last_pulse`'s
+        (age, description) of the newest pulse event — or "no tool or
+        reasoning activity recorded yet". The question never shows the
+        budget. The measured facts also ride the escalation record's
+        metadata (``elapsed_s`` / ``last_pulse``, free-form by the
+        store's contract) and the ``turn_soft_limit_asked`` trace event
+        (plus ``budget``, honest context, kept) so forensics can see
+        them without re-parsing the question text.
+
+        Returns ``(question, record_metadata, trace_payload)``; the
+        metadata/payload carry a key only when its fact is known.
+        """
+        elapsed = self._turn_elapsed(trace)
+        pulsed = self._last_pulse(trace)
+        meta: dict[str, Any] = {}
+        asked: dict[str, Any] = {}
+        if elapsed is not None:
+            meta["elapsed_s"] = round(elapsed, 1)
+            asked["elapsed_s"] = round(elapsed, 1)
+        if pulsed is not None:
+            pulse_age, pulse_desc = pulsed
+            meta["last_pulse"] = pulse_desc
+            asked["last_pulse"] = pulse_desc
+            asked["last_pulse_age_s"] = round(pulse_age, 1)
+        if elapsed is not None:
+            running = (
+                f"Specialist '{delegation.agent}' has been running about "
+                f"{self._fmt_duration(elapsed)}"
+            )
+        elif pulsed is not None:
+            running = (
+                f"Specialist '{delegation.agent}' has been quiet for "
+                f"{self._fmt_duration(pulse_age)}"
+            )
+        else:
+            running = f"Specialist '{delegation.agent}' could not be timed"
+        if pulsed is not None:
+            activity = (
+                f"last did: {pulse_desc} "
+                f"({self._fmt_duration(pulse_age)} ago)"
+            )
+        else:
+            activity = "no tool or reasoning activity recorded yet"
+        question = f"{running}; {activity}. Keep waiting or stop it?"
+        return question, meta, asked
 
     async def _ceiling_hold(
         self, delegation: Delegation, trace: TraceLog, wire_error: str

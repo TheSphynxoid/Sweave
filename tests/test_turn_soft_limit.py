@@ -13,6 +13,8 @@ unwitnessed expiry files a blocking keep/stop question (``kind`` =
 from __future__ import annotations
 
 import asyncio
+import json
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -220,3 +222,145 @@ async def test_no_store_fails_fast_as_before(tmp_path: Path):
     ok, out = await runner._bounded_turn(work(), d, _trace(tmp_path))
     assert (ok, out) == (False, None)
     assert "turn_timeout" in _events(tmp_path)
+
+
+# -- The question says elapsed time + last activity (A4 small fix) -----
+
+
+def _write_trace(
+    tmp_path: Path, did: str, events: list[tuple[str, dict[str, Any], Any]]
+) -> TraceLog:
+    """Hand-written trace lines with explicit ts values (no sleeps)."""
+    traces = tmp_path / "traces"
+    traces.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for event, payload, ts in events:
+        rec = {"ts": ts.isoformat() if hasattr(ts, "isoformat") else ts, "event": event}
+        rec.update(payload)
+        lines.append(json.dumps(rec, ensure_ascii=False))
+    (traces / f"{did}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return TraceLog(did, base_dir=traces)
+
+
+@pytest.mark.asyncio
+async def test_soft_question_names_elapsed_and_last_activity(tmp_path: Path):
+    """A4 small fix: the human reads how long the turn has actually run
+    and what it was last doing — never the budget, never 'defer activity'."""
+    store = EscalationStore(base_dir=tmp_path / "esc", timeout_seconds=None)
+    runner = _runner(tmp_path, store)
+    d = _delegation()
+    now = datetime.now()
+    trace = _write_trace(
+        tmp_path,
+        d.delegation_id,
+        [
+            ("status_changed", {"status": "running"}, now - timedelta(minutes=14)),
+            ("tool.started", {"tool": "bash"}, now - timedelta(minutes=8)),
+        ],
+    )
+
+    assert await runner._ask_soft_limit(d, trace, budget=14400.0) is True
+    rec = await store.get(delegation_id=d.delegation_id)
+    text = str(rec.get("question") or "")
+    assert "14400" not in text  # the budget, not the elapsed time
+    assert "defer activity" not in text
+    assert "14 min" in text  # elapsed run time, minutes under an hour
+    assert "bash" in text  # the last tool in flight
+    assert "8 min" in text  # how old the last activity is
+    assert "Keep waiting or stop it?" in text  # parsing + options untouched
+    # Forensics: the measured facts ride the record's metadata.
+    meta = rec["metadata"]
+    assert meta["soft_limit"] is True and meta["agent"] == "backend"
+    assert 13 * 60 <= meta["elapsed_s"] <= 15 * 60
+    assert "bash" in meta["last_pulse"]
+    asked = [
+        e for e in read_trace(d.delegation_id, base_dir=tmp_path / "traces")
+        if e.get("event") == "turn_soft_limit_asked"
+    ]
+    assert asked and asked[-1].get("budget") == 14400.0
+    assert 13 * 60 <= asked[-1]["elapsed_s"] <= 15 * 60
+    assert "bash" in asked[-1]["last_pulse"]
+
+
+@pytest.mark.asyncio
+async def test_soft_question_honest_when_no_pulse_events(tmp_path: Path):
+    """No pulse at all: say so, invent no number, still no budget."""
+    store = EscalationStore(base_dir=tmp_path / "esc", timeout_seconds=None)
+    runner = _runner(tmp_path, store)
+    d = _delegation()
+    now = datetime.now()
+    trace = _write_trace(
+        tmp_path,
+        d.delegation_id,
+        [("status_changed", {"status": "running"}, now - timedelta(minutes=3))],
+    )
+
+    assert await runner._ask_soft_limit(d, trace, budget=14400.0) is True
+    rec = await store.get(delegation_id=d.delegation_id)
+    text = str(rec.get("question") or "")
+    assert "14400" not in text
+    assert "defer activity" not in text
+    assert "no tool or reasoning activity recorded yet" in text
+    assert "ago" not in text  # no invented last-activity age
+    meta = rec["metadata"]
+    assert "last_pulse" not in meta  # only known keys are recorded
+    assert meta["elapsed_s"] >= 120  # the first ts is still readable
+
+
+@pytest.mark.asyncio
+async def test_soft_question_survives_unreadable_trace(tmp_path: Path):
+    """A trace that was never written: the question still files with
+    honest fallback text, never crashes."""
+    store = EscalationStore(base_dir=tmp_path / "esc", timeout_seconds=None)
+    runner = _runner(tmp_path, store)
+    d = _delegation()
+    ghost = TraceLog("ghost", base_dir=tmp_path / "traces")
+
+    assert await runner._ask_soft_limit(d, ghost, budget=14400.0) is True
+    rec = await store.get(delegation_id=d.delegation_id)
+    text = str(rec.get("question") or "")
+    assert "14400" not in text
+    assert "defer activity" not in text
+    assert "Keep waiting or stop it?" in text
+    meta = rec["metadata"]
+    assert "elapsed_s" not in meta and "last_pulse" not in meta
+
+
+@pytest.mark.asyncio
+async def test_soft_question_uses_pulse_age_when_no_first_ts(tmp_path: Path):
+    """No readable first-ts but an old pulse: fall back to the pulse
+    age with honest 'quiet for' phrasing — never an invented elapsed."""
+    store = EscalationStore(base_dir=tmp_path / "esc", timeout_seconds=None)
+    runner = _runner(tmp_path, store)
+    d = _delegation()
+    trace = _write_trace(
+        tmp_path,
+        d.delegation_id,
+        [
+            ("status_changed", {"status": "running"}, "not-a-timestamp"),
+            ("tool.completed", {"tool": "bash"},
+             (datetime.now() - timedelta(hours=2)).isoformat()),
+        ],
+    )
+
+    assert await runner._ask_soft_limit(d, trace, budget=14400.0) is True
+    rec = await store.get(delegation_id=d.delegation_id)
+    text = str(rec.get("question") or "")
+    assert "14400" not in text
+    assert "quiet for" in text  # honest pulse-age fallback
+    assert "bash" in text
+    assert "2 h" in text or "2h" in text  # hours+minutes formatting
+    assert "elapsed_s" not in rec["metadata"]
+    assert "bash" in rec["metadata"]["last_pulse"]
+
+
+def test_fmt_duration_minutes_and_hours(tmp_path: Path):
+    """Minutes under an hour; hours+minutes above (the question's units)."""
+    fmt = _runner(tmp_path, EscalationStore(base_dir=tmp_path / "esc",
+                                            timeout_seconds=None))._fmt_duration
+    assert fmt(45.0) == "45 seconds"
+    assert fmt(14 * 60) == "14 minutes"
+    assert fmt(59 * 60) == "59 minutes"
+    assert fmt(60 * 60) == "1 hour"
+    assert fmt(90 * 60) == "1 hour 30 minutes"
+    assert fmt(2 * 3600 + 5 * 60) == "2 hours 5 minutes"

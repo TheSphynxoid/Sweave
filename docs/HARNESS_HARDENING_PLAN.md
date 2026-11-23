@@ -332,8 +332,13 @@ Found in the A4 run (2026-11-23): the soft-limit question says
 "running 14400s with no new defer activity" for a reviewer that had
 run 14 minutes in one long tool call. 14400 is the budget, not the
 elapsed time, and a reviewer never defers (`_ask_soft_limit` in
-`job_runner.py`). The watcher's stall line should name the open
-command, so a long test run reads as one. A batched `ask_human`
+`job_runner.py`). **The soft-limit half is fixed 2026-11-23**: the
+question now says how long the turn has actually run (the trace's
+first ts) and what it was last doing (the newest pulse event, e.g.
+"tool.started bash (8 minutes ago)"), with honest fallbacks; the
+measured facts ride the record metadata and the
+`turn_soft_limit_asked` event. The watcher's stall line should name
+the open command, so a long test run reads as one. A batched `ask_human`
 mojibakes em dashes (`â€”`), seen a second time this run.
 
 Tests that need the gitignored `models.yaml` / `models.meta.json`;
