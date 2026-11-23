@@ -473,5 +473,25 @@ Items found so far; not yet ordered into steps.
   tokens (92% cached); specialist 277 steps / 24.7M (73% cached), 51 min;
   reviewer 19 min. The cost driver is steps x context, not single reads;
   the orchestrator read the same core files the specialist re-read.
+* **Integration preview surface (track of its own; after the review-flow
+  fixes).** Worktree isolation is off for Sweave-on-Sweave on purpose
+  (project worktree policy `none`, user-set): testing N specialist
+  branches meant switching branches by hand. Build on DESIGN §1
+  principle 4's per-task integration branches (user-locked 2026-08-29):
+  accepted specialist branches collect on one integration branch per
+  task/session (on reviewer APPROVE or the human's pick; conflicts
+  escalate, never auto-resolve), and one preview worktree on it is the
+  single place to run the app and tests. Promotion to the base branch
+  stays human. `none` remains a valid setting; it just stops being the
+  workaround. Adds the outcome labels "landed on integration" and
+  "promoted".
+* **Expand stats collection and the Stats page (minor goal).** Today's
+  ledger (`docs/USAGE_LEDGER_PLAN.md`, `/api/stats/summary`) covers
+  tokens, cost, per-model splits, outcomes and error classes, counts
+  only. Add what the dogfood runs had to compute by hand from traces:
+  steps per delegation, cache-read share, tool mix (`bash` share),
+  re-reads per file, wall time, human stops (asks, approvals), and the
+  Sweave commit that ran it, comparable run over run. Stays counts and
+  shapes only (no prompt/response text), per the ledger's rule.
 * **Step order:** consider moving Step 6 (`sweave-harness` skill) before
   Step 3; the gitignored-config failure is its first real entry.
