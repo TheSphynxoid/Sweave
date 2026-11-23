@@ -89,6 +89,7 @@ information disclosure, LLM06 excessive agency).
 | F1 | Usage stats are counts and shapes only, never prompt/response text | invariant | `docs/USAGE_LEDGER_PLAN.md`, stats router | ledger tests | ✅ |
 | F2 | Any export of traces for training is opt-in, redacts secrets, and never includes keys | invariant | planned export (DESIGN §1 differentiator 2) | — | 📐 |
 | F3 | Retention and deletion of traces and records are stated and user-controllable | default | — | — | ❓ |
+| F4 | The live watch route (`GET /api/stats/watch`, 2026-11-23) returns counts and shapes plus one tool *input*: the most repeated bash command, truncated to 200 chars and read from traces already redacted at write (E1); it sits behind the token gate (A1) and validates `delegation_id` before any trace path (B1) | invariant | `sweave/web/routers/stats.py`, `sweave/stats/run_watch.py` | `tests/test_run_watch_api.py` | ✅ (redaction is E1's regex layer only) |
 
 ## G. Supply chain and build
 

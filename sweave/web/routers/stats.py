@@ -45,3 +45,69 @@ async def stats_summary(
     zeros); unknown projects/traces simply contribute nothing.
     """
     return build_summary(_all_records(state), days=days)
+
+
+@router.get("/api/stats/watch")
+async def stats_watch(
+    session_id: str | None = Query(default=None),
+    delegation_id: str | None = Query(default=None),
+    state: AppState = Depends(get_state),
+) -> dict:
+    """Live run measurements (HARNESS_HARDENING_PLAN Step W).
+
+    One chat session's delegation tree (``session_id``) or one
+    delegation (``delegation_id``), folded from the traces by
+    :func:`sweave.stats.run_watch.build_watch` while the turn still
+    runs. Counts and shapes only (SECURITY_PLAN F1); ids are
+    validated before they can reach a trace path (B1).
+    """
+    from fastapi import HTTPException
+
+    from sweave.projects import project_manager as _pm
+    from sweave.security import UnsafeIdentifier, require_strict_identifier
+    from sweave.stats.run_watch import _ENDED, build_watch
+    from sweave.stats.session_usage import default_trace_reader
+
+    if not session_id and not delegation_id:
+        raise HTTPException(400, "give session_id or delegation_id")
+    try:
+        if delegation_id:
+            require_strict_identifier(delegation_id, field="delegation_id")
+    except UnsafeIdentifier as e:
+        raise HTTPException(400, str(e)) from e
+    if session_id and _pm.get_session_meta(session_id) is None:
+        raise HTTPException(404, f"Session '{session_id}' not found")
+
+    records = _all_records(state)
+    # The trace has no "answered" event; the escalation store knows
+    # which question is still open. Only live rows can hold one.
+    pending: dict[str, dict] = {}
+    store = getattr(state, "escalation_store", None)
+    if store is not None:
+        for rec in records:
+            if getattr(rec, "status", None) in _ENDED:
+                continue
+            did = getattr(rec, "delegation_id", None)
+            try:
+                got = await store.get(delegation_id=did)
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(got, dict):
+                pending[did] = got
+
+    traces_dir = getattr(state, "traces_dir", None)
+
+    def _meta(_model: str) -> dict:
+        cm = getattr(state, "config_manager", None)
+        get_meta = getattr(cm, "get_model_meta", None) if cm else None
+        whole = get_meta() if callable(get_meta) else {}
+        return whole if isinstance(whole, dict) else {}
+
+    return build_watch(
+        records,
+        session_id=session_id or None,
+        delegation_id=delegation_id if not session_id else None,
+        trace_reader=lambda did: default_trace_reader(did, trace_dir=traces_dir),
+        meta_reader=_meta,
+        pending_reader=pending.get,
+    )
