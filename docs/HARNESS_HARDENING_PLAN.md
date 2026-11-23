@@ -211,14 +211,16 @@ the new watcher.
   | `review`); the chat card names it and holds its action; a running
   review shows on the card it reviews; the reviewer's verdict settles
   the reviewer and lands on the reviewed record.
-- **B2. Permissions (done 2026-11-23, `96679e6`/`c298c97`/`006b135`).**
+- **B2. Permissions (done 2026-11-23, `96679e6`/`c298c97`/`006b135`;
+  amended same day by the round-2 ruling, `efb536f`/`57bb402`).**
   Folder-scoped always-allow EVERYWHERE (the old project-subtree bound
-  removed) with the secret-store guard (drive root / home folder /
-  folders containing `~/.sweave`, `~/.ssh`, `~/.aws`, `~/.gnupg`,
-  `~/.config/gcloud`, `~/.kube` stay exact-path, reason on the card);
-  per-delegation scratch folder (`%TEMP%/sweave/<delegation_id>/`)
-  pre-granted read+write and named in the prompt; per-project
-  `permissions` overlay knob (`folder_scope`, `guard_secret_stores`).
+  removed) with the guard (drive root / home folder / a protected
+  store in all three directions — IS, CONTAINS, IS INSIDE — and, from
+  the round-2 ruling, any folder with more direct subfolders than the
+  breadth limit stays exact-path, reason on the card); per-delegation
+  scratch folder (`%TEMP%/sweave/<delegation_id>/`) pre-granted
+  read+write and named in the prompt; per-project `permissions`
+  overlay knobs (`folder_scope`, `max_subfolders_for_folder_grant`).
   Acceptance check (Step 3 repro, closed): "always allow" on
   `%TEMP%\sweave-step3-commit1.txt` covers a later write of
   `%TEMP%\sweave-step3-commit2.txt` with no second ask — pinned
@@ -356,6 +358,58 @@ package data for `sweave/skills/**`.
   (+5), `tests/test_soft_store_wiring.py` (+1 real-lifespan),
   `tests/test_engine_retry.py` (+2 wire); UI
   `TurnQuestions.test.tsx` (+3). Security register D2/D5 now ✅.
+- **B2 amendment (user ruling round 2, 2026-11-23; `efb536f` +
+  `57bb402`).** "For the guard, what I wanted configurable was the
+  limit at which a folder is considered significant ... not the guard
+  itself. A folder with a lot of subfolders (the user folder is the
+  example) should not get a folder grant, and projects can configure
+  the number of subfolders at which the guard applies."
+  Interpretation (surfaced for review): "the limit at which a folder
+  is considered significant" = a BREADTH rule on the folder an
+  always-grant would cover — DIRECT subfolders only (the threat
+  model is about direct children, and a bounded one-level count is
+  O(limit) on any folder size); ancestor containment for stores stays
+  UNBOUNDED by design (a bounded-depth rule would make "protected"
+  depend on where the ask landed).
+  - **The guard is an INVARIANT**: `guard_secret_stores` removed from
+    `PermissionsConfig` (it shipped in B2 part 2 as a NO-OP — nothing
+    consumed it; gone before any release). Always on, no on/off knob
+    in config, no wire boolean; drive-root and home-folder rules are
+    invariants too.
+  - **The breadth rule (the actual knob)**: a folder with MORE
+    direct subfolders than `max_subfolders_for_folder_grant` stays
+    exact-path ("has N subfolders (over the M folder-grant limit)").
+    0 = never folder-grant. The count is bounded (stops at limit+1
+    entries) and never cached (fresh per ask). Measured evidence
+    (Windows dev machine, 2026-11-23, direct children):
+    `os.tmpdir()` **6,027**; `C:\Users\user` (the ruling's example)
+    **96**; `AppData\Local` **180**; a fresh mkdtemp **0**; repo
+    roots **~10-30**. **Default 64**: between the user folder (96,
+    refused — per the ruling) and the project/scratch scale; the
+    acceptance case survives because the Step 3 repro targets a fresh
+    mkdtemp (0 subfolders) and every delegation's own scratch folder
+    is pre-granted by the runtime regardless. What would change the
+    default: a measured temp/project tree exceeding 64 on a user
+    machine (the commit1/commit2 acceptance is the binding
+    constraint — re-measure before raising).
+  - **Inside-a-store hole closed**: the guard now refuses a folder
+    that IS a store, CONTAINS one, or IS INSIDE one (the round-2
+    closure — "always allow" on `~/.ssh/keys/id` must not grant
+    `~/.ssh/keys`).
+  - **Opencode path shares the rule (divergence closed, not
+    noted)**: `permission_bridge.scope_folder_for` now applies the
+    same guard via a Python port (`guard_folder_grant`), with the
+    marker list + default limit pinned equal to the engine's by
+    drift-guard tests (`tests/test_permissions_b2.py`). The
+    inside-a-store hole existed there too (a project at the user's
+    home makes `~/.sweave` a subtree member); it had no breadth limit.
+  - Tests: engine `permission-folder-scope.test.mjs` now 14 (breadth
+    over/at/under, the 0-edge, a bounded-counter proof on a real
+    30-dir tree, `max_subfolders` through the run body, inside-store
+    units); Python `tests/test_permissions_b2.py` 19 (incl. TWO drift
+    guards), `tests/test_project_config.py` +2, bridge tests +6
+    (three store directions, breadth, inside-store through
+    `scope_folder_for`).
 - **Resume gate:** items 1-4 hold. Dogfooding may resume; item 5 is the
   first resumed run, watched with `scripts/watch_run.py`, and needs a
   dogfood server rebuilt from master (the current one runs `7e62464`).

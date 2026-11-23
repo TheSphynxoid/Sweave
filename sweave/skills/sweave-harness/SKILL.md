@@ -120,5 +120,7 @@ read and write — the turn prompt names it (`Scratch folder
 (pre-granted for read and write): …`); write scratch/temp files there
 and they never ask. Other temp paths may ask; an "always allow" on one
 covers that path's folder and everything under it, except guarded
-folders (a drive root, the home folder, or a folder containing a
-secret store), which stay exact-path — the ask card says which it is.
+folders (a drive root, the home folder, a folder containing or inside
+a secret store, or a folder with more than N subfolders — the
+per-project limit), which stay exact-path — the ask card says which
+it is.
