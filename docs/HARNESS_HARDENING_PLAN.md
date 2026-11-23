@@ -82,15 +82,15 @@ server ran, the model, human stops.
 
 | Run (server commit) | Delegation | Steps | Input tokens | Cache read | Wall time | Tool calls | `bash` | Compactions | Asks | Ended |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Step 2 (`5d61826`) | orchestrator | 42 | 2.45M | 92% | 55 min | 54 | 0 | 0 | done |
-| | backend-specialist | 277 | 24.75M | 73% | 51 min | 281 | 188 | 15 | review (approved) |
-| | reviewer | 39 | 1.31M | 91% | 19 min | 51 | 38 | 0 | APPROVE |
-| Step 6 (`81c27d8`) | orchestrator | 15 | 0.49M | 82% | 31 min | 20 | 0 | 0 | done |
-| | backend-specialist | 272 | 21.84M | 69% | 30 min | 281 | 224 | 0 | review (approved) |
-| | reviewer | 61 | 2.11M | 95% | ~13 min | 70 | 63 | 0 | APPROVE |
-| Step 3 (`7e62464`, CRLF fix in) | orchestrator | 42 | 2.99M | 86% | — | 64 | 0 | 0 | done (re-dispatched) |
-| | software-engineer #1 | 300 | 27.92M | 71% (~2% over the last 20 steps) | 61 min | 309 | 222 | 0 | **killed at 300** |
-| | software-engineer #2 (same engine session) | 192 | 14.02M | **1%** (whole run) | 1h53 (~1h20 of it waiting on ask 1) | 192 | 112 | 2 | review; cherry-picked as `c5bf9d5` + `8fd2759` |
+| Step 2 (`5d61826`) | orchestrator | 42 | 2.45M | 92% | 55 min | 54 | 0 | — | 0 | done |
+| | backend-specialist | 277 | 24.75M | 73% | 51 min | 281 | 188 | — | 15 | review (approved) |
+| | reviewer | 39 | 1.31M | 91% | 19 min | 51 | 38 | — | 0 | APPROVE |
+| Step 6 (`81c27d8`) | orchestrator | 15 | 0.49M | 82% | 31 min | 20 | 0 | — | 0 | done |
+| | backend-specialist | 272 | 21.84M | 69% | 30 min | 281 | 224 | — | 0 | review (approved) |
+| | reviewer | 61 | 2.11M | 95% | ~13 min | 70 | 63 | — | 0 | APPROVE |
+| Step 3 (`7e62464`, CRLF fix in) | orchestrator | 42 | 2.99M | 86% | — | 64 | 0 | — | 0 | done (re-dispatched) |
+| | software-engineer #1 | 300 | 27.92M | 71% (~2% over the last 20 steps) | 61 min | 309 | 222 | — | 0 | **killed at 300** |
+| | software-engineer #2 (same engine session) | 192 | 14.02M | **1%** (whole run) | 1h53 (~1h20 of it waiting on ask 1) | 192 | 112 | — | 2 | review; cherry-picked as `c5bf9d5` + `8fd2759` |
 
 Notes: Step 2's 15 asks were `%TEMP%` patch-script writes (the CRLF
 bug, fixed in `d400c10`); from Step 3 on, `bash` is mostly test runs.
@@ -99,7 +99,8 @@ success. (Corrected 2026-11-23 with the Step W fold: the first hand-made
 row read 301 steps / 55.84M because it counted the trip boundary, which
 carries the whole turn's totals, as one more step.) Rows from
 2026-11-23 on carry a Compactions column (before it, compaction
-boundaries inflated `steps`); the baseline rows above predate it.
+boundaries inflated `steps`); the baseline rows above predate it
+and show "—" there.
 Step 3 had no reviewer: the orchestrator had already ended
 its turn when #2 landed in review, so the operator review (gates +
 diff) was the only gate. Both of #2's asks were commit-message files in
@@ -339,15 +340,18 @@ elapsed time, and a reviewer never defers (`_ask_soft_limit` in
 `job_runner.py`). **The soft-limit half is fixed 2026-11-23**: the
 question now says how long the turn has actually run (the trace's
 first ts) and what it was last doing (the newest pulse event, e.g.
-"tool.started bash (8 minutes ago)"), with honest fallbacks; the
+"tool.started bash `pytest -q …` (8 minutes ago)"), with honest
+fallbacks; the
 measured facts ride the record metadata and the
 `turn_soft_limit_asked` event. **The watcher stall-line half is fixed
 2026-11-23 too**: the stall line names the open call
 (`… (last 10 steps, in: bash `pytest -q …`)`), `open_detail` rides
 `fold_run`'s output beside `open_tool`, and compactions (the engine's
 `step.boundary` with `reason: "compaction"`) are counted separately
-from steps — their tokens belong to the summary call — and surface as
-a `compact:` line per increase and a Measurement column. A batched
+from steps and surface as a `compact:` line per increase and a
+Measurement column; their summary calls' tokens count into the run's
+input and cache totals (they are billed) but not into the per-step
+window. Both halves were built by the parallel1 dogfood run (below). A batched
 `ask_human`
 mojibakes em dashes (`â€”`), seen a second time this run.
 
@@ -660,8 +664,42 @@ build inside A4; name an owner first.
   human's corrections are what a summary most often loses. Considered
   and not built: re-attaching the content of recently read files (costs
   budget, needs a cap; the files list names them). Not done: a
-  per-project knob for the thresholds; `scripts/watch_run.py` does not
-  yet count compactions.
+  per-project knob for the thresholds. (`scripts/watch_run.py` counts
+  compactions since the parallel1 run.)
+
+- **parallel1 run (2026-11-23, server `cb5c7d1`), done; cherry-picked
+  with operator fixes.** First run after Phase A, and a training case:
+  the brief named two unrelated fixes (the soft-limit question's text,
+  and the watcher's stall line + compaction count) to see whether the
+  orchestrator runs independent work in parallel. **It did not**: it
+  read the context, wrote both briefs, then ran the specialists one
+  after the other (the second `defer` only after the first returned),
+  verified read-only and ended. Nothing in its prompt or tools tells it
+  that independent work may run at once; that is the finding to act on
+  (a planning step that marks independent steps, or prompt guidance),
+  not a defect of this run. The backstop reviewer approved as-is with
+  two nits (N1 "1 minutes"; N2 a tz-aware trace stamp made
+  `_turn_elapsed` raise `TypeError`, so the question was never filed;
+  unreachable today, TraceLog stamps naive). Cherry-picked as `9a36de8`
+  and `25ff1f5`. Operator fixes on master, test-first: the summary
+  calls' tokens count into the run totals (the fold dropped them, so a
+  compacting run would read cheaper than it was); the soft-limit
+  question names the open bash command, as the brief asked (it said
+  only "tool.started bash"); N1 and N2 (`_last_pulse` had the same
+  `TypeError` hole); the baseline table rows padded for the new
+  column. No compactions happened (the runs were too small), so the
+  real cache-read share after a compaction is still unmeasured.
+
+  | Delegation | Steps | Input | Cache | Time | Tools | `bash` | Compactions | Asks | Ended |
+  |---|---|---|---|---|---|---|---|---|---|
+  | orchestrator | 38 | 1.69M | 89% | 23 min | 57 | 0 | 0 | 0 | done |
+  | backend-specialist #1 | 54 | 2.28M | 97% | 10 min | 74 | 17 | 0 | 0 | review |
+  | backend-specialist #2 | 58 | 4.97M | 99% | 5 min | 62 | 19 | 0 | 0 | review |
+  | reviewer | 72 | 2.53M | 96% | 33 min | 92 | 65 | 0 | 0 | review (approve as-is) |
+
+  Human stops: 0. Gates in the run's worktree: pytest 2046 passed plus
+  the 3 known `models.yaml` failures (also failing at `cb5c7d1`), ruff
+  clean.
 
 ## Non-goals
 
