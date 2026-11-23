@@ -17,8 +17,16 @@
 
 import { newMessageId, sanitizeHistory, capHistory, historyBudgetFor, historyTruncationNote, REASONING_MAX_CHARS } from "./sessions.js";
 import { providerFetch } from "./http-client.js";
-import { resolve as resolvePath, sep, dirname, relative, join as joinPath } from "node:path";
+import {
+  resolve as resolvePath,
+  sep,
+  dirname,
+  relative,
+  join as joinPath,
+  isAbsolute as isAbs,
+} from "node:path";
 import { existsSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import {
   providerHttpError,
   withProviderRetry,
@@ -528,13 +536,85 @@ function folderCovers(folder, target) {
   return t === f || t.startsWith(f + sep);
 }
 
-// True when `p` sits inside `root` (or is root). Used to bound an
-// always-grant to the project subtree — outside-project targets stay
-// exact-path (fail closed).
-function insideRoot(root, p) {
-  if (!root || !p) return false;
-  const rel = relative(String(root), String(p));
-  return rel !== "" ? !rel.startsWith("..") && resolvePath(rel) !== rel : true;
+// Secret stores an "always allow" folder grant must never swallow
+// (D2 ruling 2026-11-23). `~/.sweave` holds the credentials file
+// (SECURITY_PLAN E3), the rest are the standard credential paths.
+// Kept here, next to the grant store, so the list can never drift
+// from the only code that refuses folder grants. Plain names, joined
+// under the home dir by the guard.
+const SECRET_STORE_MARKERS = [".sweave", ".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube"];
+
+/**
+ * Guard for the B2 folder-scope rule (HARNESS_HARDENING_PLAN ruling 6:
+ * "always allow" scopes to the folder everywhere, with a guard).
+ *
+ * Given the containing folder an always-grant would cover, decide
+ * whether folder scope is safe here. Returns
+ * `{ folderGrant: string|null, reason: string|null }`:
+ * - `folderGrant` = folder (folder-scoped grant) when safe;
+ * - `folderGrant` = null with a reason string when the folder is
+ *   (a) a drive/filesystem root, (b) the user's home folder itself,
+ *   or (c) a folder that IS or CONTAINS a secret store (contains =
+ *   the store path is the folder itself or an ancestor of it, so
+ *   e.g. the home folder is guarded by ~/.sweave inside it).
+ *
+ * Pure, fail-closed, injectable for tests (`home` defaults to
+ * os.homedir()). The temp root is NOT a guard rule: a folder grant on
+ * %TEMP% is the exact Step 3 acceptance case, and a pathological
+ * temp==home still trips rule (b).
+ */
+export function grantFolderGuard(folder, { home } = {}) {
+  // The raw string is checked BEFORE resolution: a bare drive letter
+  // ("C:") resolves to the drive's CURRENT DIRECTORY on win32 (a
+  // real folder, so the drive-root rule would miss it). A bare "/" is
+  // the posix root either way.
+  const raw = typeof folder === "string" ? folder.trim() : "";
+  if (!raw) return { folderGrant: null, reason: "no folder to cover" };
+  if (/^[A-Za-z]:\\?$/.test(raw) || raw === "/") {
+    return { folderGrant: null, reason: "is a drive root" };
+  }
+  const safe = (p) => {
+    try {
+      return resolvePath(String(p || ""));
+    } catch {
+      return null;
+    }
+  };
+  const f = safe(raw);
+  if (!f) return { folderGrant: null, reason: "could not resolve the folder" };
+  const homeDir = home != null ? safe(home) : homedir();
+  // The guard rules are the home-relative ones below; a pathological
+  // temp==home trips rule (b), and %TEMP% itself is NEVER guarded
+  // (the Step 3 acceptance folder).
+  // (a) Drive/filesystem root: dirname(folder) === folder.
+  if (dirname(f) === f) {
+    return { folderGrant: null, reason: "is a drive root" };
+  }
+  // (b) The home folder itself (also covers a pathological temp==home).
+  if (homeDir && f === homeDir) {
+    return { folderGrant: null, reason: "is the home folder" };
+  }
+  // (c) IS or CONTAINS a secret store: the store path is the folder
+  // itself or an ancestor of it.
+  for (const marker of SECRET_STORE_MARKERS) {
+    const store =
+      homeDir && homeDir !== "/"
+        ? safe(joinPath(homeDir, marker))
+        : null;
+    if (!store) continue;
+    const rel = relative(f, store);
+    // store === folder (rel "") or store descends from folder (a
+    // relative path that neither climbs nor switches drive). A
+    // relative result that still parses absolute means the two paths
+    // sit on different Windows drives — not contained.
+    if (rel === "" || !(rel.startsWith("..") || isAbs(rel))) {
+      return {
+        folderGrant: null,
+        reason: `contains a secret store (~/${marker})`,
+      };
+    }
+  }
+  return { folderGrant: f, reason: null };
 }
 
 // Always-grants live HERE, never on the session object: per-run +
@@ -610,26 +690,45 @@ async function resolveAsk(execCtx, gate, toolName, callId, input) {
   emit({ event: "permission.asked", request_id: requestId, permission: gate.permission, patterns: gate.patterns, tool: toolName, call_id: callId, input });
   const delegationId = sweaveCtx.delegationId;
   if (!delegationId) return "reject"; // no delegation, no human: fail closed
-  // Folder grant (2026-09-15 ruling): "always" on a path-keyed
+  // Folder grant (B2, ruling 6 2026-11-23): "always" on a path-keyed
   // external_directory ask covers the asked path's containing folder
-  // and everything under it — per-file grants are too trashy.
-  // Bounded to the project subtree; outside-project targets stay
-  // exact-path (fail closed). Non-path permissions keep exact grants.
-  // The folder rides `scope_folder` in the permission metadata so the
-  // ask card states the always-scope honestly (null = exact-path).
+  // and everything under it — EVERYWHERE (in-project or not; the old
+  // project-subtree bound is what made "always" behave as "once" for
+  // %TEMP% sibling files in the Step 3 dogfood run), except guarded
+  // folders (grantFolderGuard: drive roots, the home folder, secret
+  // stores) which stay exact-path, and non-path permissions which
+  // never had a folder grant. `body.folder_scope === false` (the
+  // per-project overlay knob, computed Python-side) narrows scope
+  // back to exact-path; the guard runs regardless. The folder AND
+  // the guard reason ride `scope_folder` / `scope_guard` in the
+  // permission metadata so the ask card states the always-scope
+  // honestly (null scope_folder = exact-path, with scope_guard = why).
   let folderGrant = null;
-  if (gate.permission === "external_directory" && gate.patterns[0]) {
+  let scopeGuard = null;
+  if (gate.permission === "external_directory" && gate.patterns[0] && sweaveCtx.folderScope !== false) {
     const folder = dirname(String(gate.patterns[0]));
-    if (sweaveCtx.projectDir && insideRoot(sweaveCtx.projectDir, folder)) {
-      folderGrant = folder;
+    // Fail closed: any path-computation error keeps the exact-path
+    // grant (folderGrant null), never throws.
+    try {
+      const guarded = grantFolderGuard(folder);
+      folderGrant = guarded.folderGrant;
+      scopeGuard = guarded.reason;
+    } catch {
+      folderGrant = null;
+      scopeGuard = "could not evaluate the folder";
     }
   }
   const question =
     `Engine asks ${gate.permission} for ${gate.patterns.join(", ")}` +
     (toolName === "bash" ? ` (command: ${JSON.stringify(input.command || "").slice(0, 300)})` : "") +
+    // The card ALWAYS names what an always-grant would cover: the
+    // folder + everything under it when folder-scoped, the exact
+    // path + the reason when guarded.
     (folderGrant
       ? `. 'Always allow' covers ${folderGrant} and everything under it; 'allow once' covers it for this turn`
-      : `. 'Allow once' covers this for the rest of the turn`) +
+      : scopeGuard
+        ? `. 'Always allow' would cover only ${gate.patterns[0]} — ${scopeGuard}; 'allow once' covers it for this turn`
+        : `. 'Allow once' covers this for the rest of the turn`) +
     ". Answer 'allow once' / 'always allow' / 'deny' (or skip = deny).";
   // Fail closed, never turn-fatal: a permission-create failure
   // (server restart/deploy, expired token, validation 400) used to
@@ -639,7 +738,7 @@ async function resolveAsk(execCtx, gate, toolName, callId, input) {
   let response;
   try {
     response = await callEnginePermission(
-      { delegationId, question, options: ["allow once", "always allow", "deny"], metadata: { requestId, permission: gate.permission, patterns: gate.patterns, tool: toolName, scope_folder: folderGrant, scope_once: "this turn" } },
+      { delegationId, question, options: ["allow once", "always allow", "deny"], metadata: { requestId, permission: gate.permission, patterns: gate.patterns, tool: toolName, scope_folder: folderGrant, scope_guard: scopeGuard, scope_once: "this turn" } },
       isAborted,
       sweaveCtx.signal
     );
@@ -668,8 +767,8 @@ async function resolveAsk(execCtx, gate, toolName, callId, input) {
     // Turn-scoped once-grant (same folder rule as always): answering
     // "allow once" silences sibling files under the folder for the
     // rest of THIS turn only — the next turn asks again (that is what
-    // keeps "once" distinct from "always"). Outside-project targets
-    // stay exact-path (fail closed), like always.
+    // keeps "once" distinct from "always"). Guarded folders stay
+    // exact-path (fail closed), like always.
     const list = turnApprovalsFor(session.id, sweaveCtx.approvalScope);
     if (folderGrant) {
       if (!list.some((a) => a.permission === gate.permission && a.folder === folderGrant)) {
@@ -741,6 +840,13 @@ export async function runLoop(loopCtx) {
     // Project root for bounding always-grants (additive wire field;
     // absent keeps the old exact-path behavior — fail closed).
     projectDir: body.project_dir || null,
+    // B2 (ruling 6): the per-project folder-scope knob arrives as an
+    // additive run field (Python computes it from the overlay).
+    // absent/true = folder scope everywhere; false = exact-path only.
+    // The secret-store guard is separate (`guard_secret_stores`,
+    // Python-side decision) and is NOT consulted here: the engine's
+    // guard is always on when folder scope is on.
+    folderScope: body.folder_scope === false ? false : true,
     approvalScope,
     isAborted,
     signal,

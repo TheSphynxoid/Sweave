@@ -155,6 +155,13 @@ function validateRun(body) {
   if (body.role !== undefined && body.role !== "orchestrator" && body.role !== "specialist") {
     return "bad:role (must be orchestrator|specialist when present)";
   }
+  // B2 (HARNESS_HARDENING_PLAN): the per-project folder-scope knob,
+  // additive + optional. The engine is a policy consumer; the secret
+  // store guard has NO wire knob (always on engine-side when folder
+  // scope is on) — see sweave/engine/protocol.py for the owner split.
+  if (body.folder_scope !== undefined && typeof body.folder_scope !== "boolean") {
+    return "bad:folder_scope (must be a bool when present)";
+  }
   return null;
 }
 
