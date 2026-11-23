@@ -553,9 +553,12 @@ test("(f) asked + answered ride the emitted stream in order", async () => {
 // interleaved edits between probes; the fixture carries one write)
 // ---------------------------------------------------------------------------
 
-test("an edit between two same-core probes does NOT reset the streak", async () => {
-  const fx = fakeExec({ ok: true });
-  // bash, bash, edit, bash, bash, bash -> fires at the 5th BASH call.
+test("an edit between same-core probes resets the streak (2 + 3 stays silent)", async () => {
+  // Operator ruling 2026-11-23, from the A4 run's own reviewer: a
+  // run that changes a file between probes is iterating, not stuck.
+  // Measured: resetting on write/edit keeps all four firings on the
+  // Step 3 #1 trace (76, 129, 142, 221 — no write falls inside a
+  // firing streak) and removes the reviewer's false positive.
   const steps = [
     (res) => sse(res, [multiCall([bashCall("cd /w && timeout 35 node --test test/x.mjs > /tmp/a.log 2>&1", "c0")])]),
     (res) => sse(res, [multiCall([bashCall("cd /w && timeout 35 node --test test/x.mjs > /tmp/b.log 2>&1", "c1")])]),
@@ -570,7 +573,22 @@ test("an edit between two same-core probes does NOT reset the streak", async () 
     executeTool: async (name) => (name === "edit" ? { ok: true, output: "edited" } : { ok: true, output: "green" }),
   });
   const asked = events.filter((e) => e.event === "loop_repeat_asked");
-  assert.equal(asked.length, 1, JSON.stringify(events.map((e) => e.event)));
-  assert.equal(asked[0].count, 5, "the edit did not count and did not reset the streak");
-  assert.equal(asked[0].outcome, "ok");
+  assert.equal(asked.length, 0, JSON.stringify(events.map((e) => e.event)));
+});
+
+test("write-then-rerun iteration never fires (the A4 reviewer's probe loop)", async () => {
+  // The A4 run's reviewer (831932403cc4) alternated write probe.py ->
+  // run probe.py six times; the detector without the reset fired at
+  // the 5th run. Each run tested a changed file.
+  const steps = [];
+  for (let i = 0; i < 6; i += 1) {
+    steps.push((res) => sse(res, [multiCall([["write", { filePath: "probe.py", content: `v${i}` }, `w${i}`]])]));
+    steps.push((res) => sse(res, [multiCall([bashCall("python probe.py 2>&1 | tail -8", `p${i}`)])]));
+  }
+  steps.push((res) => sse(res, [text("done")]));
+  const { events } = await drive({
+    steps,
+    executeTool: async () => ({ ok: true, output: "ok" }),
+  });
+  assert.equal(events.filter((e) => e.event === "loop_repeat_asked").length, 0);
 });

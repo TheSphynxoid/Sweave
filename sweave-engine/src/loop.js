@@ -141,6 +141,10 @@ const PROVIDER_IDLE_TIMEOUT_MS = 120000;
 // key the same (the committed cut pins 6 of them).
 const DEFAULT_REPEAT_THRESHOLD = 5;
 
+// Tools whose success changes a file and so resets the repeat streak
+// (a rerun after a change is iteration, not a loop).
+const FILE_CHANGING_TOOLS = new Set(["write", "edit"]);
+
 /**
  * Same command = normalized (pure, exported for tests). Lowercase;
  * strip ALL leading "cd ... &&" / "cd ...;" prefixes (chained too);
@@ -1154,11 +1158,13 @@ export async function runLoop(loopCtx) {
   // (normalized command core + outcome bucket) streak for bash calls
   // only, plus the fire-once latch per key. Per-turn by construction
   // (local). OUTCOME-INCLUSIVE (ruling B): "ok" counts like any
-  // bucket. Non-bash calls (edits, reads, writes — the doomed stretch
-  // interleaved them between probes) never touch this tracker: the
-  // streak is over the bash stream, so an edit between two probes
-  // does not reset it (the trace shows exactly that shape; the
-  // committed fixture pins it).
+  // bucket. Reads never touch this tracker; a successful write or
+  // edit RESETS it (operator ruling 2026-11-23): a run that changes a
+  // file between probes is iterating, not stuck. Evidence: the A4
+  // run's reviewer (831932403cc4) alternated write probe -> run probe
+  // six times and the no-reset detector fired on it; resetting keeps
+  // all four firings on the Step 3 #1 trace (no write falls inside a
+  // firing streak).
   const repeatThreshold = Number.isInteger(body.repeat_command_threshold) && body.repeat_command_threshold >= 2
     ? body.repeat_command_threshold
     : DEFAULT_REPEAT_THRESHOLD;
@@ -1532,6 +1538,9 @@ export async function runLoop(loopCtx) {
           if (settled.ok) {
             iterSuccess += 1;
             if (isPath && target) noteFile(absPath || target);
+            if (FILE_CHANGING_TOOLS.has(call.name)) {
+              bashRepeat = { key: null, count: 0, command: "", outcome: "" };
+            }
             const out = settled.output || "";
             emit({ event: "tool.completed", callID: callId, tool: call.name, state: { status: "completed", input: call.args, output: out, ...toolStateExtra(call.name, call.args, settled) } });
             return out || "(no output)";
