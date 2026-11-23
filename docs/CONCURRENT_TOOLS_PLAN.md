@@ -493,5 +493,36 @@ Items found so far; not yet ordered into steps.
   re-reads per file, wall time, human stops (asks, approvals), and the
   Sweave commit that ran it, comparable run over run. Stays counts and
   shapes only (no prompt/response text), per the ledger's rule.
+* **Step ceiling redesign (user-ruled 2026-11-23; supersedes the
+  2026-09-15 ceiling values).** Evidence (Step 3 run): the first
+  specialist died at 300 steps; the soft cap (2026-09-16 "ceilings ask,
+  never kill") did not fire: no `turn_ceiling_asked`, no escalation
+  record, `_ceiling_hold` (`runtime/job_runner.py:1703`) took its
+  bypass branch (cause not yet found). Rulings: (1) no total ceiling by
+  default; a per-project cost knob may set one, and it asks, never
+  kills; (2) fix the bypass so a set ceiling really asks; (3) every trip
+  resumes the same session instead of a fresh dispatch.
+* **Loop detection is specified but not built.** The reasoning-loop
+  detector is LOCKED in `docs/PLUGGABLES_PLAN.md` (2026-09-15) with
+  static guards as "bootstrap" (doom = identical calls, stuckness =
+  all-fail bursts, failure volume). Tonight's loop was invisible to all
+  three: the specialist ran the same hanging test file 177 times under
+  `timeout`, and exit 124 counts as a successful `bash` call. First
+  addition: a repeated-command / repeated-timeout detector that
+  escalates. The Step 3 trace is seed data for the detector's own
+  acceptance gate.
+* **History cap breaks the prompt cache and causes the re-reads
+  (biggest cost finding so far).** `capHistory`
+  (`sweave-engine/src/sessions.js`, 400 messages / 500k chars) drops
+  the oldest messages on every step once over budget, so the provider
+  prefix changes every step: in the Step 3 run the cache-read share
+  fell from ~100% to ~1% at step ~205 and stayed there, while the
+  model lost its earliest reads (the file reads) and re-read them. The
+  resumed specialist DID reuse the same engine session
+  (`eng_811ce2b98dcb`, 611 messages), but saw a ~57k-token window with
+  1,152 tokens cached, i.e. effectively a fresh start. Direction:
+  compact once when near the budget (a summary that keeps files read
+  and key facts), producing a new stable prefix, instead of sliding
+  the window every step.
 * **Step order:** consider moving Step 6 (`sweave-harness` skill) before
   Step 3; the gitignored-config failure is its first real entry.
