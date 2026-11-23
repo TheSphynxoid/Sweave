@@ -3,9 +3,9 @@
 Incident f774d84b (2026-09-15): a healthy 30-minute turn died
 with output "" and nobody was asked. Now: a failure (timeout OR
 wire-death sentinel) with trace pulses inside the beacon window
-files ONE keep/stop question (re-run once on keep — same tree,
-resumed session — or stop); silent deaths fail straight, and no
-second question ever files.
+files a keep/stop question (re-run on keep — same tree,
+resumed session — or stop), and every later pulsed death asks
+again (A3b); silent deaths fail straight.
 
 All driving goes through real ``JobRunner._run`` (submit + wait)
 with a scripted stub runtime — no mocks of the code under test.
@@ -102,7 +102,7 @@ async def test_pulsed_wire_death_asks_and_keep_reruns(tmp_path: Path):
     d = await runner.submit(agent="backend", task="t", project_name="p1")
 
     asked = await _wait_for_question(store, d.delegation_id)
-    assert "Re-run once" in asked["question"]
+    assert "Re-run, or stop it?" in asked["question"]
     await store.answer(delegation_id=d.delegation_id, response="Keep waiting")
     terminal = await runner.wait(d.delegation_id, timeout=30)
     assert terminal is not None and terminal.status == "review"
@@ -129,19 +129,26 @@ async def test_pulsed_wire_death_stop_stops(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_second_death_fails_without_second_question(tmp_path: Path):
+async def test_every_pulsed_death_asks_again(tmp_path: Path):
+    """A3b (user ruling 2026-11-23): every trip asks again, like the
+    ceiling -- the human, not a counter, is the bound. Only a question
+    still pending blocks a new one (the slot guard). Here: death, keep,
+    death, keep, death, stop = three questions, three attempts."""
     store = _esc_store(tmp_path)
     runtime = _ScriptedRuntime([_sentinel_with_pulse], esc_store=store)
     runner = _runner(tmp_path, runtime)
     d = await runner.submit(agent="backend", task="t", project_name="p1")
 
-    await _wait_for_question(store, d.delegation_id)
-    await store.answer(delegation_id=d.delegation_id, response="Keep waiting")
+    for answer in ("Keep waiting", "Keep waiting", "Stop it"):
+        await _wait_for_question(store, d.delegation_id)
+        await store.answer(delegation_id=d.delegation_id, response=answer)
     terminal = await runner.wait(d.delegation_id, timeout=30)
     assert terminal is not None and terminal.status == "failed"
-    assert len(runtime.calls) == 2
+    assert terminal.error == "turn_stopped_by_user"
+    assert len(runtime.calls) == 3
     names = [e.get("event") for e in _trace_events(tmp_path, d.delegation_id)]
-    assert names.count("turn_soft_limit_asked") == 1
+    assert names.count("turn_soft_limit_asked") == 3
+    assert names.count("turn_soft_keep_rerun") == 2
 
 
 @pytest.mark.asyncio

@@ -1665,14 +1665,14 @@ export async function runLoop(loopCtx) {
     ) {
       emit(handoffPayload("no_progress"));
       throw Object.assign(
-        new Error(`no progress after ${NO_PROGRESS_LIMIT} quick tool iterations (every executed call failed) — partial work is kept; a keep/stop question may follow (keep re-runs once), else re-dispatch with narrower scope`),
+        new Error(`no progress after ${NO_PROGRESS_LIMIT} quick tool iterations (every executed call failed) — partial work is kept; a keep/stop question may follow (keep continues the same session), else re-dispatch with narrower scope`),
         { code: "no_progress" },
       );
     }
     if (failedIters >= maxFailed) {
       emit(handoffPayload("failure_volume"));
       throw Object.assign(
-        new Error(`no progress after ${failedIters} failed tool iterations (cumulative; successes reset only the consecutive streak) — partial work is kept; a keep/stop question may follow (keep re-runs once), else re-dispatch with narrower scope`),
+        new Error(`no progress after ${failedIters} failed tool iterations (cumulative; successes reset only the consecutive streak) — partial work is kept; a keep/stop question may follow (keep continues the same session), else re-dispatch with narrower scope`),
         { code: "failure_volume" },
       );
     }

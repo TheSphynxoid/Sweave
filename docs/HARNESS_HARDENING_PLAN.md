@@ -598,16 +598,17 @@ build inside A4; name an owner first.
   trips, pulsed wire deaths) used to fail with nobody asked when a
   pending notice or an *answered* earlier question (a soft-limit keep)
   sat on the delegation. Now only a live human ask holds the slot, and
-  a notice rides the new record. It still asks at most once per
-  attempt loop (pinned by `test_second_death_fails_without_second_question`).
+  a notice rides the new record.
   Tests: `tests/test_step_limit_a3b.py` (13),
   `tests/test_trip_resume_a3b.py` (2), and two engine tests in
   `tests/test_engine_tools.py` (a 160-step orchestrator and a 310-step
   specialist complete; `max_steps: 20` trips at 20 with a handoff).
   Gates: pytest 2032, engine 138, ruff clean, `run.py` 14/14.
-  Open (ask-user): a health trip still re-runs at most once, where the
-  ceiling re-asks on every hit. Making every trip re-ask would reverse
-  the supervisor step 2 rule ("never a second question").
+  Every trip asks again (user ruling 2026-11-23, follow-up commit):
+  each pulsed death files a new keep/stop, as the ceiling always did;
+  only a question still pending blocks a new one. This reverses the
+  supervisor step 2 rule "never a second question" (pinned now by
+  `test_every_pulsed_death_asks_again`).
 
 ## Non-goals
 

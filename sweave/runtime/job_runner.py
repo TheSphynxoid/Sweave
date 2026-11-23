@@ -1573,7 +1573,7 @@ class JobRunner:
             f"Specialist '{delegation.agent}'s turn ended "
             f"({short_err}) but showed progress "
             f"{last_pulse_age:.0f}s ago (last: {last_pulse_desc}). "
-            f"Re-run once, or stop it?"
+            f"Re-run, or stop it?"
         )
         # Slot guard (hygiene B4): one question per delegation. A
         # pending record of ANY family (permission ask, soft-limit,
@@ -2276,13 +2276,12 @@ class JobRunner:
 
                     Supervisor step 2 (incident f774d84b): a turn
                     that pulsed within the beacon window but still
-                    failed gets ONE human decision (re-run once on
-                    keep — same tree, resumed session — or stop),
-                    never an automatic retry and never a second
-                    question (one-question-per-turn is global: any
-                    pending record, or an existing soft record, means
-                    ask nothing — _ask_pulsed_rerun enforces the same
-                    slot guard).
+                    failed gets a human decision (re-run on keep —
+                    same tree, resumed session — or stop), never an
+                    automatic retry. Every such death asks again
+                    (A3b, user ruling 2026-11-23); a question still
+                    PENDING (other than a notice) blocks a new one —
+                    _ask_pulsed_rerun enforces the same slot guard.
                     """
                     if self._soft_store() is None:
                         return None
@@ -2298,7 +2297,7 @@ class JobRunner:
                     # keep) is history, not a slot: reading it as
                     # "already asked" made every later trip fail with
                     # nobody asked. One re-run per attempt loop is
-                    # still bounded by ``rerun_used`` below.
+                    # bounded by the human: every pulsed death asks.
                     from sweave.runtime.escalation import is_pending_notice
 
                     if (
@@ -2320,14 +2319,18 @@ class JobRunner:
 
                 from sweave.tools import DelegationResult
 
-                # Attempt loop (supervisor step 2): one normal attempt
-                # plus at most ONE human-approved re-run (keep verdict
-                # on a pulsed failure — incident f774d84b). The shared
+                # Attempt loop (supervisor step 2, widened by A3b): one
+                # normal attempt plus a human-approved re-run per keep
+                # on a pulsed failure (incident f774d84b). Every pulsed
+                # death asks again, like the ceiling (user ruling
+                # 2026-11-23): the human, not a counter, is the bound;
+                # only a still-pending question blocks a new one (the
+                # slot guard in _pulsed_rerun_gate). The shared
                 # tail below (saver + persist + transition +
                 # review-request + bundle) runs exactly once with the
                 # final result. The legacy path below keeps its own
                 # single attempt (out of scope).
-                rerun_used = False
+                pulsed_keeps = 0
                 ceiling_keeps = 0
                 result: Any = None
                 while True:
@@ -2339,22 +2342,16 @@ class JobRunner:
                             f"{self._turn_budget_label_for(delegation)}s"
                         )
                         if not stopped:
-                            # One pulsed re-run per attempt loop: once
-                            # used, ask nothing (never a second question).
-                            rerun_verdict = (
-                                None
-                                if rerun_used
-                                else await _pulsed_rerun_gate(timeout_text)
-                            )
-                            if rerun_verdict == "keep" and not rerun_used:
-                                # Keep = ONE fresh attempt on the same
+                            rerun_verdict = await _pulsed_rerun_gate(timeout_text)
+                            if rerun_verdict == "keep":
+                                # Keep = a fresh attempt on the same
                                 # tree + resumed session (fail loud
                                 # stands: the human explicitly re-ran,
                                 # nothing auto-retried).
-                                rerun_used = True
+                                pulsed_keeps += 1
                                 trace.append(
                                     "turn_soft_keep_rerun",
-                                    {"attempt": 2},
+                                    {"attempt": pulsed_keeps + 1},
                                 )
                                 continue
                             if rerun_verdict == "stop":
@@ -2431,16 +2428,12 @@ class JobRunner:
                                 {"error": "turn_stopped_by_user"},
                             )
                             break
-                        rerun_verdict = (
-                            None
-                            if rerun_used
-                            else await _pulsed_rerun_gate(wire_error)
-                        )
-                        if rerun_verdict == "keep" and not rerun_used:
-                            rerun_used = True
+                        rerun_verdict = await _pulsed_rerun_gate(wire_error)
+                        if rerun_verdict == "keep":
+                            pulsed_keeps += 1
                             trace.append(
                                 "turn_soft_keep_rerun",
-                                {"attempt": 2},
+                                {"attempt": pulsed_keeps + 1},
                             )
                             continue
                         if rerun_verdict == "stop":
