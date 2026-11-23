@@ -202,34 +202,40 @@ the new watcher.
   session on any trip. Gate: tests for both.
 - **A4. Repeated-command detector (done 2026-11-23, `5c6d114` +
   `d8b3b47`; first slice of the `PLUGGABLES_PLAN` loop detector,
-  nudge-only — ruling 4).** Same command core with the same outcome 5
-  times (consecutive) → an ask naming the agent, the normalized
-  command (200 chars), the count and the outcome ("timed out" /
-  "exit N"); options "Keep waiting" / "Stop it" (no "always allow" —
-  a loop verdict is per-occurrence, never a grant). Fires at the step
-  boundary, ONCE per key per turn. Acceptance: the prescribed
-  byte/normalizer-identical reading does NOT hold on the Step 3 #1
-  trace (sampled, 222 bash calls: max byte-identical run 1 — the doom
-  guard's job, never fired there — and ZERO repeats under the
-  prescribed normalizer, because every call varies its grep/tail
-  tail, log file, pattern value or timeout), and there is no 5-long
-  same-outcome failure streak: the doomed stretch is 77 consecutive
-  `timeout 35 node --test test/defer-join.test.mjs …` probes the
-  model READ as successful (echo exit=0; the wrapped test's 124s
-  appear ~20x, non-consecutively). Amended detection key (executor's
-  amendment right, reported): CONSECUTIVE same (normalized command
-  core, outcome), where the core strips the cosmetic wildcard
-  variation (cd prefix, redirections, log file, the post-`;` tail)
-  and keeps the timeout value + pattern flag shape. A synthetic
-  acceptance fixture mirrors that stretch (generator committed in
-  `sweave-engine/test/repeat-command.test.mjs`; no trace content in
-  the repo) and the detector flags it at 5. Threshold: evidenced
+  nudge-only — ruling 4; amended same day, user ruling B
+  "outcome-inclusive").** The detection key counts CONSECUTIVE runs of
+  the same normalized command core WHATEVER the tool reported —
+  buckets "ok" (tool-reported success), "timed_out", "exit N" and
+  "failed" (an unparseable error is still a loop; a rejection loop is
+  a loop) — reaching 5 asks the human, naming the agent, the
+  normalized core (200 chars), the count and the bucket ("reported
+  success" / "timed out" / "exit N"); options "Keep waiting" /
+  "Stop it" (no "always allow" — a loop verdict is per-occurrence,
+  never a grant). Fires at the step boundary, ONCE per key per turn.
+  **Why outcome-inclusive (the ruling's evidence):** the Step 3 #1
+  doomed stretch was 77 consecutive same-core probes the TOOL
+  reported as SUCCESS — each a `;`-chain ending `echo "exit=$?"`, so
+  the chain exited 0 while the wrapped test run was the thing timing
+  out; a failure-keyed detector cannot see exactly the run A4 exists
+  for ("nobody was told it was stuck"). The core is the HEAD segment
+  of the `;`-chain with the --test-name-pattern VALUE masked (the
+  stretch's own variation), cd prefixes and redirections stripped;
+  the timeout value stays (a different timeout is a different probe);
+  interleaved non-bash calls never reset the streak (the stretch
+  interleaved them). Acceptance fixture CUT FROM THE REAL TRACE
+  (user-ruled): `sweave-engine/test/fixtures/step3-repeat-cut.json` —
+  the tool.started + tool.completed events of 6 consecutive doomed
+  probes (raw indices 10691-10707 of `5f08a13b8ba0`, all
+  tool-reported exit 0, provenance header committed with the cut); it
+  fires once at count 5 with outcome "ok". Threshold: evidenced
   default 5 (above the doom guard's 3; matched the doomed stretch;
-  healthy stretches ran distinct probes), overridable per run with
+  healthy stretches run distinct probes), overridable per run with
   `repeat_command_threshold` (int ≥ 2, additive run field, no
-  protocol bump). Gate: engine tests 12 (acceptance, keep, stop
-  reject-shape, success/mixed-outcome/pattern-variation never fire,
-  override 2 / absent 5, once-per-turn, asked→answered in stream);
+  protocol bump). Gate: engine tests 15 (the cut replay; success
+  FIRES with the honest question; distinct successes never fire;
+  mixed outcomes never fire; genuinely different commands never
+  fire; override 2 / absent 5; keep continues; stop = reject shape;
+  once-per-turn; asked→answered in stream; the edit-interleave pin);
   pytest 2008 (validator, harness forwarding, fold fields, watcher);
   ruff 0.
 
@@ -312,6 +318,16 @@ web-search tool.
 
 Tests that need the gitignored `models.yaml` / `models.meta.json`;
 package data for `sweave/skills/**`.
+**`;`-chain status honesty (candidate, found 2026-11-23 by the A4
+acceptance cut — NOT built yet):** a `;`-chain (unlike a pipeline)
+reports only its LAST command's status, so a hung inner test run
+reads as tool-reported success (`timeout 35 node --test … ;
+echo "exit=$?"` exits 0). A1's stage trailer covers pipelines under
+bash (`runBash` PIPESTATUS), not `;`/`&&` chains — the A4 detector
+now sees these loops, but the model still reads a masked failure as
+a green result. Candidate fix: runBash names each `;`/`&&` chain
+segment's exit the way it already names pipeline stages. Do NOT
+build inside A4; name an owner first.
 
 ## Spec debt (specified, not built or broken)
 
@@ -507,14 +523,19 @@ package data for `sweave/skills/**`.
   stop-skip-timeout→stop / vanished→gone. The engine's ask creates
   exactly such a pending record (`POST /api/engine/permission`,
   `wait: false`, kind=permission — `sweave/web/routers/engine.py:156`),
-  so the hold branch covers it unchanged. **Acceptance result:** the
-  acceptance fixture (synthetic, mirrors the Step 3 #1 doomed stretch:
-  same core, varying logs) fires exactly once naming the command,
-  count 5, outcome `exit 1` — see the A4 entry's amended-evidence
-  paragraph for why the fixture, not the raw trace, is the gate.
-  Gates: `npm test` 134 pass / 0 fail; `pytest tests -n auto -q`
-  (with the three standing deselects) 2008 passed; `ruff check .`
-  0 errors.
+  so the hold branch covers it unchanged. **Acceptance result (first
+  ship):** the then-synthetic fixture fired once at count 5 with
+  outcome `exit 1` (that key was failure-keyed).
+  **Amended same day (user ruling B, "outcome-inclusive").** The key
+  now counts WHATEVER the tool reported — "ok" included — because the
+  real doomed stretch was 77 same-core probes masked as success by
+  their `; echo "exit=$?"` chains (a failure-keyed key cannot see the
+  run A4 exists for). The acceptance fixture was replaced by a cut of
+  the real trace (see the A4 bullet's fixture provenance); it fires
+  once at count 5 with outcome `ok` and the question says "reported
+  success". Gates after the amendment: `npm test` 137 pass / 0 fail;
+  `pytest tests -n auto -q` (with the three standing deselects)
+  2008 passed; `ruff check .` 0 errors.
 
 ## Non-goals
 
