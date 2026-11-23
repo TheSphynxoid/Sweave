@@ -25,12 +25,15 @@ opencode compaction mechanics, opencode todowrite shape):
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
 from sweave.chat import context as ctx
 from sweave.chat.context import (
+    PACKAGE_SKILLS_DIR,
     PRIORITY_MEMORY,
     PRIORITY_SKILLS,
     ContextBuilder,
@@ -201,9 +204,13 @@ def test_valid_skill_discovered_project_shadows_global(tmp_path):
     _skill(glob, "tickets", _skill_body("tickets", "Track tickets. Use when triaging."))
     skills, skipped = discover_skills(proj, global_dir=glob)
     by_name = {s.name: s for s in skills}
-    assert set(by_name) == {"plan", "tickets"}
+    # Step 6: skills that ship with Sweave are discovered for
+    # every project, so the package's own sweave-harness rides
+    # along with the tmp fixtures.
+    assert {"plan", "tickets", "sweave-harness"} <= set(by_name)
     assert by_name["plan"].source == "project"
     assert by_name["tickets"].source == "global"
+    assert by_name["sweave-harness"].source == "builtin"
     assert any(s["reason"].startswith("shadowed") for s in skipped)
 
 
@@ -224,9 +231,13 @@ def test_invalid_skills_skipped_with_reason(tmp_path, name, body_reason):
         body = f"---\nname: {name}\ndescription: D.\n---\n\nBody.\n"
     _write(proj / "skills" / "whatever" / "SKILL.md", body)
     skills, skipped = discover_skills(proj, global_dir=tmp_path / "gh")
-    assert skills == []
-    assert len(skipped) == 1
-    assert body_reason in skipped[0]["reason"]
+    # Step 6: the builtin root is always present, so the invalid
+    # project skill is a skip row while the built-in record rides
+    # along; the invalid one is the only PROJECT row.
+    assert all(s.source == "builtin" for s in skills)
+    project_rows = [s for s in skipped if s["path"].startswith(str(proj))]
+    assert len(project_rows) == 1
+    assert body_reason in project_rows[0]["reason"]
 
 
 def test_skill_name_must_match_directory(tmp_path):
@@ -236,8 +247,12 @@ def test_skill_name_must_match_directory(tmp_path):
         "---\nname: plan\ndescription: D.\n---\n",
     )
     skills, skipped = discover_skills(proj, global_dir=tmp_path / "gh")
-    assert skills == []
-    assert "!= directory" in skipped[0]["reason"]
+    # Step 6: builtin root rides along; the bad project row is the
+    # only project entry.
+    assert all(s.source == "builtin" for s in skills)
+    project_rows = [s for s in skipped if s["path"].startswith(str(proj))]
+    assert len(project_rows) == 1
+    assert "!= directory" in project_rows[0]["reason"]
 
 
 def test_skill_index_capped_with_drops(tmp_path):
@@ -258,6 +273,149 @@ def test_read_skill_body_l2(tmp_path):
     assert body is not None and "# plan skill" in body
     assert "---" not in body.splitlines()[0]
     assert read_skill_body("nope", proj, global_dir=tmp_path / "gh") is None
+
+
+# ---------------------------------------------------------------------------
+# Step 6: the built-in skill root (`sweave/skills/`, ships with Sweave
+# itself) + the shipped `sweave-harness` skill
+# ---------------------------------------------------------------------------
+
+
+def test_builtin_root_is_the_repo_package_sweave_skills(tmp_path, monkeypatch):
+    """The builtin root resolves from the sweave package itself.
+
+    No mocking of the root: point project + global at empty tmp dirs
+    and run in the real repo so only the package's own ``skills/`` is
+    discovered (the path follows the package, never the cwd, so it
+    works in worktrees and installed checkouts too).
+    """
+    skills, skipped = discover_skills(tmp_path, global_dir=tmp_path / "gh")
+    by_name = {s.name: s for s in skills}
+    assert "sweave-harness" in by_name
+    rec = by_name["sweave-harness"]
+    assert rec.source == "builtin"
+    assert Path(rec.path).is_absolute()
+    assert Path(rec.path).parent.name == "sweave-harness"
+    assert Path(rec.path).parent.parent.name == "skills"
+    assert all("shadowed by builtin" not in s["reason"] for s in skipped)
+
+
+def test_project_shadows_global_shadows_builtin(tmp_path):
+    """A name present in all three roots keeps the project copy.
+
+    The skip rows name which source shadowed each loser.
+    """
+    proj = tmp_path / "proj"
+    glob = tmp_path / "gh"
+    _skill(proj, "sweave-harness", _skill_body("sweave-harness", "Project copy."))
+    _skill(glob, "sweave-harness", _skill_body("sweave-harness", "Global copy."))
+    skills, skipped = discover_skills(proj, global_dir=glob)
+    by_name = {s.name: s for s in skills}
+    assert set(by_name) == {"sweave-harness"}
+    assert by_name["sweave-harness"].source == "project"
+    # The shadow rows name the record HOLDING the name (the
+    # existing logic, which builtin follows): with a project copy
+    # present, both lower roots report "shadowed by project".
+    shadowed = {
+        Path(s["path"]).parent.parent.parent.name: s["reason"]
+        for s in skipped
+        if "shadowed by" in s["reason"]
+    }
+    assert shadowed["gh"] == "shadowed by project"
+    assert shadowed["sweave"] == "shadowed by project"
+    # Global-only shadow: the builtin copy reports the global
+    # record as its shadower.
+    _skill(glob, "plan")
+    _skills_g, _skip_g = discover_skills(tmp_path / "p2", global_dir=glob)
+    assert any(
+        "shadowed by global" in s["reason"]
+        and s["path"].startswith(str(PACKAGE_SKILLS_DIR))
+        for s in _skip_g
+    )
+
+
+# Result prefixes sweave-engine/src/sweave.js can return today (the
+# source of truth; Steps 3/4/5 extend this list and the skill
+# together — this guard fails until both move):
+#   defer            -> queued: | rejected: | error:
+#   hand_off         -> queued: | escalated: | rejected: | error:
+#   report_back      -> reported: | rejected: | error:
+#   ask_human        -> Human answer: | Human answers: |
+#                       Question <status> — proceed with best judgment. |
+#                       rejected: | error:
+#   escalate         -> escalated: | rejected: | error:
+#   list_specialists -> plain text lines | (no specialists available)
+#   unknown tool     -> rejected: unknown sweave tool: <name>
+_EXPECTED_RESULT_PREFIXES = (
+    "queued:",
+    "escalated:",
+    "reported:",
+    "rejected:",
+    "error:",
+    "Human answer:",
+    "Human answers:",
+    "Question ",
+    "(no specialists available)",
+)
+
+# Stable marker phrases the skill's remedy table must carry (the test
+# and the skill define them together; the wording is ours).
+_REMEDY_MARKERS = (
+    "fix the call and retry",
+    "harness fault",
+    "follow-up turn",
+)
+
+
+def _shipped_skill_record():
+    """The sweave-harness record as bare discovery finds it."""
+    with TemporaryDirectory() as td:
+        tmp = Path(td)
+        skills, _ = discover_skills(tmp, global_dir=tmp / "gh")
+    by_name = {s.name: s for s in skills}
+    return by_name["sweave-harness"]
+
+
+def test_drift_guard_every_result_prefix_in_skill_body():
+    """Every prefix sweave.js can return appears in the skill body.
+
+    Drift guard (plan Step 6): if sweave.js later gains a result
+    prefix, this fails until the skill is updated. Hardcoded list on
+    purpose — see _EXPECTED_RESULT_PREFIXES above.
+    """
+    record = _shipped_skill_record()
+    assert record.source == "builtin"  # frontmatter valid per _parse_skill
+    body = read_skill_body("sweave-harness", Path(tempfile.gettempdir()))
+    assert body is not None
+    for prefix in _EXPECTED_RESULT_PREFIXES:
+        assert prefix in body, f"missing result prefix {prefix!r}"
+
+
+def test_drift_guard_remedy_classes_present():
+    """The skill's remedy table names all three remedy classes."""
+    record = _shipped_skill_record()
+    body = Path(record.path).read_text(encoding="utf-8")
+    for marker in _REMEDY_MARKERS:
+        assert marker in body, f"missing remedy class {marker!r}"
+
+
+def test_skill_index_lists_builtin_for_bare_project(tmp_path):
+    """A bare project still sees sweave-harness in the L1 index."""
+    skills, _ = discover_skills(tmp_path, global_dir=tmp_path / "gh")
+    text, dropped = render_skill_index(skills)
+    assert any(
+        line.startswith("- sweave-harness:") for line in text.splitlines()
+    )
+    assert "sweave-harness" not in dropped
+
+
+def test_read_skill_body_returns_builtin_body(tmp_path):
+    body = read_skill_body(
+        "sweave-harness", tmp_path, global_dir=tmp_path / "gh"
+    )
+    assert body is not None
+    assert "queued:" in body
+    assert "---" not in body.splitlines()[0]
 
 
 # ---------------------------------------------------------------------------
@@ -342,9 +500,12 @@ def test_composer_default_body_unchanged_without_files(tmp_path):
 
     (tmp_path / "proj").mkdir()
     composed = asyncio.run(_compose(tmp_path))
+    # Step 6: skills that ship with Sweave are discovered for every
+    # project, so even a bare project carries the built-in index
+    # (the instructions section stays empty — nothing to read).
     assert composed.instructions_section == ""
-    assert composed.skills_section == ""
-    assert composed.to_body() == "do it"
+    assert "- sweave-harness:" in composed.skills_section
+    assert composed.to_body() == composed.skills_section + "\n\ndo it"
     assert composed.context_audit is not None
     assert composed.context_audit["dropped"] == []
 

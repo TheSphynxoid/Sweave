@@ -77,6 +77,13 @@ CACHE_MAX_ENTRIES = 512
 
 _VALID_SKILL_NAME = re.compile(r"^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$")
 
+#: Skills that ship with Sweave itself (Step 6). Resolved from this
+#: module's package — ``sweave/chat/context.py`` sits in
+#: ``<package>/sweave/chat/``, so the skills root is
+#: ``<package>/sweave/skills/`` — never the cwd, so worktrees and
+#: installed checkouts resolve the same tree.
+PACKAGE_SKILLS_DIR = Path(__file__).resolve().parent.parent
+
 
 # ---------------------------------------------------------------------------
 # Instruction files (AGENTS.md standard)
@@ -350,7 +357,7 @@ class SkillRecord:
     name: str
     description: str
     path: str  # SKILL.md location
-    source: str  # project | global
+    source: str  # project | global | builtin
     body_tokens: int = 0
 
 
@@ -402,16 +409,22 @@ def discover_skills(
     *,
     global_dir: Path | None = None,
 ) -> tuple[list[SkillRecord], list[dict[str, str]]]:
-    """Find ``skills/{name}/SKILL.md``: project first, then global.
+    """Find ``skills/{name}/SKILL.md``: project, global, then the
+    package's own (built-in) skills.
 
-    Resolution mirrors the specialist store (project shadows global
-    on name collision). Returns ``(skills, skipped)`` — invalid
-    skills are audit rows, never turn failures.
+    Resolution mirrors the specialist store (project shadows
+    global shadows builtin on name collision). Returns
+    ``(skills, skipped)`` — invalid skills are audit rows, never
+    turn failures.
     """
     roots: list[tuple[Path, str]] = []
     if project_dir is not None:
         roots.append((Path(project_dir) / "skills", "project"))
     roots.append((_global_dir(global_dir) / "skills", "global"))
+    # Skills that ship with Sweave itself, lowest precedence. The
+    # root resolves from the PACKAGE (not the cwd), so it is found
+    # from any worktree or installed checkout.
+    roots.append((PACKAGE_SKILLS_DIR / "skills", "builtin"))
     skills: dict[str, SkillRecord] = {}
     skipped: list[dict[str, str]] = []
     for root, source in roots:

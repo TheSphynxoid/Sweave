@@ -307,7 +307,7 @@ engine/MCP); vitest (each kind renders via `QuestionPrompt`, multi-select
 posts a list, keyboard answer, compact answered summary); Playwright e2e
 stays green.
 
-### Step 6 — Shipped `sweave-harness` skill · ~0.5 day
+### Step 6 — Shipped `sweave-harness` skill · ~0.5 day · DONE 2026-11-23
 
 * Add a third skill root for skills that ship with Sweave
   (`sweave/skills/`, lowest precedence: project, then global, then
@@ -321,6 +321,25 @@ stays green.
 
 **Done gate:** pytest (discovery order, drift guard); the skill appears
 in the orchestrator's skill index.
+
+**Executed 2026-11-23** (per the amendment below — before Step 3):
+* Third root shipped in `sweave/chat/context.py`
+  (`PACKAGE_SKILLS_DIR`, resolved from the package so worktrees and
+  installed checkouts find it; `SkillRecord.source == "builtin"`;
+  project shadows global shadows builtin unchanged). No consumer
+  branched on the source labels, so no consumer changes were needed.
+* `sweave/skills/sweave-harness/SKILL.md` (~90 lines) documents
+  today's contract: `queued:` + never-poll, join-settled
+  statuses (`done`/`failed`/`review`), the per-tool result-prefix
+  table, the remedy classes (fix-and-retry / harness-fault
+  do-not-retry / follow-up turn), and the ask_human shape
+  (single + batch, max 5, no multiSelect).
+* Tests in `tests/test_engine_context.py`: discovery order against
+  the real package root, the drift guard (hardcoded prefix list +
+  remedy markers), and the skill-index/body reachability.
+  Drift-guard scope: covers the prefixes `sweave.js` returns
+  **today** (Steps 3/4/5 will extend it in their own commits, as
+  the amendment already writes).
 
 **Amendment 2026-11-23 (user-ruled): Step 6 runs before Step 3.** The
 skill helps every later dogfood run, so it lands first and documents the
