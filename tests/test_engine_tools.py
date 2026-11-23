@@ -43,6 +43,8 @@ STUB: dict = {
     "permissions": [],
     "escalation_status": {"status": "answered", "response": "Yes, proceed"},
     "permission_status": {"status": "answered", "response": "once"},
+    "compactions": [],
+    "compact_reply": "SUMMARY: stub summary of the earlier work",
 }
 
 
@@ -106,7 +108,17 @@ class _Handler(BaseHTTPRequestHandler):
                 # Live-provider parity: a request without messages is a
                 # 400 (this exact bug shipped once — empty history slice).
                 return self._send(400, {"error": {"message": 'Input required: specify "prompt" or "messages"', "code": 400}})
-            step = STUB["script"].pop(0) if STUB["script"] else {"text": "DONE"}
+            last = (body.get("messages") or [{}])[-1]
+            last_text = last.get("content") if isinstance(last.get("content"), str) else ""
+            if "[sweave compaction]" in (last_text or ""):
+                # A2b: the compaction summary request never consumes
+                # the scripted steps (it is the engine's own call).
+                STUB["compactions"].append(body)
+                if STUB.get("compact_fail"):
+                    return self._send(400, {"error": {"message": "context too long", "code": 400}})
+                step = {"text": STUB["compact_reply"]}
+            else:
+                step = STUB["script"].pop(0) if STUB["script"] else {"text": "DONE"}
             self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -172,6 +184,9 @@ def _reset_stub():
     STUB["permissions"] = []
     STUB["escalation_status"] = {"status": "answered", "response": "Yes, proceed"}
     STUB["permission_status"] = {"status": "answered", "response": "once"}
+    STUB["compactions"] = []
+    STUB["compact_reply"] = "SUMMARY: stub summary of the earlier work"
+    STUB["compact_fail"] = False
 
 
 @pytest.fixture(scope="module")
@@ -1300,6 +1315,110 @@ async def test_set_max_steps_trips_with_a_handoff(sidecar, worktree):
     assert hand["iterations"] == 20
     assert hand["toolCalls"] == 20
     assert any("notes.txt" in f for f in hand["filesTouched"])
+
+
+def _shared_prefix_share(prev: list, cur: list) -> float:
+    """Share of ``cur``'s chars in the leading messages identical to
+    ``prev``'s: what a prefix cache can reuse between two requests."""
+    ser_cur = [json.dumps(m, sort_keys=True) for m in cur]
+    ser_prev = [json.dumps(m, sort_keys=True) for m in prev]
+    total = sum(len(s) for s in ser_cur) or 1
+    shared = 0
+    for a, b in zip(ser_prev, ser_cur):
+        if a != b:
+            break
+        shared += len(b)
+    return shared / total
+
+
+@needs_node
+async def test_compaction_keeps_the_prefix_stable_past_the_budget(sidecar, worktree):
+    """A2b gate: a long scripted session past the model-sized budget
+    compacts instead of sliding. After the first compaction, the share
+    of each step's request that repeats the previous step's prefix stays
+    >= 70%; the summary names the files read before it; the sliding cap
+    (its truncation note) never fires."""
+    _reset_stub()
+    for i in range(12):
+        (worktree / f"big{i}.txt").write_text(
+            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
+            encoding="utf-8",
+        )
+    STUB["script"] = [
+        {"calls": [_call("read", {"filePath": f"big{i % 12}.txt", "offset": 1 + i // 12})]}
+        for i in range(60)
+    ] + [{"text": "ALL READ"}]
+    from sweave.harness.engine import SweaveEngineHarness
+
+    proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["read"]))
+    trace = _FakeTrace()
+    # context_limit 20000 tokens -> a 30000-char history budget
+    # (fraction 0.5, 3 chars/token); compaction at 24000.
+    result = await proc.send(
+        _message("read everything", metadata={"context_limit": 20000}),
+        trace=trace,
+    )
+    assert result.success, result.error
+    assert result.output == "ALL READ"
+    assert STUB["compactions"], "the run compacted at least once"
+    main = STUB["requests"]
+    main = [r for r in main if r not in STUB["compactions"]]
+    texts = [json.dumps(r["messages"]) for r in main]
+    assert not any("[sweave history note:" in t for t in texts), "the cap never slid"
+    first = next(i for i, t in enumerate(texts) if "[sweave history summary:" in t)
+    summary_msg = next(
+        m["content"] for m in main[first]["messages"]
+        if isinstance(m.get("content"), str) and "[sweave history summary:" in m["content"]
+    )
+    assert "SUMMARY: stub summary" in summary_msg
+    assert "big0.txt" in summary_msg  # read before the compaction, named
+    shares = [
+        _shared_prefix_share(main[i - 1]["messages"], main[i]["messages"])
+        for i in range(first + 1, len(main))
+        # a step right after a later compaction re-cuts by design
+        if "[sweave history summary:" in texts[i - 1]
+        and json.dumps(main[i]["messages"][1]) == json.dumps(main[i - 1]["messages"][1])
+    ]
+    assert shares, "steps after the first compaction"
+    assert sum(shares) / len(shares) >= 0.7, shares
+    boundaries = [p for p in trace.of("step.boundary") if p.get("reason") == "compaction"]
+    assert len(boundaries) == len(STUB["compactions"])
+
+
+@needs_node
+async def test_failed_summary_call_falls_back_and_the_turn_goes_on(sidecar, worktree):
+    """A summary call that fails never fails the turn: the compaction
+    falls back to the assistant's own notes plus the files list, and
+    says so in the summary."""
+    _reset_stub()
+    STUB["compact_fail"] = True
+    for i in range(12):
+        (worktree / f"big{i}.txt").write_text(
+            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
+            encoding="utf-8",
+        )
+    STUB["script"] = [
+        {"text": f"note {i}", "calls": [_call("read", {"filePath": f"big{i % 12}.txt"})]}
+        for i in range(40)
+    ] + [{"text": "ALL READ"}]
+    from sweave.harness.engine import SweaveEngineHarness
+
+    proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["read"]))
+    trace = _FakeTrace()
+    result = await proc.send(
+        _message("read everything", metadata={"context_limit": 20000}),
+        trace=trace,
+    )
+    assert result.success, result.error
+    assert result.output.endswith("ALL READ")
+    assert STUB["compactions"]
+    texts = [json.dumps(r["messages"]) for r in STUB["requests"] if r not in STUB["compactions"]]
+    summarized = [t for t in texts if "[sweave history summary:" in t]
+    assert summarized
+    assert "No model summary: the summary call failed" in summarized[-1]
+    assert "big0.txt" in summarized[-1]
+    boundaries = [p for p in trace.of("step.boundary") if p.get("reason") == "compaction"]
+    assert boundaries and all(p["compaction"]["fallback"] for p in boundaries)
 
 
 # ---------------------------------------------------------------------------

@@ -401,6 +401,25 @@ export class SessionStore {
     return head.concat(session.messages.slice(liveIdx));
   }
 
+  /**
+   * Record a compaction (A2b) on the session: an additive field, never a
+   * journal rewrite. Persisted like a message append (dirty + debounced
+   * flush), so a resumed run projects the same prefix.
+   */
+  addCompaction(session, comp) {
+    if (!Array.isArray(session.compactions)) session.compactions = [];
+    session.compactions.push(comp);
+    session.updated = Date.now();
+    if (session && session.id) {
+      if (this.sessions.get(session.id) !== session) {
+        this.sessions.set(session.id, session);
+        this.known.add(session.id);
+      }
+      this.dirty.add(session.id);
+    }
+    this.scheduleSave();
+  }
+
   append(session, entry) {
     session.messages.push(entry);
     session.updated = Date.now();
@@ -599,4 +618,164 @@ export function capHistory(entries, budget = null) {
     chars -= c;
   }
   return { entries: list, droppedMessages, droppedChars, droppedTurns };
+}
+
+// ---------------------------------------------------------------------------
+// Compaction (HARNESS_HARDENING_PLAN A2b, ruling 5).
+//
+// Question: once a run's history nears the model-sized budget, what does
+// the provider see? Owner: this module. The journal (`session.messages`)
+// is never rewritten — undo/revert and every Python reader keep the full
+// record. A compaction is a record on the session (`session.compactions`,
+// newest last) naming the last journal message it covers (`throughId`),
+// the entries it pins (the live prompt), the summary text and the files
+// read/changed before it. `effectiveHistory` is the one projection that
+// swaps the covered range for one stable summary entry; a compaction
+// whose `throughId` is no longer in the history (reverted away) is
+// ignored and the next older one applies.
+//
+// Evidence for the defaults (AGENTS.md B2 — defaults, not constraints):
+// compacting at 0.8 of the history budget leaves the sliding cap
+// (`capHistory`, at 1.0) as a backstop that should not fire; keeping the
+// newest 0.25 of the budget verbatim keeps the step the model is in the
+// middle of (its last calls and their results) out of the summary.
+// Step 3's sliding cap re-cut the prefix every step after ~step 200 and
+// the cache-read share fell to ~1%; a compaction re-cuts once, then the
+// prefix [anchor, summary, ...] stays byte-stable until the next one.
+// Evidence that would change them: compactions every few steps (raise
+// the threshold or shrink the tail), or a summary that drops what the
+// next steps need (a re-read of a summarized file right after it).
+export const COMPACT_AT_FRACTION = 0.8;
+export const COMPACT_TAIL_FRACTION = 0.25;
+export const SUMMARY_MAX_CHARS = 20000;
+const FILE_LIST_MAX = 200;
+const READ_TOOLS = new Set(["read"]);
+const CHANGE_TOOLS = new Set(["edit", "write"]);
+
+function effectiveBudget(budget) {
+  return budget || { maxChars: HISTORY_MAX_CHARS, maxMessages: HISTORY_MAX_MESSAGES };
+}
+
+export function historyChars(entries) {
+  return (entries || []).reduce((n, m) => n + entryChars(m), 0);
+}
+
+/** Files read / changed in `entries`, carried forward from `prior`. */
+export function compactionFiles(entries, prior) {
+  const read = [...((prior && prior.read) || [])];
+  const changed = [...((prior && prior.changed) || [])];
+  const add = (list, p) => {
+    if (typeof p !== "string" || !p || list.includes(p) || list.length >= FILE_LIST_MAX) return;
+    list.push(p);
+  };
+  for (const m of entries || []) {
+    if (!m || m.role !== "assistant" || !Array.isArray(m.toolCalls)) continue;
+    for (const tc of m.toolCalls) {
+      const path = tc && tc.args ? tc.args.filePath : null;
+      if (READ_TOOLS.has(tc && tc.name)) add(read, path);
+      else if (CHANGE_TOOLS.has(tc && tc.name)) add(changed, path);
+    }
+  }
+  return { read, changed };
+}
+
+/** The one summary entry a compaction projects to (byte-stable). */
+export function summaryEntryFor(comp) {
+  const files = comp.files || { read: [], changed: [] };
+  const lines = [
+    `[sweave history summary: ${comp.coveredMessages || 0} earlier message(s) ` +
+      `were compacted into this summary to fit context. The journal keeps ` +
+      `them; continue from this summary and the messages after it.]`,
+    "",
+    String(comp.summary || "").slice(0, SUMMARY_MAX_CHARS),
+    "",
+    `Files read before this point: ${files.read.length ? files.read.join(", ") : "(none)"}`,
+    `Files changed before this point: ${files.changed.length ? files.changed.join(", ") : "(none)"}`,
+  ];
+  return { id: comp.id, role: "user", content: lines.join("\n"), compaction: true };
+}
+
+/** History as the provider sees it: the latest applicable compaction applied. */
+export function effectiveHistory(entries, session) {
+  const list = Array.isArray(entries) ? entries : [];
+  const comps = session && Array.isArray(session.compactions) ? session.compactions : [];
+  for (let c = comps.length - 1; c >= 0; c--) {
+    const comp = comps[c];
+    const idx = list.findIndex((m) => m && m.id === comp.throughId);
+    if (idx < 1) continue;
+    const pins = new Set(comp.pinIds || []);
+    const pinned = list.slice(1, idx + 1).filter((m) => m && pins.has(m.id));
+    return [list[0], summaryEntryFor(comp), ...pinned, ...list.slice(idx + 1)];
+  }
+  return list;
+}
+
+/**
+ * Whether to compact now, and what. `entries` is the EFFECTIVE history
+ * (any earlier compaction already applied). Returns null, or
+ * `{ throughId, pinIds, coveredIdx }`: cover entries[1..coveredIdx]
+ * (index 0 is the session's charter anchor and is never covered).
+ */
+export function compactionPlan(entries, budget, liveMessageId = null) {
+  const b = effectiveBudget(budget);
+  const list = Array.isArray(entries) ? entries : [];
+  const overChars = historyChars(list) > b.maxChars * COMPACT_AT_FRACTION;
+  const overCount =
+    Number.isFinite(b.maxMessages) && list.length > b.maxMessages * COMPACT_AT_FRACTION;
+  if (!overChars && !overCount) return null;
+  // Keep the newest COMPACT_TAIL_FRACTION verbatim (by chars, and by
+  // count when the budget counts messages).
+  const tailChars = b.maxChars * COMPACT_TAIL_FRACTION;
+  const tailCount = Number.isFinite(b.maxMessages)
+    ? Math.floor(b.maxMessages * COMPACT_TAIL_FRACTION)
+    : Infinity;
+  let k = list.length;
+  let acc = 0;
+  while (k > 1) {
+    const c = entryChars(list[k - 1]);
+    if (acc + c > tailChars || list.length - (k - 1) > tailCount) break;
+    acc += c;
+    k -= 1;
+  }
+  // The first kept entry never starts with a tool result (an orphan
+  // without its call), and the last covered entry is a real journal
+  // message (not an earlier summary, not an id-less entry).
+  while (k < list.length && list[k] && list[k].role === "tool") k += 1;
+  const lastSummary = list.findIndex((m) => m && m.compaction);
+  let through = k - 1;
+  while (through > 0 && !(list[through] && list[through].id && !list[through].compaction)) {
+    through -= 1;
+  }
+  if (through < 1 || through <= lastSummary) return null;
+  const pinIds = [];
+  if (liveMessageId) {
+    const liveIdx = list.findIndex((m) => m && m.id === liveMessageId);
+    if (liveIdx >= 1 && liveIdx <= through) pinIds.push(liveMessageId);
+  }
+  return { throughId: list[through].id, pinIds, coveredIdx: through };
+}
+
+/** Instruction appended to the summary request (the only extra message). */
+export const COMPACTION_INSTRUCTION =
+  "[sweave compaction] Your context is nearly full, so the conversation so far " +
+  "is about to be replaced by a summary that you write now. Reply with text " +
+  "only; do not call any tool. Write what a fresh instance of you needs to " +
+  "continue without re-reading: the task and its constraints; decisions made " +
+  "and why; what is done (with file paths); what is open, in order; facts " +
+  "learned about the code that are not obvious; the exact state of any test " +
+  "or command you were running. Be specific and brief.";
+
+/** Fallback summary when the model call fails: the assistant's own notes. */
+export function fallbackSummary(entries, reason) {
+  const notes = [];
+  for (const m of entries || []) {
+    if (m && m.role === "assistant" && typeof m.content === "string" && m.content.trim()) {
+      notes.push(m.content.trim().slice(0, 1500));
+    }
+  }
+  const kept = notes.slice(-8);
+  return (
+    `(No model summary: ${reason}.) The assistant's last notes before this point:\n` +
+    (kept.length ? kept.map((n) => `- ${n}`).join("\n") : "(none)")
+  );
 }

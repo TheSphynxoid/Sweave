@@ -14,7 +14,7 @@ import { sseEvent } from "./sse.js";
 import { providerFetch } from "./http-client.js";
 import { join } from "node:path";
 import { withProviderRetry, providerHttpError, DEFAULT_MAX_RETRIES } from "./retry.js";
-import { SessionStore, newMessageId, capHistory, historyBudgetFor, sanitizeHistory, historyTruncationNote, REASONING_MAX_CHARS } from "./sessions.js";
+import { SessionStore, newMessageId, capHistory, historyBudgetFor, sanitizeHistory, historyTruncationNote, REASONING_MAX_CHARS, effectiveHistory } from "./sessions.js";
 import { resolveProvider, KNOWN_TOOLS, TOOL_BASELINE, SWEAVE_NATIVE_TOOLS, ENGINE_USER_AGENT, SESSION_HEADER, reasoningEffortFor, shouldStripReasoningFeatures } from "./providers.js";
 import {
   historyToResponsesInput,
@@ -370,8 +370,9 @@ async function runTurn(sessionId, body, res) {
   // is capped WITH history (newest-first survival keeps it; the cap
   // never drops the final message), so both flavors wire ≤401
   // messages identically.
-  const _base = store
-    .historyForRun(session)
+  // A2b: single-shot turns see the same compacted history the loop
+  // left (they never compact themselves: no tool loop to outgrow).
+  const _base = effectiveHistory(store.historyForRun(session), session)
     .filter((m) => m.id !== userMsg.id); // appended above; re-add below in order
   _base.push({ role: "user", content: body.composed_prompt });
   const _capped = capHistory(_base, historyBudgetFor(body.context_limit, body.history_fraction));
@@ -405,8 +406,7 @@ async function runTurn(sessionId, body, res) {
     // (append + done + tokens) deliberately — restructuring the
     // chat try/catch to share it risks the timeout/abort semantics;
     // duplication is the honest trade.
-    const entries = store
-      .historyForRun(session)
+    const entries = effectiveHistory(store.historyForRun(session), session)
       .filter((m) => m.id !== userMsg.id);
     entries.push({ role: "user", content: body.composed_prompt });
     const isMessages = resolved.flavor === "messages";

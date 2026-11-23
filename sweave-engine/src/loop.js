@@ -15,7 +15,7 @@
 // executing (typed error the model can adjust to — the native
 // direction; opencode routes this through a permission ask).
 
-import { newMessageId, sanitizeHistory, capHistory, historyBudgetFor, historyTruncationNote, REASONING_MAX_CHARS } from "./sessions.js";
+import { newMessageId, sanitizeHistory, capHistory, historyBudgetFor, historyTruncationNote, REASONING_MAX_CHARS, effectiveHistory, compactionPlan, compactionFiles, fallbackSummary, COMPACTION_INSTRUCTION } from "./sessions.js";
 import { providerFetch } from "./http-client.js";
 import {
   resolve as resolvePath,
@@ -1263,12 +1263,94 @@ export async function runLoop(loopCtx) {
     // input items vs Anthropic messages blocks) — providerStream
     // only transports.
     const rawHistory = store.historyForRun(session, liveMessageId);
-    const messages =
+    const mapHistory = (h) =>
       resolved.flavor === "responses"
-        ? historyToResponsesInput(rawHistory, historyBudget)
+        ? historyToResponsesInput(h, historyBudget)
         : resolved.flavor === "messages"
-          ? historyToMessagesInput(rawHistory, historyBudget)
-          : historyToProviderMessages(rawHistory, historyBudget);
+          ? historyToMessagesInput(h, historyBudget)
+          : historyToProviderMessages(h, historyBudget);
+    // Compaction (A2b): the provider sees the EFFECTIVE history (the
+    // latest compaction's summary in place of what it covers). Near the
+    // budget, compact once more instead of letting the cap slide.
+    let effective = effectiveHistory(rawHistory, session);
+    const plan = compactionPlan(effective, historyBudget, liveMessageId);
+    if (plan) {
+      const covered = effective.slice(1, plan.coveredIdx + 1);
+      const prior = (session.compactions || []).find(
+        (c) => effective[1] && c.id === effective[1].id,
+      );
+      let summary = "";
+      let cUsage = null;
+      let fallbackReason = null;
+      try {
+        const res = await providerStream({
+          baseURL: resolved.baseURL,
+          key: resolved.key,
+          provider: model.provider,
+          modelId: model.model_id,
+          modelVariant: model.variant,
+          flavor: resolved.flavor,
+          anthropicAuth: resolved.anthropicAuth,
+          sessionId: session.id,
+          // The SAME history (and tool defs) as the step it replaces,
+          // plus one instruction: the provider can serve the whole
+          // prefix from cache.
+          messages: mapHistory([
+            ...effective,
+            { id: newMessageId("msg"), role: "user", content: COMPACTION_INSTRUCTION },
+          ]),
+          defs: all,
+          signal,
+          onToken: () => {},
+          onReasoning: () => {},
+          maxRetries: body.max_retries,
+          logPrefix: `sweave-engine:${session.id}:compaction`,
+          idleTimeoutMs: body.provider_idle_timeout_ms,
+        });
+        summary = String(res.text || "").trim();
+        cUsage = res.usage;
+        if (!summary) fallbackReason = "the model returned no text";
+      } catch (e) {
+        if (isAborted() || (e && e.code === "aborted")) throw e;
+        fallbackReason = `the summary call failed (${String((e && e.message) || e).slice(0, 200)})`;
+      }
+      if (fallbackReason) summary = fallbackSummary(covered, fallbackReason);
+      const comp = {
+        id: newMessageId("cmp"),
+        throughId: plan.throughId,
+        pinIds: plan.pinIds,
+        summary,
+        files: compactionFiles(covered, prior ? prior.files : null),
+        coveredMessages:
+          covered.filter((m) => m && !m.compaction).length + (prior ? prior.coveredMessages || 0 : 0),
+        fallback: Boolean(fallbackReason),
+        at: Date.now(),
+      };
+      store.addCompaction(session, comp);
+      const cIn = cUsage?.prompt_tokens || 0;
+      const cOut = cUsage?.completion_tokens || 0;
+      const cReason = cUsage?.completion_tokens_details?.reasoning_tokens || 0;
+      const cCache = cUsage?.prompt_tokens_details?.cached_tokens || 0;
+      totalIn += cIn;
+      if (cIn > maxIn) maxIn = cIn;
+      totalOut += cOut;
+      totalReason += cReason;
+      totalCacheRead += cCache;
+      emit({
+        event: "step.boundary",
+        reason: "compaction",
+        cost: 0,
+        tokens: { input: cIn, output: cOut, reasoning: cReason, cache: { read: cCache, write: 0 } },
+        compaction: {
+          coveredMessages: comp.coveredMessages,
+          filesRead: comp.files.read.length,
+          filesChanged: comp.files.changed.length,
+          fallback: comp.fallback,
+        },
+      });
+      effective = effectiveHistory(rawHistory, session);
+    }
+    const messages = mapHistory(effective);
     let stepText = "";
     let stepCalls = [];
     let stepUsage = null;
