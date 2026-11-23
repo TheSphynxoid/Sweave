@@ -647,6 +647,11 @@ export function capHistory(entries, budget = null) {
 // next steps need (a re-read of a summarized file right after it).
 export const COMPACT_AT_FRACTION = 0.8;
 export const COMPACT_TAIL_FRACTION = 0.25;
+// User messages kept verbatim through a compaction (the live prompt is
+// always kept): up to this share of the budget, newest first. With the
+// tail (0.25) and the summary cap the post-compaction history stays
+// well under the 0.8 trigger, so a compaction never re-fires at once.
+export const COMPACT_PIN_FRACTION = 0.25;
 export const SUMMARY_MAX_CHARS = 20000;
 const FILE_LIST_MAX = 200;
 const READ_TOOLS = new Set(["read"]);
@@ -747,23 +752,54 @@ export function compactionPlan(entries, budget, liveMessageId = null) {
     through -= 1;
   }
   if (through < 1 || through <= lastSummary) return null;
-  const pinIds = [];
+  // Pins: the human's own words stay verbatim (corrections and
+  // constraints are what a summary most often loses). The live prompt
+  // always; every other user message in the covered range newest
+  // first, while they fit COMPACT_PIN_FRACTION of the budget — older
+  // ones are left to the summary.
+  const pins = new Set();
   if (liveMessageId) {
     const liveIdx = list.findIndex((m) => m && m.id === liveMessageId);
-    if (liveIdx >= 1 && liveIdx <= through) pinIds.push(liveMessageId);
+    if (liveIdx >= 1 && liveIdx <= through) pins.add(liveMessageId);
   }
+  let pinRoom = b.maxChars * COMPACT_PIN_FRACTION;
+  for (let i = through; i >= 1; i--) {
+    const m = list[i];
+    if (!m || m.role !== "user" || m.compaction || !m.id || pins.has(m.id)) continue;
+    const c = entryChars(m);
+    if (c > pinRoom) break;
+    pinRoom -= c;
+    pins.add(m.id);
+  }
+  const pinIds = list
+    .slice(1, through + 1)
+    .filter((m) => m && pins.has(m.id))
+    .map((m) => m.id);
   return { throughId: list[through].id, pinIds, coveredIdx: through };
 }
 
 /** Instruction appended to the summary request (the only extra message). */
-export const COMPACTION_INSTRUCTION =
-  "[sweave compaction] Your context is nearly full, so the conversation so far " +
-  "is about to be replaced by a summary that you write now. Reply with text " +
-  "only; do not call any tool. Write what a fresh instance of you needs to " +
-  "continue without re-reading: the task and its constraints; decisions made " +
-  "and why; what is done (with file paths); what is open, in order; facts " +
-  "learned about the code that are not obvious; the exact state of any test " +
-  "or command you were running. Be specific and brief.";
+// Fixed sections (the shape Claude Code's own compaction summary uses):
+// a fresh instance resumes from named slots instead of free prose, and a
+// missing section is visible. The user's messages are kept verbatim
+// beside the summary, so the summary need not quote them.
+export const COMPACTION_INSTRUCTION = [
+  "[sweave compaction] Your context is nearly full. Everything before this",
+  "message is about to be replaced by a summary that you write now; your",
+  "user's messages and the most recent steps stay verbatim beside it.",
+  "Reply with text only; do not call any tool. Use exactly these sections,",
+  "each specific and brief (write 'none' for an empty one):",
+  "1. Request and intent: what was asked, constraints, what done looks like.",
+  "2. Decisions: what you decided and why, including rejected options.",
+  "3. Files and code: each file read or changed and what matters in it",
+  "   (names, signatures, short snippets you will need again).",
+  "4. Errors and fixes: what failed, the cause, and the fix.",
+  "5. Done: what is finished and verified (with the command that showed it).",
+  "6. Open work: what is left, in order.",
+  "7. Current state: exactly what you were doing when this was written,",
+  "   including any test or command and its last result.",
+  "8. Next step: the single next action.",
+].join("\n");
 
 /** Fallback summary when the model call fails: the assistant's own notes. */
 export function fallbackSummary(entries, reason) {

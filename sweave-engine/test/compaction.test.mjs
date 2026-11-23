@@ -143,3 +143,48 @@ test("no plan when nothing new is left to cover after the last summary", () => {
   const big = [u("u0", "task"), summaryEntryFor({ id: "cmp1", summary: "y".repeat(900), files: { read: [], changed: [] }, coveredMessages: 3 }), a("a5", "z")];
   assert.equal(compactionPlan(big, budget, "u0"), null);
 });
+
+test("every user message in the covered range is pinned verbatim", () => {
+  const entries = [u("u0", "task"), u("u1", "use tabs, not spaces"), a("a1", "ok")];
+  for (let i = 1; i <= 5; i++) entries.push(...readStep(i, `f${i}.txt`));
+  entries.push(u("u2", "actually skip the docs"), a("a2", "noted"));
+  for (let i = 6; i <= 10; i++) entries.push(...readStep(i, `f${i}.txt`));
+  const plan = compactionPlan(entries, budget, null);
+  assert.ok(plan);
+  assert.deepEqual(plan.pinIds, ["u1", "u2"]);
+  const out = effectiveHistory(entries, { compactions: [{ id: "cmp1", ...plan, summary: "S", files: { read: [], changed: [] }, coveredMessages: 3 }] });
+  assert.deepEqual(out.slice(0, 4).map((m) => m.id), ["u0", "cmp1", "u1", "u2"]);
+});
+
+test("pinned user messages are bounded: the newest fit, older ones go to the summary", () => {
+  const entries = [u("u0", "task"), u("old", "o".repeat(200)), u("mid", "m".repeat(200)), u("new", "n".repeat(100))];
+  for (let i = 1; i <= 10; i++) entries.push(...readStep(i, `f${i}.txt`));
+  // pin budget = 0.25 x 1000 = 250 chars: "new" (100) fits, then "mid" (200) does not.
+  const plan = compactionPlan(entries, budget, null);
+  assert.ok(plan);
+  assert.deepEqual(plan.pinIds, ["new"]);
+});
+
+test("the live prompt is pinned even past the user-message budget", () => {
+  const entries = [u("u0", "task"), u("live", "L".repeat(400))];
+  for (let i = 1; i <= 10; i++) entries.push(...readStep(i, `f${i}.txt`));
+  const plan = compactionPlan(entries, budget, "live");
+  assert.ok(plan);
+  assert.deepEqual(plan.pinIds, ["live"]);
+});
+
+test("the summary instruction asks for the fixed sections", async () => {
+  const { COMPACTION_INSTRUCTION } = await import("../src/sessions.js");
+  for (const section of [
+    "Request and intent",
+    "Decisions",
+    "Files and code",
+    "Errors and fixes",
+    "Done",
+    "Open work",
+    "Current state",
+    "Next step",
+  ]) {
+    assert.ok(COMPACTION_INSTRUCTION.includes(section), section);
+  }
+});

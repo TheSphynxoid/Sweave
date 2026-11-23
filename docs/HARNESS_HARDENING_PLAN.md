@@ -635,9 +635,18 @@ build inside A4; name an owner first.
   summary named `big0.txt` read before it, and each step after a
   compaction repeated 88-97% of the previous request (the stand-in for
   the cache-read share; the real share is measured on the next dogfood
-  run). Tests: `sweave-engine/test/compaction.test.mjs` (9), two
-  integration tests. Not done: a per-project knob for the thresholds;
-  `scripts/watch_run.py` does not yet count compactions.
+  run). Tests: `sweave-engine/test/compaction.test.mjs` (13), two
+  integration tests. Amended the same day (user ruling, after comparing
+  with Claude Code's compaction): the summary instruction asks for eight
+  fixed sections (request and intent, decisions, files and code, errors
+  and fixes, done, open work, current state, next step), and every user
+  message in the covered range stays verbatim beside the summary (newest
+  first, up to 0.25 of the budget; the live prompt always), since the
+  human's corrections are what a summary most often loses. Considered
+  and not built: re-attaching the content of recently read files (costs
+  budget, needs a cap; the files list names them). Not done: a
+  per-project knob for the thresholds; `scripts/watch_run.py` does not
+  yet count compactions.
 
 ## Non-goals
 
