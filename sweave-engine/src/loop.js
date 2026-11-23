@@ -726,6 +726,14 @@ export async function runLoop(loopCtx) {
   const { exec, sweave, all } = toolDefsFor(body);
   const execNames = new Set(exec.map((d) => d.name));
   const offeredSweave = new Set(sweave.map((d) => d.name));
+  // Joined-defer deadline (Concurrent tools Step 3): the turn's OWN
+  // timeout, computed once at entry (no second constant — the
+  // sidecar's turn timer at serve.js stays the hard backstop on the
+  // same number). null = unbounded (abort signals still live).
+  const turnDeadlineMs =
+    typeof body.turn_timeout === "number" && body.turn_timeout > 0
+      ? Date.now() + body.turn_timeout * 1000
+      : null;
   const sweaveCtx = {
     delegationId: body.delegation_id || null,
     // Project root for bounding always-grants (additive wire field;
@@ -734,6 +742,7 @@ export async function runLoop(loopCtx) {
     approvalScope,
     isAborted,
     signal,
+    turnDeadlineMs,
   };
   const execCtxBase = { session, saveSession, emit, sweaveCtx, isAborted, cwd, signal };
 

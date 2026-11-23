@@ -6,28 +6,50 @@ description: How to use the Sweave delegation tools (defer, ask_human, escalate,
 # Sweave delegation tools
 
 Plain-text tool results. The first token decides what happened. Ok
-prefixes: `queued:`, `escalated:`, `reported:`, `Human answer:`,
-`Human answers:`, `Question `, plus `list_specialists`' plain list.
-Failure prefixes: `rejected:` and `error:`.
+prefixes: `queued:`, `done:`, `failed:`, `timeout:`, `escalated:`,
+`reported:`, `Human answer:`, `Human answers:`, `Question `, plus
+`list_specialists`' plain list. Failure prefixes: `rejected:` and
+`error:`.
 
 ## The delegation contract (defer)
 
-`defer` returns `queued: <id> (target=<name>)` **immediately** — the
-call never blocks, whatever you passed for `blocking`. `blocking`
-answers "does the join wait-set include this child", not "does the
-call wait". The follow-up synthesis turn delivers the child's result.
+`defer` is keyed on what the call returns — read the prefix, not the
+`blocking` you passed:
 
-After any `queued:` result: end your turn with a short status line.
+- Returns `done:` — the child's result is **in hand** (`blocking: true`
+  resolved the join and the call waited for it). The result is the
+  lines after `done: <id> (target=<name>, status=<status>)`. Continue
+  the turn; no follow-up is coming for that child. A `defer` returns
+  `done:` also when the child landed in `review` (status is spelled
+  out).
+- Returns `failed:` — the child failed; its `error` text follows
+  `failed: <id> (target=<name>)`. Continue the turn (all of `done:`/
+  `failed:`/`timeout:` are ok:true — they are outcomes of a successful
+  call).
+- Returns `queued: <id> (target=<name>)` — accepted, **end your turn**
+  with a short status line. This is the opencode/MCP path, fire-and-
+  forget children (`blocking: false`), and timed-out waits. The
+  follow-up turn delivers the result.
+- Returns `timeout: <id> still running — it lands in the Children
+  lane; do not re-defer` — the turn's deadline expired before the
+  child settled. Do NOT re-defer; it arrives via the Children lane.
+
+Harness difference, one line: the engine path joins in-turn — a
+joined `defer` returns `done:`/`failed:` with the child's result —
+while the opencode path returns `queued:` + a synthesis turn.
+
 **Never poll.** Do not re-defer the same task, and do not read
 `.sweave/delegations.json` or any other state file to watch a child —
-the engine re-invokes you with the results.
+the result is in your tool result (`done:`/`failed:`) or the engine
+re-invokes you with it (`queued:`/`timeout:`).
 
-The synthesis wait is bounded by the turn timeout. If a joined child
-is still unsettled at the deadline, the synthesis says so ("Join
-coverage PARTIAL") — don't treat the missing child as complete; it
-lands in the Children lane when it settles (check there, or defer a
-fresh ask). Fire-and-forget children (`blocking: false`) also land in
-the Children lane, with no follow-up turn guaranteed.
+For every `queued:` path the synthesis wait is bounded by the turn
+timeout. If a joined child is still unsettled at the deadline, the
+synthesis says so ("Join coverage PARTIAL") — don't treat the missing
+child as complete; it lands in the Children lane when it settles
+(check there, or defer a fresh ask). Fire-and-forget children
+(`blocking: false`) also land in the Children lane, with no follow-up
+turn guaranteed.
 
 ## Child statuses
 
@@ -46,7 +68,7 @@ the human's call.
 
 | Tool | Ok | Failure |
 |---|---|---|
-| `defer` | `queued: <id> (target=<name>)` | `rejected:`, `error:` |
+| `defer` | `done: <id> (target=<name>, status=<status>)` + output, `failed: <id> (target=<name>)` + error, `timeout: <id> still running — it lands in the Children lane; do not re-defer`, `queued: <id> (target=<name>)` | `rejected:`, `error:` |
 | `hand_off` | `queued: <id> session <sid>`, `escalated: awaiting human confirmation (handoff <id>); nothing else to call, say so in your reply and end your turn` | `rejected:`, `error:` |
 | `report_back` | `reported: <id> (delivered to the session that handed off; do not call report_back again)` | `rejected:`, `error:` |
 | `ask_human` | `Human answer: <answer>`; batch of 2+: `Human answers:\n1) Q: … A: …`; unresolved: `Question <status> — proceed with best judgment.` | `rejected:`, `error:` |

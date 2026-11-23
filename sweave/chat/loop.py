@@ -4113,6 +4113,7 @@ class ChatLoop:
             # contract (the wait_set_scoped event above is the audit
             # record; this is the orchestrator-facing half).
             skip_note: str | None = None
+            delivered_note: str | None = None
             if not children:
                 from sweave.chat.synthesis import fire_and_forget_skip_note
 
@@ -4140,6 +4141,39 @@ class ChatLoop:
                             "ChatLoop: handoff_note trace append failed for %s",
                             delegation.delegation_id,
                         )
+                # Concurrent tools Step 3 (the reviewer's follow-up):
+                # a child marked delivered AFTER the round-0 scan but
+                # BEFORE the wait settled leaves `children` empty —
+                # the synthesis would read an empty Child Results
+                # section as a stall. Name the delivered-in-turn
+                # children so the orchestrator synthesises from the
+                # tool results it already received this turn. The
+                # /joined endpoint is the one writer of the receipt;
+                # this note is a consumer of it.
+                from sweave.chat.synthesis import delivered_in_turn_note
+
+                delivered = [
+                    r for r in store.list()
+                    if r.parent_task_id == delegation.delegation_id
+                    and r.kind != HANDOFF_KIND
+                    and was_delivered_in_turn(r)
+                ]
+                delivered_note = delivered_in_turn_note(delivered)
+                if delivered_note is not None:
+                    try:
+                        trace.append(
+                            "delivered_in_turn_note",
+                            {
+                                "parent": delegation.delegation_id,
+                                "children": [r.delegation_id for r in delivered],
+                            },
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "ChatLoop: delivered_in_turn_note trace append"
+                            " failed for %s",
+                            delegation.delegation_id,
+                        )
             # Re-compose the prompt for the synthesis turn; the
             # synthesis section is now populated from the children's
             # results, the "what's new" anchors haven't moved yet
@@ -4157,6 +4191,8 @@ class ChatLoop:
                 extra_sections.append(escalation_note)
             if skip_note is not None:
                 extra_sections.append(skip_note)
+            if delivered_note is not None:
+                extra_sections.append(delivered_note)
             if self.escalation_store is not None and children:
                 for child in children:
                     try:

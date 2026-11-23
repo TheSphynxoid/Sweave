@@ -414,3 +414,117 @@ def test_v2_submit_response_carries_resolved_blocking(tmp_path, monkeypatch):
         assert r2.json()["blocking"] is False
         assert store.get(r2.json()["delegation_id"]).blocking is False
         assert store.get(r.json()["delegation_id"]).blocking is True
+
+
+# ---------------------------------------------------------------------------
+# Step 3 follow-up (the reviewer's race): a child delivered after the
+# round-0 scan but before the wait settles leaves `children` empty —
+# the synthesis names the delivered-in-turn children instead of
+# reading a stall.
+# ---------------------------------------------------------------------------
+
+
+def test_delivered_in_turn_note_unit():
+    """delivered_in_turn_note: pure helper — None on empty; names
+    agent + task snippet; says delivered-in-turn + synthesise from
+    tool results."""
+    from sweave.chat.synthesis import delivered_in_turn_note
+
+    assert delivered_in_turn_note([]) is None
+
+    from sweave.runtime.delegation_store import Delegation
+
+    rec = Delegation(
+        delegation_id="child-d",
+        task_id="child-d",
+        agent="backend",
+        model="",
+        task="build the widget",
+        project_name="demo",
+        parent_task_id="parent-1",
+        status="done",
+        blocking=True,
+        output="the widget",
+    )
+    rec.joined_in_turn_at = datetime.now()
+    note = delivered_in_turn_note([rec])
+    assert note is not None
+    assert "backend" in note
+    assert "build the widget" in note
+    assert "delivered in-turn" in note
+    assert "tool results" in note
+    assert "not a stall" in note
+    # A long task is snippeted at the skip-note width.
+    rec2 = Delegation(
+        delegation_id="child-d2",
+        task_id="child-d2",
+        agent="frontend",
+        model="",
+        task="x" * 300,
+        project_name="demo",
+        parent_task_id="parent-1",
+        status="done",
+        blocking=True,
+    )
+    rec2.joined_in_turn_at = datetime.now()
+    note2 = delivered_in_turn_note([rec2])
+    assert note2 is not None
+    assert "…" in note2
+    assert "x" * 300 not in note2
+
+
+@pytest.mark.asyncio
+async def test_delivered_after_scan_but_before_wait_gets_named_in_synthesis(
+    tmp_path: Path,
+):
+    """Deterministic replay of the reviewer's race: one DELIVERED
+    join child + one RUNNING fire-and-forget sibling, both seeded
+    while the turn runs. The round-0 scan excludes the delivered
+    child and keeps the f-f one, so the wait takes the empty-join-set
+    early return -> `not children` -> the synthesis names BOTH: the
+    delivered-in-turn note names the delivered child, the skip note
+    names the still-running sibling. Still exactly 2 orchestrator
+    turns."""
+    bodies: list[str] = []
+    sends = ["I deferred two.", "Synthesis turn."]
+    loop, session, pm, stores = _loop_with_children(tmp_path, bodies, sends)
+
+    main = asyncio.ensure_future(
+        loop.run_turn(session_id=session.id, user_content="do X and Y")
+    )
+    did = None
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        did = loop._turn_delegations.get(session.id)
+        if did:
+            break
+    assert did, "turn delegation never registered"
+    # Both children seeded right after the turn delegation registers
+    # (the same 10ms polling pattern as the existing tests): the
+    # delivered join child lands AFTER the round-0 scan (which saw
+    # neither), the running f-f sibling lands too.
+    await _seed_join_child(
+        stores, tmp_path, did, "child-delivered-4", delivered=True,
+        status="done", output="delivered output",
+    )
+    await _seed_join_child(
+        stores, tmp_path, did, "child-running-5", delivered=False,
+        status="running", blocking=False,
+    )
+    result = await asyncio.wait_for(main, timeout=30)
+    assert result["content"] == "Synthesis turn."
+    assert len(bodies) == 2, bodies
+    synthesis_body = bodies[1]
+    # The delivered-in-turn note names the delivered child…
+    assert "delivered in-turn" in synthesis_body
+    assert "child-delivered-4" in synthesis_body
+    assert "tool results" in synthesis_body
+    # …and the skip note names the still-running fire-and-forget
+    # sibling (both server-built notes ride the synthesis body).
+    assert "Fire-and-forget handoff" in synthesis_body
+    assert "child-running-5" in synthesis_body
+    # The turn count is unchanged: round 0 + synthesis, no third call.
+    from tests.test_chat_loop import _assistant_messages
+
+    assistants = _assistant_messages(pm, session.id)
+    assert len(assistants) == 2

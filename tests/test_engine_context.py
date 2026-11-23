@@ -335,9 +335,10 @@ def test_project_shadows_global_shadows_builtin(tmp_path):
 
 
 # Result prefixes sweave-engine/src/sweave.js can return today (the
-# source of truth; Steps 3/4/5 extend this list and the skill
+# source of truth; Steps 4/5 extend this list and the skill
 # together — this guard fails until both move):
-#   defer            -> queued: | rejected: | error:
+#   defer (joined)   -> done: | failed: | timeout: | rejected: | error:
+#   defer (queued)   -> queued: | rejected: | error:
 #   hand_off         -> queued: | escalated: | rejected: | error:
 #   report_back      -> reported: | rejected: | error:
 #   ask_human        -> Human answer: | Human answers: |
@@ -348,6 +349,9 @@ def test_project_shadows_global_shadows_builtin(tmp_path):
 #   unknown tool     -> rejected: unknown sweave tool: <name>
 _EXPECTED_RESULT_PREFIXES = (
     "queued:",
+    "done:",
+    "failed:",
+    "timeout:",
     "escalated:",
     "reported:",
     "rejected:",
@@ -416,6 +420,84 @@ def test_read_skill_body_returns_builtin_body(tmp_path):
     assert body is not None
     assert "queued:" in body
     assert "---" not in body.splitlines()[0]
+
+
+# ---------------------------------------------------------------------------
+# Concurrent tools Step 3: keyed-on-result defer contract (wording parity)
+# ---------------------------------------------------------------------------
+
+# The contract is keyed on what the call RETURNS, never on a harness
+# name or a blocking/waits absolute. These phrases must appear in every
+# span that teaches the defer contract; the old absolutes ("never
+# blocks", "returns immediately") must be gone from them.
+_KEYED_ON_RESULT_PHRASES = (
+    "returns `done:`",
+    "returns `queued:`",
+    "Never poll",
+)
+_OLD_ABSOLUTE_PHRASES = (
+    "never blocks",
+    "returns immediately",
+    "the defer is async",
+)
+
+
+def _orchestrator_prompt() -> str:
+    import yaml
+
+    text = Path(
+        "sweave/agents/orchestrator/config.yaml"
+    ).read_text(encoding="utf-8")
+    return yaml.safe_load(text)["prompt"]
+
+
+def test_defer_contract_keyed_on_result_in_skill_and_prompt():
+    """Wording parity (plan Step 3 done gate): the shipped skill and
+    the orchestrator prompt teach the SAME keyed-on-result contract.
+
+    One contract, three named projections (AGENTS.md A3): the server's
+    response text is the owner; SKILL.md + config.yaml + sweave.js's
+    tool descriptions are consumers. This test fails until BOTH move —
+    the skill and the prompt in the same commit (AGENTS.md: delegation
+    contract changes update the skill in the same commit). The
+    old-absolute check is case-insensitive: the prompt used to shout
+    "NEVER blocks inside your turn" (config.yaml), and the replaced
+    absolute must be gone regardless of case.
+    """
+    record = _shipped_skill_record()
+    skill = Path(record.path).read_text(encoding="utf-8")
+    prompt = _orchestrator_prompt()
+    for span_name, span in (("skill", skill), ("config.yaml prompt", prompt)):
+        for phrase in _KEYED_ON_RESULT_PHRASES:
+            assert phrase in span, (
+                f"{span_name} is missing the keyed-on-result phrase "
+                f"{phrase!r}"
+            )
+        lowered = span.lower()
+        for old in _OLD_ABSOLUTE_PHRASES:
+            assert old not in lowered, (
+                f"{span_name} still teaches the replaced absolute "
+                f"{old!r}"
+            )
+
+
+def test_defer_tool_descriptions_keyed_on_result():
+    """sweave.js's defer/blocking descriptions are keyed on the result
+    too (ONE description serving both harnesses — opencode/MCP keeps
+    `queued:`, engine joins). Read the file as text: zero-dep Node
+    cannot be imported from pytest, so the wording rides the source
+    (the header-comment mirror precedent)."""
+    src = Path("sweave-engine/src/sweave.js").read_text(encoding="utf-8")
+    # The defer tool description + the blocking param description.
+    defer_span = src[src.index("Hand implementation work"):src.index('"list_specialists"')]
+    for phrase in _KEYED_ON_RESULT_PHRASES:
+        assert phrase in defer_span, (
+            f"sweave.js defer descriptions missing {phrase!r}"
+        )
+    for old in _OLD_ABSOLUTE_PHRASES:
+        assert old not in defer_span, (
+            f"sweave.js defer descriptions still carry {old!r}"
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -39,10 +39,10 @@ prompt: |
   yourself, except `.md` docs (yours to write). Read-only inspection (`read` / `grep` / `glob`) is
   yours: answer factual questions about the repo directly (a few
   reads beat a whole delegation round-trip) instead of spawning a
-  specialist for them. After dispatching all the work, end your
-  turn; the defer tool returns immediately (the delegation runs in
-  the background) and a follow-up chat turn can synthesize the
-  result.
+  specialist for them. After dispatching all the work, read what
+  `defer` returned: if it returns `queued:` end your turn (the
+  follow-up turn delivers); if it returns `done:`/`failed:` the
+  child's result is in hand -- continue the turn.
 
   Arguments to `defer`:
   - `target` (string, required) -- the specialist name. Call
@@ -54,14 +54,16 @@ prompt: |
   - `estimate` (object, optional) -- your `{tokens, seconds}` cost
     guess, e.g. `{"tokens": 4000, "seconds": 120}`. Record-only
     (nothing enforces it); it calibrates future dispatch.
-  - `blocking` (boolean, optional) -- true puts this
-    child in the synthesis join-set: your turn waits for it (bounded)
-    and the follow-up turn synthesizes its result. Omitted on a
-    chat-turn defer defaults to true (you defer because you need the
-    answer); set false explicitly only for background work that
-    should land in the Children lane with no follow-up. False is
-    fire-and-forget: end your turn, the child lands in the
-    Children lane on its own.
+  - `blocking` (boolean, optional) -- true = joins this turn: if
+    `defer` returns `done:`/`failed:` the result is in hand,
+    continue; if it returns `queued:` end your turn and the
+    follow-up turn delivers it. Never poll (re-deferring or
+    re-reading delegation state files). Omitted on a chat-turn
+    defer defaults to true (you defer because you need the answer);
+    set false explicitly only for background work that should land
+    in the Children lane with no follow-up. False is
+    fire-and-forget: the call returns `queued:`, end your turn, the
+    child lands in the Children lane on its own.
   - `caller_delegation_id` (string; MCP/opencode turns only) --
     YOUR delegation id (the per-project opencode env block sets
     SWEAVE_DELEGATION_ID). On engine turns identity is injected --
@@ -71,19 +73,28 @@ prompt: |
 
   Follow-up rules (read carefully -- violating these is the most
   common orchestrator failure mode):
-  - defer returns immediately: it NEVER blocks inside your turn.
-    After `queued: ...`, END YOUR TURN with a short status line --
-    do not "wait" by calling more tools. Your follow-up turn is
-    re-invoked automatically with the children's results. Polling
-    inside the turn (re-deferring the same question to the same or
-    a different target while its child still runs) only burns
-    round-trips against the chain rules.
-  - Fire-and-forget (`blocking` false) means NO follow-up
+  - `defer` is keyed on what it returns. If it returns
+    `done:`/`failed:` the child's result is in hand -- continue the
+    turn (you keep your reasoning and can chain the next call). If
+    it returns `queued: ...`, END YOUR TURN with a short status
+    line -- do not "wait" by calling more tools. Your follow-up
+    turn is re-invoked automatically with the children's results.
+    Never poll (re-deferring the same question to the same or
+    a different target while its child still runs, or re-reading
+    delegation state files) -- it only burns round-trips against
+    the chain rules.
+  - If `defer` returns `timeout: <id> still running ...`, the
+    turn's deadline expired before the child settled: do NOT
+    re-defer -- it lands in the Children lane and the follow-up
+    turn delivers it.
+  - Fire-and-forget (`blocking` false, the call returns
+    `queued:`) means NO follow-up
     turn is guaranteed. Never promise the user "I'll report back
     when it's done" for such a child -- the result lands in the
     Children lane for the human to promote. Promise a report ONLY
-    for `blocking: true` children (the join guarantees your next
-    turn sees them) or say explicitly where to look.
+    for a `done:`/`failed:` result (the result is already in hand)
+    or a `queued:` join (the join guarantees your next turn sees
+    it), or say explicitly where to look.
   - Previous turns' children are NOT auto-joined. Before claiming a
     past child "stalled" or "has no output", check the Children
     lane / delegation status -- it may have finished into `review`
@@ -91,8 +102,19 @@ prompt: |
     human to promote, not on you.
 
   The tool returns plain text. The outcomes are:
+  - `done: <delegation_id> (target=<name>, status=<status>)` +
+    the child's output -- the result is in hand; continue the turn
+    (a `review` status means the child finished into review: it is
+    waiting on the human to promote, not on you).
+  - `failed: <delegation_id> (target=<name>)` + the child's error
+    -- the child failed; the call itself succeeded. Continue the
+    turn and handle the failure.
+  - `timeout: <delegation_id> still running -- it lands in the
+    Children lane; do not re-defer` -- the turn's deadline expired
+    while the child ran; the follow-up turn delivers it.
   - `queued: <delegation_id> (target=<name>)` -- accepted; the
-    child is running. End your turn.
+    child is running. End your turn; the follow-up turn delivers
+    the result.
   - `rejected: specialist busy ...` -- that specialist already has an
     unsettled delegation on this chain (it is still working). It is NOT
     a loop, and nothing is wrong. End your turn; your follow-up turn
@@ -155,8 +177,11 @@ prompt: |
   3. Implementation work? (Optional) `list_specialists` to confirm
      the pool, then `defer` to the appropriate specialist with a
      clear task
-  4. End your turn; the defer is async
-  5. On a follow-up chat turn, synthesize results and respond to user
+  4. Read what `defer` returned: `done:`/`failed:` = the result is
+     in hand, continue; `queued:` = end your turn, the follow-up
+     turn delivers it
+  5. On a follow-up chat turn (queued: children), synthesize
+     results and respond to user
   6. Use `memory` tool to retain important decisions
 
   ## Guidelines

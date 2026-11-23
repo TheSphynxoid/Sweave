@@ -20,6 +20,12 @@ M2.1 step 6: join-set children carrying a pending ``review_request``
 are surfaced per-child plus a "Pending Review Requests" section
 naming the resolve-via-defer contract (explicit defer to the
 reviewer hint; specialists never spawn reviewers).
+
+Concurrent tools Step 3: a child delivered in-turn (the engine path's
+joined ``defer`` returned its result as the tool result) can leave
+the wait with an empty result set; ``delivered_in_turn_note`` names
+those children so the synthesis turn synthesises from the tool
+results instead of reading a stall.
 """
 
 from __future__ import annotations
@@ -95,6 +101,41 @@ def fire_and_forget_skip_note(skipped: Iterable[Delegation]) -> str | None:
         "(settle-time delivery; review arrivals raise needs_attention) "
         "— do not promise their results or follow-up SHAs in this "
         "reply; close the turn on what is known."
+    )
+    return "\n".join(lines)
+
+
+def delivered_in_turn_note(delivered: Iterable[Delegation]) -> str | None:
+    """Note for children whose result was already delivered in-turn
+    (Concurrent tools Step 3, the follow-up item the reviewer raised).
+
+    A joined child can be marked delivered (the engine's ``defer``
+    call returned its result as the tool result) after the round-0
+    scan but before ``_wait_for_children`` settles, leaving the wait
+    with an empty result set. The synthesis turn would otherwise read
+    that as a stall. The note names each delivered-in-turn child
+    (agent + task snippet) and points the orchestrator at the tool
+    results it already received this turn. Returns None for empty
+    input.
+    """
+    records = list(delivered)
+    if not records:
+        return None
+    lines = [
+        f"{len(records)} deferred "
+        f"child{'ren' if len(records) != 1 else ''} "
+        f"{'was' if len(records) == 1 else 'were'} delivered in-turn: "
+        "the result already arrived in this turn's tool results "
+        "(the joined `defer` call returned it).",
+    ]
+    for c in records:
+        task = (c.task or "").strip().replace("\n", " ")
+        if len(task) > SKIP_NOTE_TASK_SNIPPET_CHARS:
+            task = task[:SKIP_NOTE_TASK_SNIPPET_CHARS] + "…"
+        lines.append(f"- {c.agent}: {task} (status={c.status})")
+    lines.append(
+        "Synthesise from those tool results — this is not a stall "
+        "and there is nothing to wait for."
     )
     return "\n".join(lines)
 

@@ -5,7 +5,28 @@
 // sweave_ prefix mangling. Deltas from the MCP transport are
 // documented per call: ask_human BLOCKS inside the tool call (the
 // engine owns the wait the ChatLoop owns on the opencode path) and
-// returns the human's answer as the tool result.
+// returns the human's answer as the tool result. Concurrent tools
+// Step 3: a JOINED defer (blocking true, resolved server-side)
+// blocks the same way — its tool result IS the child's result
+// (done:/failed:/timeout:); the MCP/opencode path still returns
+// queued: and is unchanged.
+//
+// Result prefixes this file can return (the drift guard
+// tests/test_engine_context.py::_EXPECTED_RESULT_PREFIXES pins them
+// against the sweave-harness skill):
+//   defer (joined)   -> done: | failed: | timeout: | rejected: | error:
+//   defer (queued)   -> queued: | rejected: | error:
+//   hand_off         -> queued: | escalated: | rejected: | error:
+//   report_back      -> reported: | rejected: | error:
+//   ask_human        -> Human answer: | Human answers: |
+//                       Question <status> — proceed with best judgment.
+//   escalate         -> escalated: | rejected: | error:
+//   list_specialists -> plain text lines | (no specialists available)
+//
+// Join-settled statuses mirror JOIN_SETTLED_STATUSES
+// (sweave/runtime/delegation_store.py — the ONE settled rule's
+// owner; zero-dep Node cannot import it, this is the named
+// projection): { done, failed, review }.
 
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -65,7 +86,11 @@ async function get(path, signal) {
   } catch {}
   if (!resp.ok) {
     const detail = (data && (data.detail || data.message)) || text || `HTTP ${resp.status}`;
-    throw new Error(String(detail).slice(0, 500));
+    // .status rides so callers can distinguish a 404 (child vanished:
+    // do not spin) from a transient GET failure (poll again).
+    const err = new Error(String(detail).slice(0, 500));
+    err.status = resp.status;
+    throw err;
   }
   return data || {};
 }
@@ -75,7 +100,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const SWEAVE_TOOL_DEFS = [
   {
     name: "defer",
-    description: "Hand implementation work to a specialist (queued; end your turn after — the call never blocks, your follow-up turn gets the results; do NOT poll by re-deferring).",
+    description:
+      "Hand implementation work to a specialist. Keyed on what the call returns: `done:`/`failed:` = the child's result is in hand (blocking true resolved the join) — continue; `queued:` = accepted, end your turn and the follow-up turn delivers it; `timeout:` = still running, it lands in the Children lane — do not re-defer. Never poll (re-deferring or re-reading delegation state files).",
     parameters: {
       type: "object",
       properties: {
@@ -86,7 +112,7 @@ export const SWEAVE_TOOL_DEFS = [
         blocking: {
           type: "boolean",
           description:
-            "true = your turn waits for this child and the follow-up turn synthesizes it; false = fire-and-forget into the Children lane. Omitted on a chat-turn defer joins by default.",
+            "true = joins this turn: if `defer` returns `done:`/`failed:` the result is in hand, continue; if it returns `queued:` end your turn and the follow-up turn delivers it. false = fire-and-forget into the Children lane (always `queued:`). Never poll (re-deferring or re-reading delegation state files).",
         },
       },
       required: ["target", "task"],
@@ -250,6 +276,72 @@ function rethrowAbort(e) {
   if (e && (e.code === "aborted" || e.name === "AbortError")) throw e;
 }
 
+// Join-settled statuses: the named projection of JOIN_SETTLED_STATUSES
+// (sweave/runtime/delegation_store.py — the owner; see header comment).
+const JOIN_SETTLED = new Set(["done", "failed", "review"]);
+
+// Poll cadence for the joined-defer wait (the waitEscalation pattern).
+const DEFER_POLL_MS = 2000;
+
+// Deadline slide per poll while the child holds a PENDING escalation
+// (the mirror of ChatLoop._wait_for_children's slide — a joined child
+// awaiting a human answer must not be abandoned at the deadline).
+const DEFER_SLIDE_MS = 2000;
+
+/**
+ * Wait for one joined child to settle. Abort-aware (isAborted +
+ * signal, rethrowAbort on AbortError), bounded by the turn's own
+ * deadline (turnDeadlineMs — the turn's turn_timeout; no second
+ * number), sliding while the child has a pending escalation.
+ *
+ * Returns the settled record, or null on deadline expiry (the child
+ * keeps running; the ChatLoop's join still delivers it). A 404 GET
+ * (child vanished) throws the tagged error — the caller maps it to
+ * `error:`, never a spin.
+ */
+async function waitDeferJoin(childId, runCtx) {
+  // Local deadline: runCtx is shared by every call of the turn (the
+  // loop builds one sweaveCtx), so the slide never mutates it.
+  let deadline = runCtx.turnDeadlineMs;
+  const nowMs = typeof runCtx.now === "function" ? runCtx.now : Date.now;
+  for (;;) {
+    if (runCtx.isAborted()) throw Object.assign(new Error("aborted"), { code: "aborted" });
+    if (runCtx.signal && runCtx.signal.aborted) {
+      throw Object.assign(new Error("aborted"), { code: "aborted" });
+    }
+    await sleep(DEFER_POLL_MS);
+    let rec = null;
+    try {
+      rec = await get(`/api/delegations/${encodeURIComponent(childId)}`, runCtx.signal);
+    } catch (e) {
+      rethrowAbort(e);
+      if (e && e.status === 404) throw e; // child vanished: do not spin
+      continue; // transient GET failure: poll again
+    }
+    if (rec && JOIN_SETTLED.has(rec.status)) return rec;
+    // Deadline check happens AFTER the poll so a child that settled
+    // in the same slice is never timed out of its own result.
+    if (deadline != null) {
+      let held = false;
+      try {
+        const esc = await get(
+          `/api/delegations/${encodeURIComponent(childId)}/escalation`,
+          runCtx.signal,
+        );
+        held = Boolean(esc && esc.status === "pending");
+      } catch (e) {
+        rethrowAbort(e);
+        held = false; // no escalation record (404) = no hold
+      }
+      if (held) {
+        deadline += DEFER_SLIDE_MS;
+      } else if (nowMs() >= deadline) {
+        return null;
+      }
+    }
+  }
+}
+
 export async function callDefer(args, runCtx) {
   const a = args || {};
   const target = a.target;
@@ -283,14 +375,62 @@ export async function callDefer(args, runCtx) {
   if (a.reason) body.manifest = { intent: a.reason, source: "orchestrator_defer" };
   if (a.estimate !== undefined) body.estimate = a.estimate;
   if (a.blocking !== undefined) body.blocking = a.blocking;
+  let childId = "?";
   try {
     const data = await post("/api/v2/tasks", body, runCtx.signal);
-    return { ok: true, text: `queued: ${data.delegation_id || "?"} (target=${target})` };
+    childId = data.delegation_id || "?";
+    // The submit response carries the RESOLVED blocking (one owner:
+    // resolve_blocking; the response is the projection) — the engine
+    // never re-derives the default.
+    if (!data.blocking) {
+      return { ok: true, text: `queued: ${childId} (target=${target})` };
+    }
   } catch (e) {
     rethrowAbort(e);
     const msg = e.message || String(e);
     if (rejectedPrefix(msg)) return { ok: false, text: `rejected: ${msg}` };
     return { ok: false, text: `error: ${msg}` };
+  }
+  // Joined: the turn waits inside this call (the ask_human pattern).
+  // `done:`/`failed:`/`timeout:` are ok:true — they are outcomes of a
+  // successful call, like `queued:`; only `rejected:`/`error:` are
+  // ok:false, so a long child never feeds the no-progress streak.
+  try {
+    const rec = await waitDeferJoin(childId, runCtx);
+    if (rec === null) {
+      // Deadline expiry: do NOT mark it joined — the ChatLoop's join
+      // still delivers the result via the follow-up synthesis turn.
+      return {
+        ok: true,
+        text: `timeout: ${childId} still running — it lands in the Children lane; do not re-defer`,
+      };
+    }
+    // Best-effort receipt (Step 2's endpoint is the ONE writer of
+    // joined_in_turn_at): a refusal or race must not lose the
+    // in-hand result — the ChatLoop then still joins it (or its
+    // exclusion is merely skipped once). One writer of the field
+    // stays the endpoint.
+    try {
+      await post(`/api/delegations/${encodeURIComponent(childId)}/joined`, {
+        caller_task_id: caller,
+      }, runCtx.signal);
+    } catch {
+      // receipt is an optimization, not the result
+    }
+    if (rec.status === "failed") {
+      return { ok: true, text: `failed: ${childId} (target=${target})\n${rec.error || "(no error)"}` };
+    }
+    // done or review: the output rides (review spelled out — a
+    // review child waits on the human, not on the orchestrator).
+    // NO cap on the child's output (ruling 2): engine history
+    // management (capHistory) owns context size.
+    return {
+      ok: true,
+      text: `done: ${childId} (target=${target}, status=${rec.status})\n${rec.output || "(no output)"}`,
+    };
+  } catch (e) {
+    rethrowAbort(e);
+    return { ok: false, text: `error: ${e.status === 404 ? `delegation '${childId}' not found (child vanished mid-wait)` : e.message || String(e)}` };
   }
 }
 
