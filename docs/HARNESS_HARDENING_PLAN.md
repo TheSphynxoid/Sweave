@@ -1,9 +1,12 @@
 # Harness hardening — plan of record
 
-**Status:** planned 2026-11-23 (user-ruled reshuffle). Supersedes the
-order of the remaining `docs/CONCURRENT_TOOLS_PLAN.md` work: Phase A and
-B here land before that plan's Steps 4, 5 and 7. **Dogfooding is paused**
-after the in-flight Step 3 run until the restart threshold below is met.
+**Status:** planned 2026-11-23 (user-ruled reshuffle), **resliced the
+same day**: A1 and the A3 bypass are done, and the next step (R, the
+model-sized history budget) is the only thing between here and resuming
+dogfooding. Supersedes the order of the remaining
+`docs/CONCURRENT_TOOLS_PLAN.md` work: Phase A and B here land before
+that plan's Steps 4, 5 and 7. **Dogfooding is paused** until Step R
+lands.
 
 ## Why
 
@@ -21,10 +24,11 @@ Most of these were already specified and never built (see Spec debt).
 1. **Order:** Phase A (harness honesty and waste), then Phase B
    (supervision), then the rest of the concurrency plan, then the
    differentiators. Small fixes slot in anywhere.
-2. **Dogfooding pauses** after the in-flight Step 3 run and restarts only
-   at the threshold below. During dogfooding, a run that dies of a
-   *harness* flaw (not a model mistake) pauses dogfooding again until
-   that flaw is fixed.
+2. **Dogfooding pauses** after the in-flight Step 3 run and restarts at
+   the resume gate below (resliced 2026-11-23: the gate is only what a
+   run needs to survive and be measurable, not the whole of Phase A).
+   During dogfooding, a run that dies of a *harness* flaw (not a model
+   mistake) pauses dogfooding again until that flaw is fixed.
 3. **Every run is measured** with the fields in "Measurement" and
    recorded in this document (until B3 moves collection into Sweave).
 4. **No default step ceiling.** A per-project cost knob may set one; a
@@ -37,9 +41,11 @@ Most of these were already specified and never built (see Spec debt).
 6. **"Always allow" outside the project scopes to the folder**, with
    the secret-store guard (ruled earlier the same day; see
    `CONCURRENT_TOOLS_PLAN.md` follow-ups and `SECURITY_PLAN.md` D2).
-7. **How work is done:** A1 and the A3 bypass fix are small and fully
-   diagnosed, so they are built directly (tests first); the rest is
-   built by dogfooding once the threshold is met.
+7. **How work is done** (resliced 2026-11-23): Phase A is built
+   directly in the operator session, tests first: A1 and the A3 bypass
+   (done), then Step R, then A2b, A3b and A4. Dogfooding resumes after
+   Step R on other plan steps, so the remaining Phase A items are
+   measured against live runs as they land.
 
 ## Starting point (verified 2026-11-23 at `ed2b5ea`) and owners
 
@@ -89,43 +95,58 @@ diff) was the only gate. Both of #2's asks were commit-message files in
 allow" on the first did not cover the second (exact-path grant), a
 live repro of B2. Both were answered by the operator: 2 human stops.
 
-## Restart threshold (dogfooding resumes when all hold)
+## Resume gate (dogfooding resumes when all hold)
 
-Checked by tests (hermetic) and then confirmed by the first resumed
-run's measurements:
+Resliced 2026-11-23. What a run needs is that it cannot die of the
+harness and that its measurements mean something; everything else is
+cost or a backstop and lands alongside live runs.
 
-1. **A1:** a pipeline whose first stage exits non-zero (incl. `timeout`
-   124) is reported with every stage's status. Test-pinned.
-2. **A2:** the history budget comes from the model's context limit;
-   in a long scripted session past the budget, the cache-read share
-   stays at **≥ 70%** on the steps after compaction (today: ~1%), and
-   files read before compaction are named in the compacted prefix.
-3. **A3:** no default ceiling; a configured ceiling files keep/stop
-   (test reproduces tonight's bypass first); a trip resumes the same
-   session.
-4. **A4:** the same command timing out or failing identically **5
-   times** escalates instead of continuing.
-5. **First resumed run:** no harness-caused death, cache-read share
-   ≥ 70% over the whole run, and every timed-out test visible to the
-   model as a failure. If it misses, dogfooding pauses again (ruling 2).
+1. **A1 (done, `4a64bd3`):** a failing earlier pipeline stage (incl.
+   `timeout` 124) is named in the result. Test-pinned.
+2. **A3 bypass (done, `2cf21ec`):** a ceiling trip files keep/stop in a
+   real server instead of killing. Test-pinned (real lifespan).
+3. **Step R:** the engine's history budget comes from the model's
+   context limit, so a run the size of Step 3 (~300 steps, peak context
+   ~121k tokens) never slides the window on glm-5.3-flash (~1M tokens).
+   Test-pinned (see Step R).
+4. **First resumed run** (the confirming measurement): no
+   harness-caused death, cache-read share **≥ 70%** over the whole run,
+   every timed-out test visible to the model as a failure. If it misses,
+   dogfooding pauses again (ruling 2).
 
 ## Phases
 
 ### Phase A — the harness tells the truth and stops wasting
 
+Order after the reslice: A1 (done) → A3 bypass (done) → **Step R** →
+dogfooding resumes → A2b, A3b, A4 (built here, measured on live runs).
+
+- **Step R. Model-sized history budget (first half of A2; resumes
+  dogfooding).** The engine's `HISTORY_MAX_CHARS` / `HISTORY_MAX_MESSAGES`
+  become the fallback for an unknown model; for a known one the budget
+  is a default fraction of the model's `limit.context` (registry),
+  overridable. Owners: the model registry (the number), the Python side
+  that already resolves the model per turn (passes it on the run body,
+  additive field, no protocol bump), `capHistory` in `sessions.js` (the
+  one consumer). Gate: engine test (a large-context budget keeps a
+  Step-3-sized history whole; no limit given = today's constants);
+  Python test (the run body carries the model's limit from the
+  registry). The cache-share criterion is confirmed by the first
+  resumed run, not by a hermetic test.
 - **A1. Pipeline status in `bash` results.** Report each stage's exit
   status (e.g. `exit 0 (stages: 124, 0, 0)`) and state in the tool
   description that the tool keeps the output tail, so filtering test
   output is unnecessary. Owner: `runBash`. Gate: engine tests incl. a
   masked `timeout` pipeline.
-- **A2. Model-aware history budget + compaction.** Budget = default
-  fraction of the model's `limit.context` (knob per project); when near
-  it, compact once into a summary that keeps files read, decisions and
-  open work, then keep that prefix stable. Owner: `sessions.js` +
-  the model registry. Gate: the threshold's A2 test.
-- **A3. Ceiling redesign.** Remove the default total ceiling; the
-  per-project knob asks; reproduce and fix the `_ceiling_hold` bypass;
-  resume the same session on any trip. Gate: tests for all three.
+- **A2b. Compaction** (second half of A2). When near the model-sized
+  budget, compact once into a summary that keeps files read, decisions
+  and open work, then keep that prefix stable. Owner: `sessions.js`.
+  Gate: in a long scripted session past the budget, cache-read share
+  stays **≥ 70%** on the steps after compaction, and files read before
+  compaction are named in the compacted prefix.
+- **A3b. Ceiling redesign, rest** (the bypass is done). Remove the
+  default total ceiling; the per-project knob asks; resume the same
+  session on any trip. Gate: tests for both.
 - **A4. Repeated-command detector** (first slice of the
   `PLUGGABLES_PLAN` loop detector): identical command with identical
   failure/timeout 5 times → escalation naming the command and outputs.
@@ -236,4 +257,5 @@ stays as is).
 - Compaction quality: a summary that drops a needed fact costs a
   re-read; the files-read list in the prefix is the mitigation.
 - Removing the ceiling without the A4 detector would let a blind loop
-  run longer; A3 and A4 land together before dogfooding resumes.
+  run longer; A3b and A4 land together. Until then the 300-step ceiling
+  stays and, with the bypass fixed, asks.
