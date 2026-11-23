@@ -1106,6 +1106,16 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
     amnesia-with-a-wrong-worktree — restore the charter on resume, or
     invalidate the id, not just the resume check.
 
+- **A store a test injects may be unwired in production (2026-11-23).** The
+  runner's soft holds read `JobRunner._soft_store()` =
+  `specialist_runtime.escalation_store`. Every unit test set it on its double, but
+  `server.lifespan` handed the escalation store to the chat loop only, so from M1.12
+  until `HARNESS_HARDENING_PLAN` A3 the ceiling keep/stop, pulsed re-run, soft limit
+  and stall/permission bridge all took their "no store" bypass live (a specialist
+  died at 300 steps with no question). When a feature reads an optional collaborator
+  through `getattr(..., None)` and degrades silently, pin the production wiring with
+  a real-lifespan test (`tests/test_soft_store_wiring.py`), not only the behaviour
+  with a double.
 - **Engine session saves are per-session and async (2026-11-22).** `SessionStore`
   (`sweave-engine/src/sessions.js`) is the one writer of shards; a caller names the
   session it changed: `flush(id)` at turn end, `save(id)` after a direct mutation

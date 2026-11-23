@@ -608,6 +608,13 @@ async def lifespan(app: FastAPI):
     # loop needs the store (constructed above, after the loop).
     if state.chat_loop is not None:
         state.chat_loop.escalation_store = state.escalation_store
+    # The runner reads the same store through the runtime
+    # (``JobRunner._soft_store``): ceiling keep/stop, pulsed re-run,
+    # soft limit and the M1.12 stall/permission bridge. Unwired, every
+    # one of them silently took its "no store" bypass in production
+    # (Step 3 dogfood 2026-11-23: a specialist killed at 300 steps
+    # with no question filed). One store, two projections.
+    specialist_runtime.escalation_store = state.escalation_store
 
     # Session handoff: built once the loop and escalation store exist.
     # The first turn of a handoff target runs through the normal chat path.

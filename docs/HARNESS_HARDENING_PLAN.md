@@ -49,7 +49,8 @@ Most of these were already specified and never built (see Spec debt).
 | What history the provider sees per step | `capHistory` + `HISTORY_MAX_*` in `sweave-engine/src/sessions.js` |
 | Model context limits | the model registry (`models.meta.json` `limit.context`, read through `sweave/config/`) |
 | When a turn stops by count | `MAX_ITERATIONS*` in `sweave-engine/src/loop.js` (cost backstop) |
-| Keep/stop on a ceiling trip | `_ceiling_hold`, `sweave/runtime/job_runner.py:1703` (bypassed in the Step 3 run; cause not yet found) |
+| Keep/stop on a ceiling trip | `_ceiling_hold`, `sweave/runtime/job_runner.py:1703`; reads the escalation store through `JobRunner._soft_store()` (bypass cause found and fixed 2026-11-23, see Progress) |
+| The escalation store | `state.escalation_store` (built in `server.lifespan`); projections: `ChatLoop.escalation_store`, `SpecialistRuntime.escalation_store` |
 | Loop health (doom, stuckness, failure volume) | guards in `runLoop`, `sweave-engine/src/loop.js`; the destination detector is specified in `docs/PLUGGABLES_PLAN.md` |
 | Which kind of attention a record needs | `needs_attention` (one flag, two meanings), set in `runtime/job_runner.py:2559` |
 | Where the human acts on it | `TurnDelegations.tsx` (chat card), Children/Plan pages |
@@ -158,11 +159,31 @@ package data for `sweave/skills/**`.
 
 | Item | Specified | Status 2026-11-23 |
 |---|---|---|
-| Soft cap: ceilings ask, never kill | 2026-09-16 (`76de385`) | built, bypassed in practice (A3) |
+| Soft cap: ceilings ask, never kill | 2026-09-16 (`76de385`) | built; dead in production until 2026-11-23 (store never wired into the runtime), fixed in A3 |
 | Reasoning-loop detector | 2026-09-15, `docs/PLUGGABLES_PLAN.md` | not built (A4 is the first slice) |
 | History handling for long sessions | hygiene B5 | sliding cap only; no compaction, not model-aware (A2) |
 | Integration branches for testing | DESIGN §1 principle 4, 2026-08-29 | not built as a preview surface (Phase D) |
 | Credentials vault/encryption | `docs/R4_4_PLAN.md` step 5 | not built (`SECURITY_PLAN.md` E3) |
+
+## Progress
+
+- **A1 done (2026-11-23).** `runBash` appends a PIPESTATUS trailer under
+  bash and names every failing earlier stage (`124` reads "timed out",
+  `141`/SIGPIPE is ignored); the pipeline's own status is unchanged; the
+  tool description says filtering output is unnecessary. POSIX now runs
+  `/bin/bash` explicitly when present. Tests:
+  `sweave-engine/test/bash-pipestatus.test.mjs`.
+- **A3 bypass found and fixed (2026-11-23).** `server.lifespan` gave the
+  escalation store to the chat loop only; `SpecialistRuntime.escalation_store`
+  stayed `None`, so `JobRunner._soft_store()` returned `None` and every
+  runner-side hold bypassed in production since M1.12 (ceiling keep/stop,
+  pulsed re-run, soft limit, the opencode stall/permission bridge). Unit
+  tests injected the store on doubles, so nothing caught it. Fix: one
+  line wiring the same store; pinned by a real-lifespan test
+  (`tests/test_soft_store_wiring.py`). Remaining A3 (no default
+  ceiling, the per-project knob) is still to build. Note for the restart
+  run: the pulsed re-run gate is now live too, so a wire death with a
+  recent beacon asks keep/stop instead of failing.
 
 ## Non-goals
 
