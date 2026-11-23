@@ -643,10 +643,11 @@ async def test_grep_path_uses_external_directory_gate(sidecar, worktree, tmp_pat
 async def test_always_allow_grants_folder_per_run_per_specialist(
     sidecar, tmp_path
 ):
-    """Folder grants (2026-09-15 ruling): "always" on a path-keyed
+    """Folder grants (2026-09-15 ruling, widened everywhere by B2 /
+    ruling 6 on 2026-11-23): "always" on a path-keyed
     external_directory ask covers the containing folder + subfolders
-    (per-file grants are too trashy); outside-project targets stay
-    exact-path (fail closed); grants never cross engine sessions."""
+    (per-file grants are too trashy), inside the project AND out;
+    grants never cross engine sessions."""
     from sweave.harness.engine import SweaveEngineHarness
 
     project = tmp_path / "proj"
@@ -693,17 +694,23 @@ async def test_always_allow_grants_folder_per_run_per_specialist(
     assert result.success and result.output == "FOLDER DONE"
     asked = trace.of("permission.asked")
     # a.txt asks (folder grant shared/); b.txt + sub/c.txt ride it.
-    # d.txt asks (folder grant elsewhere/). f.txt asks (exact grant:
-    # outside the project) and g.txt asks again.
+    # d.txt asks (folder grant elsewhere/). f.txt asks and its FOLDER
+    # grant covers g.txt (B2 ruling 6 2026-11-23: folder scope applies
+    # EVERYWHERE — the old exact-path bound for outside-project targets
+    # is what made "always" behave as "once" in the Step 3 run; the
+    # guard does not fire here, %TEMP% is not a guarded folder).
     assert [a["patterns"] for a in asked] == [
         [str(shared / "a.txt")],
         [str(project / "elsewhere" / "d.txt")],
         [str(tmp_path / "far" / "f.txt")],
-        [str(tmp_path / "far" / "g.txt")],
     ]
-    # The ask card states the folder scope honestly.
+    # The ask card states the folder scope honestly — including for the
+    # outside-project folder grant.
     assert "and everything under it" in STUB["permissions"][0]["question"]
-    assert len(STUB["permissions"]) == 4
+    assert (
+        STUB["permissions"][2]["metadata"]["scope_folder"] == str(tmp_path / "far")
+    )
+    assert len(STUB["permissions"]) == 3
     assert len(trace.of("tool.completed")) == 6
     # Per-specialist isolation: a second engine session re-asks for a
     # file the first session was granted.

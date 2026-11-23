@@ -34,6 +34,7 @@ from sweave.engine.protocol import (
     validate_run_request,
 )
 from sweave.harness.base import AgentResult, harness_registry
+from sweave.runtime.serve_runner import ServeRunnerRegistry
 from sweave.runtime.specialist_runtime import (
     SCRATCH_DIR_MARKER,
     SCRATCH_PROMPT_LINE,
@@ -42,9 +43,7 @@ from sweave.runtime.specialist_runtime import (
     scratch_folder_for,
     scratch_permission_rules,
 )
-from sweave.runtime.serve_runner import ServeRunnerRegistry
 from sweave.runtime.specialist_store import Specialist
-
 
 # ---------------------------------------------------------------------------
 # Pure helpers: derivation, mkdir, rule shape

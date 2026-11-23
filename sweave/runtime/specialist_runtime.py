@@ -1385,6 +1385,13 @@ class SpecialistRuntime:
             # both paths): (a) the agent SEES where scratch never
             # asks; (b) the record and the enforcement cannot drift —
             # the same turn carries the map rules AND the text.
+            # Envelope note (B2 check): the turn envelope's
+            # ``permission_roots`` field records the human-declared
+            # ROOTS only — the envelope module deliberately does not
+            # mirror the runtime's rendered map (and ``envelope_facts``
+            # projects no roots at all), so the per-turn trace event
+            # here is the record of the derived scratch grant; nothing
+            # else writes it.
             if scratch_line:
                 prompt_text = (
                     prompt_text.rstrip()
