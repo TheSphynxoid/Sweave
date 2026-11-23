@@ -169,6 +169,16 @@ function validateRun(body) {
       return "bad:max_subfolders (must be an integer >= 0 when present)";
     }
   }
+  // A4 (HARNESS_HARDENING_PLAN): the repeated-command detector's
+  // threshold, an additive optional run field (max_subfolders
+  // precedent, no protocol bump). >= 2 (a threshold of 1 would ask on
+  // the first failing call); absent = the engine's evidenced default 5.
+  if (body.repeat_command_threshold !== undefined) {
+    const t = body.repeat_command_threshold;
+    if (typeof t !== "number" || !Number.isInteger(t) || t < 2) {
+      return "bad:repeat_command_threshold (must be an integer >= 2 when present)";
+    }
+  }
   return null;
 }
 

@@ -118,6 +118,89 @@ const EMPTY_STEP_RETRIES = 3;
 // `provider_idle_timeout_ms` (0 disables).
 const PROVIDER_IDLE_TIMEOUT_MS = 120000;
 
+// Repeated-command detector (HARNESS_HARDENING_PLAN A4, first slice of
+// the PLUGGABLES_PLAN reasoning-loop detector; nudge-only, NEVER a new
+// kill path — ruling 4). DEFAULT_REPEAT_THRESHOLD = 5, an evidenced
+// default (B2): byte-identical repeats are already the doom guard's
+// job (DOOM_REPEATS = 3 above) and never fired in the Step 3 #1
+// trace (5f08a13b8ba0 — 222 bash calls, max byte-identical run 1),
+// while 77 consecutive `timeout 35 node --test test/defer-join...`
+// probes (the doomed stretch) shared one command core under cosmetic
+// variation. 5 sits above the doom guard and matched that stretch;
+// a healthy stretch runs distinct probes. Override per run with
+// `repeat_command_threshold` (int >= 2, additive run field — the
+// max_subfolders precedent; no protocol bump).
+const DEFAULT_REPEAT_THRESHOLD = 5;
+
+/**
+ * Same command = normalized (pure, exported for tests). Lowercase;
+ * strip ALL leading "cd ... &&" / "cd ...;" prefixes (chained too);
+ * strip redirections ("> /tmp/x.log 2>&1", bare "2>&1", "2>file");
+ * collapse whitespace runs; trim. Deliberately NOT normalized away:
+ * the timeout wrapper and the --test-name-pattern flag — real
+ * variation stays distinct (a different pattern is a different
+ * probe; a different timeout value changes what ran).
+ */
+export function normalizeCommand(raw) {
+  let s = String(raw == null ? "" : raw).trim();
+  s = s.toLowerCase();
+  // Chained leading "cd <dir> &&" / "cd <dir>;" — repeatedly, so
+  // "cd a && cd b && cmd" strips both. [^;&|] keeps the match on one
+  // segment; the value itself may be quoted or bare.
+  for (;;) {
+    const m = /^cd\s+[^;&|]+?\s*(?:&&|;)\s*/.exec(s);
+    if (!m) break;
+    s = s.slice(m[0].length);
+  }
+  // Redirections: "2>&1", "2>file", ">>file", ">file", with or
+  // without a leading space. File descriptors other than 0/1/2 are
+  // out of scope (the models here never emit them).
+  s = s.replace(/2>&1/g, " ");
+  s = s.replace(/\d?>>?\s*\S+/g, " ");
+  // Whitespace runs + trim.
+  return s.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Same failure = the outcome fingerprint of ONE bash call (pure,
+ * exported for tests), from the tool result's own fields — never from
+ * output text. `settled` is the { ok, error, output } shape runBash
+ * resolves. "timed_out" (the engine's own kill) or "exit N" (read
+ * from the error text `bash: exit N: ...`). Success (exit 0) returns
+ * null and NEVER counts — a succeeding command is not a loop here
+ * (the doom guard owns identical-call success runs). Unknown outcome
+ * returns null too: a fingerprint we cannot name must not fire.
+ */
+export function bashOutcome(settled) {
+  if (!settled || typeof settled !== "object") return null;
+  if (settled.ok) return null; // exit 0 is never a loop
+  const err = String(settled.error == null ? "" : settled.error);
+  const timeout = /bash: timed out after\s+(\d+)ms/.exec(err);
+  if (timeout) return "timed_out";
+  const code = /bash: exit (-?\d+):/.exec(err);
+  if (code) return `exit ${Number(code[1])}`;
+  return null;
+}
+
+/**
+ * The repeat key for a settled bash call (pure, exported for tests):
+ * the normalized command + the outcome fingerprint. Same key twice in
+ * a row = the detector's pair. Either half missing (unnameable
+ * outcome) means "not a pair" — null.
+ */
+export function repeatKey(settled, rawCommand) {
+  const outcome = bashOutcome(settled);
+  if (!outcome) return null;
+  const cmd = normalizeCommand(rawCommand);
+  if (!cmd) return null;
+  return `${outcome}|${cmd}`;
+}
+
+// Internal aliases (call sites in runLoop's tool slot) — the exported
+// names above are the test-facing surface.
+const bashOutcomeFor = bashOutcome;
+const repeatKeyFor = repeatKey;
+
 function approxTokens(text) {
   if (!text) return 0;
   return Math.max(1, Math.floor(String(text).split(/\s+/).length * 4 / 3));
@@ -887,6 +970,58 @@ function mapPermissionResponse(response) {
   return "once";
 }
 
+/**
+ * The repeated-command ask (A4, ruling 4): AN ASK, NOT A KILL. One
+ * bounded per-turn question through the same engine-permission
+ * round-trip a permission gate uses (callEnginePermission: POST
+ * create + poll — never a held-open socket), options "Keep waiting" /
+ * "Stop it"; "always allow" must NOT appear (a loop is not a path
+ * grant — the answer is consumed here, never stored as an approval).
+ * Maps to the doom-guard reject shape: "Stop it" (or any non-keep /
+ * refused / lost ask — fail closed) ends the turn through the
+ * existing reject path; "Keep waiting" lets the loop continue.
+ */
+async function askRepeatCommand(execCtx, { agent, command, count, outcome, threshold }) {
+  const { emit, sweaveCtx } = execCtx;
+  const delegationId = sweaveCtx.delegationId;
+  if (!delegationId) return "reject"; // no delegation, no human: fail closed
+  const shown = String(command || "").slice(0, 200);
+  const outcomeText = outcome === "timed_out" ? "timed out" : outcome;
+  const question =
+    `Repeated command: agent '${agent}' has run the same command ${count} times ` +
+    `with the same outcome (${outcomeText}), over the repeat threshold of ${threshold}. ` +
+    `Command: ${shown}. Keep waiting or stop it?`;
+  emit({
+    event: "loop_repeat_asked",
+    command: shown,
+    count,
+    outcome,
+    threshold,
+  });
+  let response;
+  try {
+    response = await callEnginePermission(
+      {
+        delegationId,
+        question,
+        // No "always allow": a loop verdict is per-occurrence, never a
+        // standing grant.
+        options: ["Keep waiting", "Stop it"],
+        metadata: { kind: "loop_repeat", agent, command: shown, count, outcome, threshold },
+      },
+      execCtx.isAborted,
+      sweaveCtx.signal,
+    );
+  } catch (e) {
+    if (e && (e.code === "aborted" || e.name === "AbortError")) throw e;
+    return "reject";
+  }
+  const low = String(response || "").trim().toLowerCase();
+  const answer = low.includes("stop") ? "stop" : low.includes("keep") ? "keep" : "stop";
+  emit({ event: "loop_repeat_answered", answer });
+  return answer;
+}
+
 const SWEAVE_TOOL_NAMES = new Set([
   "defer", "list_specialists", "ask_human", "escalate", "hand_off", "report_back",
 ]);
@@ -973,6 +1108,14 @@ export async function runLoop(loopCtx) {
   // (compaction triggers read this, never the sum).
   let maxIn = 0;
   let lastRepeat = { key: "", count: 0 };
+  // Repeated-command detector state (A4): the CONSECUTIVE same
+  // (normalized command + outcome) streak for bash calls only, plus
+  // the fire-once latch per key. Per-turn by construction (local).
+  const repeatThreshold = Number.isInteger(body.repeat_command_threshold) && body.repeat_command_threshold >= 2
+    ? body.repeat_command_threshold
+    : DEFAULT_REPEAT_THRESHOLD;
+  let bashRepeat = { key: null, count: 0, command: "", outcome: "" };
+  const repeatFired = new Set();
   let finalText = "";
   let iterations = 0;
   // Trip state (2026-09-14 rework): role-aware ceiling +
@@ -1301,11 +1444,13 @@ export async function runLoop(loopCtx) {
         allowExternal = true;
       }
       const tree = worktreeKey(absPath || cwd, cwd, treeCache);
+      const isBash = call.name === "bash";
       slots.push({
         callId,
         name: call.name,
         access: toolAccess(call.name),
         tree,
+        isBash,
         run: async () => {
           const runExec = () => execToolFn(call.name, call.args || {}, { cwd, session, signal, saveSession, allowOutside: allowExternal }, callId);
           // No blind work: an abort during a tool settles the turn now —
@@ -1329,6 +1474,21 @@ export async function runLoop(loopCtx) {
           const errText = settled.partial ? `${settled.error}\nPartial output:\n${settled.partial}` : settled.error;
           noteToolError(errText);
           emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: errText, ...toolStateExtra(call.name, call.args, settled) } });
+          if (isBash) {
+            // A4 (nudge-only, asked at the step boundary — never
+            // mid-step): remember the settled bash outcome; the ask
+            // fires after the whole step's runs settle.
+            const rkey = repeatKeyFor(settled, (call.args || {}).command);
+            if (rkey) {
+              if (bashRepeat.key === rkey) bashRepeat.count += 1;
+              // The ask names the NORMALIZED command (cosmetic
+              // variation — cd prefix, log file — stripped; the brief's
+              // ~200-char truncation).
+              else bashRepeat = { key: rkey, count: 1, command: normalizeCommand((call.args || {}).command), outcome: bashOutcomeFor(settled) || "" };
+            } else {
+              bashRepeat = { key: null, count: 0, command: "", outcome: "" };
+            }
+          }
           return errText;
         },
       });
@@ -1377,6 +1537,11 @@ export async function runLoop(loopCtx) {
     // Burst rule (2026-09-15): only a tight burst trips — slow
     // accumulations are flailing, not stuckness, and belong to the
     // volume trip + the supervisor's human surface.
+    // ORDER (A4): the repeated-command ask runs BEFORE the
+    // stuckness/volume trips — a 5-failure streak is ALSO a
+    // no_progress burst (NO_PROGRESS_LIMIT = 5), and the nudge must
+    // win: it is the more specific question, and tripping first
+    // would make the detector unreachable exactly where it matters.
     if (iterSuccess > 0) {
       noProgressStreak = 0;
       streakStart = 0;
@@ -1385,6 +1550,41 @@ export async function runLoop(loopCtx) {
       noProgressStreak += 1;
     }
     if (iterSuccess === 0) failedIters += 1;
+    // Repeated-command detector (A4): the ask fires at the STEP
+    // BOUNDARY (never mid-step, never inside a tool), ONCE per key
+    // per turn — a keep must not re-ask on every further repeat; the
+    // human already answered for this exact loop. "Stop it" ends the
+    // turn through the doom-guard reject shape (typed error, the
+    // failed tool entry already journaled); "Keep waiting" continues.
+    if (
+      bashRepeat.key &&
+      bashRepeat.count >= repeatThreshold &&
+      !repeatFired.has(bashRepeat.key)
+    ) {
+      repeatFired.add(bashRepeat.key);
+      const verdict = await askRepeatCommand(execCtxBase, {
+        agent: body.role === "orchestrator" ? "orchestrator" : (body.delegation_id || "specialist"),
+        command: bashRepeat.command,
+        count: bashRepeat.count,
+        outcome: bashRepeat.outcome,
+        threshold: repeatThreshold,
+      });
+      if (verdict === "stop") {
+        const errText = `rejected: repeated_command — the same command ran ${bashRepeat.count}x with the same outcome (${bashRepeat.outcome}) and the human stopped it. Try a different approach: read the target first, narrow the scope, or pick another tool`;
+        noteToolError(errText);
+        emit(handoffPayload("repeated_command"));
+        throw Object.assign(
+          new Error(`${errText} (the last result stands)`),
+          { code: "repeated_command" },
+        );
+      }
+      // Keep: buy the loop a clean fuse re-arm for the next window
+      // (same rule the answered-permission re-arm uses below) so the
+      // human's "keep waiting" is not cut off by the 5-failure burst
+      // the very next iteration.
+      noProgressStreak = 0;
+      streakStart = 0;
+    }
     if (
       noProgressStreak >= NO_PROGRESS_LIMIT &&
       now() - streakStart <= NO_PROGRESS_BURST_SECONDS * 1000
