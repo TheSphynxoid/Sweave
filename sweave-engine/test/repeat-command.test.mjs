@@ -1,19 +1,31 @@
 /**
  * Repeated-command detector (HARNESS_HARDENING_PLAN A4 — first slice
- * of the PLUGGABLES_PLAN reasoning-loop detector; nudge-only, ruling 4).
+ * of the PLUGGABLES_PLAN reasoning-loop detector; nudge-only, ruling 4;
+ * outcome-inclusive per user ruling B, 2026-11-23).
  *
- * Question: does a doomed run of the same normalized command with the
- * same outcome ASK a human (keep/stop) instead of burning the window?
- * Owner: runLoop's per-turn bash tracker + the pure helpers in
- * src/loop.js (normalizeCommand, bashOutcome, repeatKey). The ask goes
- * through callEnginePermission (the permission round-trip — an ask,
- * never a kill); "Stop it" ends the turn via the doom-guard reject
- * shape, "Keep waiting" continues.
+ * Question: does a doomed run of the same normalized command core —
+ * WHATEVER the tool reported, success included — ASK a human
+ * (keep/stop) instead of burning the window? Owner: runLoop's
+ * per-turn bash tracker + the pure helpers in src/loop.js
+ * (normalizeCommand, bashOutcome, repeatKey). The ask goes through
+ * callEnginePermission (the permission round-trip — an ask, never a
+ * kill); "Stop it" ends the turn via the doom-guard reject shape,
+ * "Keep waiting" continues.
  *
- * Acceptance fixture (a): synthetic, generated here — mirrors the
- * Step 3 #1 doomed stretch (5f08a13b8ba0): the SAME command core with
- * cosmetic variation (different cd prefix / log file), same outcome.
- * Real trace content is never committed; the shape is all this needs.
+ * WHY outcome-inclusive: the Step 3 #1 doomed stretch (trace
+ * 5f08a13b8ba0) was 77 consecutive same-core probes the TOOL reported
+ * as success — each a `;`-chain ending `echo "exit=$?"`, so the chain
+ * exited 0 while the wrapped test was what timed out. A failure-keyed
+ * detector cannot see exactly the run A4 exists for ("nobody was told
+ * it was stuck"). "ok" is a bucket, not an exemption.
+ *
+ * Acceptance fixture (a): CUT FROM THE REAL TRACE (user-ruled) —
+ * test/fixtures/step3-repeat-cut.json holds the tool.started +
+ * tool.completed events of 6 consecutive doomed-stretch bash probes
+ * (raw indices 10673-10695) with the interleaved write that sits
+ * between two of them (it must NOT reset the streak). The test
+ * replays the cut's (command, tool-reported outcome) pairs through
+ * drive() via a fake exec; no other trace content is committed.
  *
  * Hermetic: one loopback stub serves BOTH the provider steps and the
  * Sweave API (the defer-join.test.mjs shape). Stub handlers drain
@@ -25,7 +37,8 @@ import { test } from "node:test";
 import http from "node:http";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { SessionStore } from "../src/sessions.js";
 import { runLoop, normalizeCommand, bashOutcome, repeatKey } from "../src/loop.js";
 
@@ -150,28 +163,30 @@ const bashCall = (command, id) => ["bash", { command }, id];
 
 /** The doomed stretch as a provider script: `n` steps, each one bash
  *  call of the same command core under cosmetic variation (cd prefix
- *  + log file), then a final "done" text step. Each call fails with
- *  the SAME outcome. variant "patterns" varies the --test-name-pattern
- *  value instead — genuinely different probes under (d). */
+ *  + log file), then a final "done" text step. variant "patterns"
+ *  varies the --test-name-pattern value instead — genuinely different
+ *  probes under (d); variant "fixed" keeps identical args; variant
+ *  "tails" varies only the `;`-tail (the head and pattern value stay —
+ *  the same-core case the real stretch exhibits). */
 function doomedSteps(n, { variant = "logs", tool = "bash" } = {}) {
   const steps = [];
   for (let i = 0; i < n; i += 1) {
-    const name = variant === "patterns" && i > 0 ? tool : tool;
     const call =
       variant === "logs"
-        ? [name, { command: `cd /worktrees/some-task && timeout 35 node --test test/defer-join.test.mjs > /tmp/log${i}.log 2>&1` }, `c${i}`]
+        ? [tool, { command: `cd /worktrees/some-task && timeout 35 node --test test/defer-join.test.mjs > /tmp/log${i}.log 2>&1` }, `c${i}`]
         : variant === "patterns"
-          ? [name, { command: `cd /worktrees/some-task && timeout 35 node --test --test-name-pattern="case ${i}" test/defer-join.test.mjs` }, `c${i}`]
-          : [name, { command: `cd /worktrees/fixed && timeout 35 node --test test/defer-join.test.mjs` }, `c${i}`];
-    void name;
+          ? [tool, { command: `cd /worktrees/some-task && timeout 35 node --test --test-name-pattern="case ${i}" test/defer-join.test.mjs` }, `c${i}`]
+          : variant === "tails"
+            ? [tool, { command: `cd /worktrees/some-task && timeout 35 node --test test/defer-join.test.mjs > /tmp/t${i}.log 2>&1; echo "exit=$?"; grep tests /tmp/t${i}.log | head -3` }, `c${i}`]
+            : [tool, { command: `cd /worktrees/fixed && timeout 35 node --test test/defer-join.test.mjs` }, `c${i}`];
     steps.push((res) => sse(res, [multiCall([call])]));
   }
   steps.push((res) => sse(res, [text("giving up")]));
   return steps;
 }
 
-/** A fake executor: every bash call settles with the given failure
- *  shape (or success). Returns the executor and the commands seen. */
+/** A fake executor: every bash call settles with the given shape
+ *  (success or a named failure). Returns the commands seen. */
 function fakeExec({ errorText, ok = false, output = "all green" } = {}) {
   const commands = [];
   const exec = async (name, args) => {
@@ -183,81 +198,166 @@ function fakeExec({ errorText, ok = false, output = "all green" } = {}) {
   return { exec, commands };
 }
 
+/** Read the committed trace cut (the acceptance fixture). */
+async function loadCut() {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const raw = await fs.readFile(join(here, "fixtures", "step3-repeat-cut.json"), "utf8");
+  const arr = JSON.parse(raw);
+  // Entry 0 is the provenance header; the rest are the raw trace events.
+  return arr.slice(1);
+}
+
+/** Map a cut event's tool-reported outcome to a settled shape (the
+ *  mapping the fake exec uses to replay the real trace): state.exit 0
+ *  => success; state.exit N != 0 => `bash: exit N`; a completed event
+ *  with no exit field but an error => mapped from the error text. */
+function settledOf(ev) {
+  const st = ev?.state || {};
+  const exit = st.exit;
+  if (typeof exit === "number" && exit !== 0) return { ok: false, error: `bash: exit ${exit}: (from trace)` };
+  if (typeof exit === "number" && exit === 0) return { ok: true, output: st.output || "" };
+  const err = typeof st.error === "string" ? st.error : "";
+  return { ok: false, error: err || "unknown failure (from trace)" };
+}
+
 // ---------------------------------------------------------------------------
-// Pure helpers (the normalization contract, design points 1-2)
+// Pure helpers (the normalization + OUTCOME-INCLUSIVE bucket contract)
 // ---------------------------------------------------------------------------
 
-test("normalizeCommand: case, cd prefixes (chained), redirections, whitespace", () => {
+test("normalizeCommand: case, cd prefixes (chained), redirections, `;` tail, pattern value", () => {
   assert.equal(
     normalizeCommand("  CD /c/Users/x && node --test test/a.test.mjs > /tmp/x.log 2>&1; echo done "),
-    "node --test test/a.test.mjs ; echo done",
+    "node --test test/a.test.mjs",
   );
   assert.equal(normalizeCommand("cd a; cd b && pwd 2>&1"), "pwd");
   assert.equal(normalizeCommand("node --test x 2>/dev/null"), "node --test x");
-  // Real variation stays distinct: pattern values and timeouts differ.
-  assert.notEqual(
+  // The `;` tail is how the probe READ its result, not what ran.
+  assert.equal(
+    normalizeCommand('timeout 35 node --test x.mjs > /tmp/a.log 2>&1; echo "exit=$?"; grep tests /tmp/a.log | head -3'),
+    "timeout 35 node --test x.mjs",
+  );
+  // The pattern VALUE is the doomed stretch's own variation; the flag stays.
+  assert.equal(
     normalizeCommand('timeout 35 node --test --test-name-pattern="a" test/x.mjs'),
     normalizeCommand('timeout 35 node --test --test-name-pattern="b" test/x.mjs'),
   );
+  // A pipeline is one command (no segment break), and a different
+  // timeout value is a genuinely different probe.
   assert.notEqual(
     normalizeCommand("timeout 20 node --test test/x.mjs"),
     normalizeCommand("timeout 35 node --test test/x.mjs"),
   );
+  assert.equal(
+    normalizeCommand("node --test x.mjs 2>&1 | tail -30"),
+    "node --test x.mjs | tail -30",
+  );
 });
 
-test("bashOutcome: timed_out / exit N; success and unknown never fingerprint", () => {
+test("bashOutcome: every real call lands in a bucket (ok counts too)", () => {
+  assert.equal(bashOutcome({ ok: true, output: "exit 1 in text" }), "ok");
   assert.equal(bashOutcome({ ok: false, error: "bash: timed out after 90000ms (partial output kept)" }), "timed_out");
   assert.equal(bashOutcome({ ok: false, error: "bash: exit 1: boom" }), "exit 1");
-  assert.equal(bashOutcome({ ok: true, output: "exit 1 in text" }), null);
-  assert.equal(bashOutcome({ ok: false, error: "rejected: bash heredocs (<<) are not executed" }), null);
+  // Unparseable failure: still a loop (a rejection loop is a loop).
+  assert.equal(bashOutcome({ ok: false, error: "rejected: bash heredocs (<<) are not executed" }), "failed");
+  assert.equal(bashOutcome({ ok: false }), "failed");
+  // Only a missing result is not a pair.
   assert.equal(bashOutcome(null), null);
 });
 
-test("repeatKey: same normalized command + outcome pairs; either half missing = null", () => {
+test("repeatKey: normalized core + bucket; a different bucket is a different key", () => {
   const cmd = "CD /w && timeout 35 node --test test/a.test.mjs > /tmp/l3.log 2>&1";
   const k1 = repeatKey({ ok: false, error: "bash: exit 124: x" }, cmd);
   const k2 = repeatKey(
     { ok: false, error: "bash: exit 124: x" },
-    "cd /w && timeout 35 node --test test/a.test.mjs 2>&1 > /tmp/other.log",
+    "cd /w && timeout 35 node --test test/a.test.mjs 2>&1 > /tmp/other.log; echo done",
   );
   assert.equal(k1, k2);
   assert.ok(k1.startsWith("exit 124|"));
-  assert.equal(repeatKey({ ok: true }, cmd), null);
+  // The `; echo done` tail is stripped (head-segment core), and the
+  // redirection order does not matter.
+  assert.equal(k1, "exit 124|timeout 35 node --test test/a.test.mjs");
+  assert.equal(repeatKey({ ok: true }, cmd), `ok|timeout 35 node --test test/a.test.mjs`);
+  // ok vs exit 1 on the SAME command: different keys (different buckets).
+  assert.notEqual(
+    repeatKey({ ok: true }, "node --test x.mjs"),
+    repeatKey({ ok: false, error: "bash: exit 1: x" }, "node --test x.mjs"),
+  );
+  assert.equal(repeatKey(null, "node --test x.mjs"), null);
 });
 
 // ---------------------------------------------------------------------------
-// (a) Acceptance fixture: 5 same-core failing bash calls -> ONE ask
+// (a) Acceptance: the REAL trace cut replays -> one ask, outcome "ok"
 // ---------------------------------------------------------------------------
 
-test("acceptance: 5 same normalized commands, same outcome -> one ask naming command, count 5, outcome", async () => {
-  const fx = fakeExec({ errorText: "bash: exit 1: nope" });
+test("acceptance: the Step 3 trace cut (6 doomed probes, tool-reported ok) asks once with outcome 'ok'", async () => {
+  const cut = await loadCut();
+  // Sanity on the cut itself: 6 bash probes of the doomed core, all
+  // tool-reported exit 0, sharing ONE normalized core (the head
+  // segment with the pattern value masked).
+  const bashEvents = cut.filter((e) => e.tool === "bash");
+  const started = bashEvents.filter((e) => e.event === "tool.started");
+  assert.equal(started.length, 6, `bash probes in the cut: ${started.length}`);
+  for (const e of bashEvents.filter((e) => e.event === "tool.completed")) {
+    assert.equal(e.state.exit, 0, "the cut's probes are tool-reported success");
+  }
+  const core = normalizeCommand(started[0].state.input.command);
+  assert.equal(core, "timeout 35 node --test --test-name-pattern=* test/defer-join.test.mjs", core);
+  for (const e of started) {
+    assert.equal(normalizeCommand(e.state.input.command), core, "same normalized core across the cut");
+  }
+  // The cut's probes really are pattern/log/tail variants of one probe.
+  assert.ok(
+    new Set(started.map((e) => e.state.input.command)).size >= 5,
+    "the raw commands vary (pattern value, log file, tail) while the core holds",
+  );
+
+  // Replay the cut's (command, tool-reported outcome) pairs through the
+  // loop: the fake exec mirrors each event's tool-reported outcome.
+  const outcomes = bashEvents
+    .filter((e) => e.event === "tool.completed")
+    .map((e) => settledOf(e));
+  const commands = started.map((e) => e.state.input.command);
+  const commandsRun = [];
+  const steps = commands.map((cmd, k) =>
+    ((res) => sse(res, [multiCall([bashCall(cmd, `c${k}`)])])),
+  );
+  steps.push((res) => sse(res, [text("giving up")]));
   const { out, events, seen } = await drive({
-    steps: doomedSteps(5, { variant: "logs" }),
-    executeTool: fx.exec,
+    steps,
+    executeTool: async (name, args) => {
+      if (name !== "bash") return { ok: true, output: "wrote it" };
+      const settled = outcomes[commandsRun.length] || { ok: true, output: "" };
+      commandsRun.push(String((args || {}).command || ""));
+      return settled;
+    },
   });
+  // The replay really ran all six probes in cut order.
+  assert.deepEqual(commandsRun, commands);
   assert.equal(out.e, undefined, String(out.e));
   const asked = events.filter((e) => e.event === "loop_repeat_asked");
   assert.equal(asked.length, 1, JSON.stringify(events.map((e) => e.event)));
-  assert.equal(asked[0].count, 5);
-  assert.equal(asked[0].outcome, "exit 1");
+  assert.equal(asked[0].count, 5, "fires at the threshold on the 5th same-core probe");
+  assert.equal(asked[0].outcome, "ok");
   assert.equal(asked[0].threshold, 5);
-  assert.ok(asked[0].command.includes("node --test test/defer-join.test.mjs"), asked[0].command);
-  assert.ok(!asked[0].command.includes("cd /worktrees"), "the ask names the normalized command, not the cd prefix");
-  // The question names agent + command + count + outcome (the ask body).
+  assert.equal(asked[0].command, "timeout 35 node --test --test-name-pattern=* test/defer-join.test.mjs");
+  assert.ok(!asked[0].command.includes("cd /c/users/user"), "the ask names the normalized core, not the cd prefix");
+  assert.ok(!asked[0].command.includes("echo"), "the ask names the head segment, not the echo/grep tail");
+  // The question names agent + command + count + the honest outcome.
   const askPost = seen.find((s) => s.url === "/api/engine/permission");
   assert.ok(askPost, "no engine-permission POST");
   assert.deepEqual(askPost.body.options, ["Keep waiting", "Stop it"]);
   assert.ok(!JSON.stringify(askPost.body).toLowerCase().includes("always allow"), "the ask must not offer always-allow");
   assert.match(askPost.body.question, /same command 5 times/);
-  assert.match(askPost.body.question, /exit 1/);
-  assert.match(askPost.body.question, /node --test test\/defer-join\.test\.mjs/);
+  assert.match(askPost.body.question, /reported success/);
+  assert.match(askPost.body.question, /node --test --test-name-pattern=\* test\/defer-join\.test\.mjs/);
   assert.equal(askPost.body.metadata.kind, "loop_repeat");
+  assert.equal(askPost.body.metadata.outcome, "ok");
   // The stub answered "Keep waiting": the loop continued and finished.
   assert.equal(out.r.output, "giving up");
 });
 
 test("the ask fires once per turn even when the streak continues past it", async () => {
-  const fx = fakeExec({ errorText: "bash: exit 1: nope" });
+  const fx = fakeExec({ ok: true });
   const { events } = await drive({
     steps: doomedSteps(9, { variant: "logs" }),
     executeTool: fx.exec,
@@ -265,23 +365,58 @@ test("the ask fires once per turn even when the streak continues past it", async
   const asked = events.filter((e) => e.event === "loop_repeat_asked");
   assert.equal(asked.length, 1, "one ask per key per turn");
   assert.equal(asked[0].count, 5);
+  assert.equal(asked[0].outcome, "ok");
   const answered = events.filter((e) => e.event === "loop_repeat_answered");
   assert.deepEqual(answered.map((e) => e.answer), ["keep"]);
 });
 
 // ---------------------------------------------------------------------------
-// (b) success never loops, (c) different outcomes, (d) different commands
+// (b) success now FIRES (the masked loop); distinct successes never do
 // ---------------------------------------------------------------------------
 
-test("(b) the same command succeeding 5x never fires", async () => {
+test("(b) the same command tool-reported success 5x FIRES, and the question says 'reported success'", async () => {
   const fx = fakeExec({ ok: true });
   const { events, seen } = await drive({
-    steps: doomedSteps(5, { variant: "fixed" }),
+    // "tails": same core (head segment), distinct args — identical
+    // args would trip the doom guard at 3 and pre-empt this ask.
+    steps: doomedSteps(5, { variant: "tails" }),
     executeTool: fx.exec,
   });
-  assert.equal(events.filter((e) => e.event === "loop_repeat_asked").length, 0);
-  assert.equal(seen.filter((s) => s.url === "/api/engine/permission").length, 0);
+  const asked = events.filter((e) => e.event === "loop_repeat_asked");
+  assert.equal(asked.length, 1, JSON.stringify(events.map((e) => e.event)));
+  assert.equal(asked[0].outcome, "ok");
+  assert.equal(asked[0].count, 5);
+  const askPost = seen.find((s) => s.url === "/api/engine/permission");
+  assert.ok(askPost, "no engine-permission POST");
+  // The human must see the loop masked as success.
+  assert.match(askPost.body.question, /reported success/);
+  assert.equal(askPost.body.metadata.outcome, "ok");
 });
+
+test("(b) distinct successful commands (a healthy stretch) never fire", async () => {
+  // Five genuinely different probe heads (different test files), all
+  // tool-reported success: the healthy shape. Note the pattern VALUE
+  // is masked, so pattern-only variation is NOT distinct anymore —
+  // the head itself must differ.
+  const cmds = [
+    "cd /w && timeout 35 node --test test/a.test.mjs > /tmp/a.log 2>&1",
+    "cd /w && timeout 35 node --test test/b.test.mjs > /tmp/b.log 2>&1",
+    "cd /w && timeout 20 node --test test/c.test.mjs > /tmp/c.log 2>&1",
+    "cd /w && timeout 35 node --input-type=module -e 'await import(\'./test/d.test.mjs\')'",
+    "cd /w && git status --short > /tmp/gs.log 2>&1",
+  ];
+  const steps = cmds.map((cmd, k) => ((res) => sse(res, [multiCall([bashCall(cmd, `c${k}`)])])));
+  steps.push((res) => sse(res, [text("done with the sweep")]));
+  const { events } = await drive({
+    steps,
+    executeTool: async () => ({ ok: true, output: "fine" }),
+  });
+  assert.equal(events.filter((e) => e.event === "loop_repeat_asked").length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// (c) a changed bucket breaks the streak; (d) different commands never do
+// ---------------------------------------------------------------------------
 
 test("(c) the same command failing in different ways (exit 1, 124, 1) never fires", async () => {
   const outcomes = ["bash: exit 1: a", "bash: exit 124: a", "bash: exit 1: a"];
@@ -290,6 +425,7 @@ test("(c) the same command failing in different ways (exit 1, 124, 1) never fire
     if (name !== "bash") return { ok: true, output: "out" };
     const err = outcomes[Math.min(i, outcomes.length - 1)];
     i += 1;
+    void args;
     return { ok: false, error: err };
   };
   const { events } = await drive({
@@ -299,18 +435,52 @@ test("(c) the same command failing in different ways (exit 1, 124, 1) never fire
   assert.equal(events.filter((e) => e.event === "loop_repeat_asked").length, 0);
 });
 
-test("(d) the same failure but genuinely different commands (pattern varies) never fires", async () => {
-  const fx = fakeExec({ errorText: "bash: exit 1: nope" });
+test("(c) outcomes changing (ok, exit 1, ok) never fire — the streak is same core + SAME bucket", async () => {
+  const shapes = [
+    { ok: true, output: "fine" },
+    { ok: false, error: "bash: exit 1: nope" },
+    { ok: true, output: "fine again" },
+  ];
+  let i = 0;
+  const exec = async (name, args) => {
+    if (name !== "bash") return { ok: true, output: "out" };
+    const s = shapes[Math.min(i, shapes.length - 1)];
+    i += 1;
+    void args;
+    return s;
+  };
   const { events } = await drive({
-    steps: doomedSteps(6, { variant: "patterns" }),
-    executeTool: fx.exec,
+    steps: doomedSteps(3, { variant: "fixed" }),
+    executeTool: exec,
   });
   assert.equal(events.filter((e) => e.event === "loop_repeat_asked").length, 0);
-  // NO_PROGRESS_LIMIT = 5 ends the turn after 5 failed iterations
-  // (the volume trip outranks further probing), so exactly 5 bash
-  // calls run here — the assert proves none of them looped.
-  assert.equal(fx.commands.length, 5, `bash calls seen: ${fx.commands.length}`);
-  assert.notEqual(normalizeCommand(fx.commands[0]), normalizeCommand(fx.commands[1]));
+});
+
+test("(d) the same failure but genuinely different commands (different test files) never fires", async () => {
+  // The pattern VALUE is masked now (the doomed stretch's own
+  // variation), so genuinely different commands need genuinely
+  // different heads: five different test files, one failing outcome.
+  const cmds = [
+    "cd /w && timeout 35 node --test test/a.test.mjs > /tmp/a.log 2>&1",
+    "cd /w && timeout 35 node --test test/b.test.mjs > /tmp/b.log 2>&1",
+    "cd /w && timeout 35 node --test test/c.test.mjs > /tmp/c.log 2>&1",
+    "cd /w && timeout 35 node --test test/d.test.mjs > /tmp/d.log 2>&1",
+    "cd /w && timeout 35 node --test test/e.test.mjs > /tmp/e.log 2>&1",
+  ];
+  const steps = cmds.map((cmd, k) => ((res) => sse(res, [multiCall([bashCall(cmd, `c${k}`)])])));
+  steps.push((res) => sse(res, [text("giving up")]));
+  const seen = [];
+  const { events } = await drive({
+    steps,
+    executeTool: async (name, args) => {
+      if (name !== "bash") return { ok: true, output: "out" };
+      seen.push(String((args || {}).command || ""));
+      return { ok: false, error: "bash: exit 1: nope" };
+    },
+  });
+  assert.equal(events.filter((e) => e.event === "loop_repeat_asked").length, 0);
+  assert.equal(seen.length, 5, `bash calls seen: ${seen.length}`);
+  assert.notEqual(normalizeCommand(seen[0]), normalizeCommand(seen[1]));
 });
 
 // ---------------------------------------------------------------------------
@@ -376,4 +546,31 @@ test("(f) asked + answered ride the emitted stream in order", async () => {
   const bi = names.indexOf("loop_repeat_answered");
   assert.ok(ai !== -1 && bi !== -1, `missing events: ${names.join(",")}`);
   assert.ok(ai < bi, "asked must precede answered");
+});
+
+// ---------------------------------------------------------------------------
+// The interleaved-non-bash rule, pinned directly (the doomed stretch
+// interleaved edits between probes; the fixture carries one write)
+// ---------------------------------------------------------------------------
+
+test("an edit between two same-core probes does NOT reset the streak", async () => {
+  const fx = fakeExec({ ok: true });
+  // bash, bash, edit, bash, bash, bash -> fires at the 5th BASH call.
+  const steps = [
+    (res) => sse(res, [multiCall([bashCall("cd /w && timeout 35 node --test test/x.mjs > /tmp/a.log 2>&1", "c0")])]),
+    (res) => sse(res, [multiCall([bashCall("cd /w && timeout 35 node --test test/x.mjs > /tmp/b.log 2>&1", "c1")])]),
+    (res) => sse(res, [multiCall([["edit", { filePath: "notes.md", oldString: "a", newString: "b" }, "e1"]])]),
+    (res) => sse(res, [multiCall([bashCall("cd /w && timeout 35 node --test test/x.mjs > /tmp/c.log 2>&1", "c2")])]),
+    (res) => sse(res, [multiCall([bashCall("cd /w && timeout 35 node --test test/x.mjs > /tmp/d.log 2>&1", "c3")])]),
+    (res) => sse(res, [multiCall([bashCall("cd /w && timeout 35 node --test test/x.mjs > /tmp/e.log 2>&1", "c4")])]),
+    (res) => sse(res, [text("giving up")]),
+  ];
+  const { events } = await drive({
+    steps,
+    executeTool: async (name) => (name === "edit" ? { ok: true, output: "edited" } : { ok: true, output: "green" }),
+  });
+  const asked = events.filter((e) => e.event === "loop_repeat_asked");
+  assert.equal(asked.length, 1, JSON.stringify(events.map((e) => e.event)));
+  assert.equal(asked[0].count, 5, "the edit did not count and did not reset the streak");
+  assert.equal(asked[0].outcome, "ok");
 });

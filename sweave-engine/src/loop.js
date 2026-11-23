@@ -130,16 +130,32 @@ const PROVIDER_IDLE_TIMEOUT_MS = 120000;
 // a healthy stretch runs distinct probes. Override per run with
 // `repeat_command_threshold` (int >= 2, additive run field — the
 // max_subfolders precedent; no protocol bump).
+// OUTCOME-INCLUSIVE (user ruling B, 2026-11-23): the key counts
+// WHATEVER the tool reported, success included. That trace's doomed
+// stretch is exactly the shape a failure-keyed detector cannot see:
+// each probe was a `;`-chain ending `echo "exit=$?"`, so the chain
+// exited 0 and the TOOL reported success while the wrapped test was
+// the thing timing out — 77 same-core probes and nobody was told it
+// was stuck. "ok" is a bucket, not an exemption. The core itself is
+// the HEAD segment with the pattern value masked, so those 77 probes
+// key the same (the committed cut pins 6 of them).
 const DEFAULT_REPEAT_THRESHOLD = 5;
 
 /**
  * Same command = normalized (pure, exported for tests). Lowercase;
  * strip ALL leading "cd ... &&" / "cd ...;" prefixes (chained too);
- * strip redirections ("> /tmp/x.log 2>&1", bare "2>&1", "2>file");
- * collapse whitespace runs; trim. Deliberately NOT normalized away:
- * the timeout wrapper and the --test-name-pattern flag — real
- * variation stays distinct (a different pattern is a different
- * probe; a different timeout value changes what ran).
+ * keep only the HEAD segment (everything before the first `;` — the
+ * echo/grep tail is the probe reading its own log, not the command;
+ * this runs BEFORE the redirection strip, whose filename token would
+ * otherwise swallow the `;`); strip redirections ("> /tmp/x.log
+ * 2>&1", bare "2>&1", "2>file"); mask the --test-name-pattern VALUE
+ * (re-cutting the grep to find the failing test is the loop's own
+ * flailing, not a new command — the doomed stretch varied exactly
+ * that); collapse whitespace runs; trim. Deliberately NOT normalized
+ * away: the timeout wrapper (a different timeout is a different probe
+ * — the dbg-noop probe at timeout 15 genuinely differs) and the flag
+ * shape itself. A pipeline (`|`) is NOT a segment break: `a | b` is
+ * one command.
  */
 export function normalizeCommand(raw) {
   let s = String(raw == null ? "" : raw).trim();
@@ -152,41 +168,58 @@ export function normalizeCommand(raw) {
     if (!m) break;
     s = s.slice(m[0].length);
   }
+  // The `;`-chain tail (echo "exit=$?", the grep of the log, the head)
+  // is how the probe READ its result — not what ran. Everything after
+  // the first `;` is dropped BEFORE redirections are stripped (their
+  // filename token would eat the `;`); `&&` and `|` never split.
+  const semi = s.indexOf(";");
+  if (semi !== -1) s = s.slice(0, semi);
   // Redirections: "2>&1", "2>file", ">>file", ">file", with or
   // without a leading space. File descriptors other than 0/1/2 are
   // out of scope (the models here never emit them).
   s = s.replace(/2>&1/g, " ");
   s = s.replace(/\d?>>?\s*\S+/g, " ");
+  // The --test-name-pattern VALUE: re-cutting the grep to find the
+  // failing test is the doomed stretch's own variation (77 probes,
+  // one core). The flag stays; the value is masked.
+  s = s.replace(/--test-name-pattern=(?:"[^"]*"|\S+)/g, "--test-name-pattern=*");
   // Whitespace runs + trim.
   return s.replace(/\s+/g, " ").trim();
 }
 
 /**
- * Same failure = the outcome fingerprint of ONE bash call (pure,
- * exported for tests), from the tool result's own fields — never from
- * output text. `settled` is the { ok, error, output } shape runBash
- * resolves. "timed_out" (the engine's own kill) or "exit N" (read
- * from the error text `bash: exit N: ...`). Success (exit 0) returns
- * null and NEVER counts — a succeeding command is not a loop here
- * (the doom guard owns identical-call success runs). Unknown outcome
- * returns null too: a fingerprint we cannot name must not fire.
+ * The outcome bucket of ONE bash call (pure, exported for tests), from
+ * the tool result's own fields — never from output text. `settled` is
+ * the { ok, error, output } shape runBash resolves.
+ * - "ok"        settled.ok true (the tool reported success — a bucket
+ *               like any other, NOT an exemption: the Step 3 #1 doomed
+ *               stretch was tool-reported success, masked by the
+ *               `; echo "exit=$?"` chain);
+ * - "timed_out" the engine's own kill (`bash: timed out after Nms`);
+ * - "exit N"    a named non-zero exit (`bash: exit N: ...`);
+ * - "failed"    ok:false with an unparseable error — still a loop
+ *               (a rejection loop is a loop).
+ * Only a non-object settled (a missing result) returns null, so every
+ * real call lands in a bucket and can count.
  */
 export function bashOutcome(settled) {
   if (!settled || typeof settled !== "object") return null;
-  if (settled.ok) return null; // exit 0 is never a loop
+  if (settled.ok) return "ok";
   const err = String(settled.error == null ? "" : settled.error);
   const timeout = /bash: timed out after\s+(\d+)ms/.exec(err);
   if (timeout) return "timed_out";
   const code = /bash: exit (-?\d+):/.exec(err);
   if (code) return `exit ${Number(code[1])}`;
-  return null;
+  return "failed";
 }
 
 /**
  * The repeat key for a settled bash call (pure, exported for tests):
- * the normalized command + the outcome fingerprint. Same key twice in
- * a row = the detector's pair. Either half missing (unnameable
- * outcome) means "not a pair" — null.
+ * the normalized command + the outcome bucket. Consecutive same keys
+ * = the detector's streak; a different bucket (ok -> exit 1 -> ok) or
+ * a different normalized core breaks it. Only a non-object settled or
+ * a command that normalizes to nothing returns null (not a pair) —
+ * every real call counts.
  */
 export function repeatKey(settled, rawCommand) {
   const outcome = bashOutcome(settled);
@@ -986,10 +1019,19 @@ async function askRepeatCommand(execCtx, { agent, command, count, outcome, thres
   const delegationId = sweaveCtx.delegationId;
   if (!delegationId) return "reject"; // no delegation, no human: fail closed
   const shown = String(command || "").slice(0, 200);
-  const outcomeText = outcome === "timed_out" ? "timed out" : outcome;
+  // The human must see the loop AS THE TOOL REPORTED it — "ok" says
+  // the runs came back reported success (ruling B's whole point: the
+  // Step 3 #1 stretch looked green and nobody was told it was stuck).
+  const outcomeText =
+    outcome === "timed_out"
+      ? "timed out"
+      : outcome === "ok"
+        ? "reported success"
+        : outcome;
   const question =
     `Repeated command: agent '${agent}' has run the same command ${count} times ` +
-    `with the same outcome (${outcomeText}), over the repeat threshold of ${threshold}. ` +
+    `with the same outcome — every run ${outcomeText} — over the repeat ` +
+    `threshold of ${threshold}. ` +
     `Command: ${shown}. Keep waiting or stop it?`;
   emit({
     event: "loop_repeat_asked",
@@ -1109,8 +1151,14 @@ export async function runLoop(loopCtx) {
   let maxIn = 0;
   let lastRepeat = { key: "", count: 0 };
   // Repeated-command detector state (A4): the CONSECUTIVE same
-  // (normalized command + outcome) streak for bash calls only, plus
-  // the fire-once latch per key. Per-turn by construction (local).
+  // (normalized command core + outcome bucket) streak for bash calls
+  // only, plus the fire-once latch per key. Per-turn by construction
+  // (local). OUTCOME-INCLUSIVE (ruling B): "ok" counts like any
+  // bucket. Non-bash calls (edits, reads, writes — the doomed stretch
+  // interleaved them between probes) never touch this tracker: the
+  // streak is over the bash stream, so an edit between two probes
+  // does not reset it (the trace shows exactly that shape; the
+  // committed fixture pins it).
   const repeatThreshold = Number.isInteger(body.repeat_command_threshold) && body.repeat_command_threshold >= 2
     ? body.repeat_command_threshold
     : DEFAULT_REPEAT_THRESHOLD;
@@ -1463,21 +1511,13 @@ export async function runLoop(loopCtx) {
             })),
             abortThrow(signal),
           ]);
-          if (settled.ok) {
-            iterSuccess += 1;
-            if (isPath && target) noteFile(absPath || target);
-            const out = settled.output || "";
-            emit({ event: "tool.completed", callID: callId, tool: call.name, state: { status: "completed", input: call.args, output: out, ...toolStateExtra(call.name, call.args, settled) } });
-            return out || "(no output)";
-          }
-          if (isPath && target) noteFile(absPath || target);
-          const errText = settled.partial ? `${settled.error}\nPartial output:\n${settled.partial}` : settled.error;
-          noteToolError(errText);
-          emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: errText, ...toolStateExtra(call.name, call.args, settled) } });
+          // A4 (nudge-only, asked at the step boundary — never
+          // mid-step): remember the settled bash outcome — success
+          // included (ruling B: "ok" is a bucket; the doomed stretch
+          // was tool-reported success). Both branches run this, then
+          // fall through to their own emit; the ask fires after the
+          // whole step's runs settle.
           if (isBash) {
-            // A4 (nudge-only, asked at the step boundary — never
-            // mid-step): remember the settled bash outcome; the ask
-            // fires after the whole step's runs settle.
             const rkey = repeatKeyFor(settled, (call.args || {}).command);
             if (rkey) {
               if (bashRepeat.key === rkey) bashRepeat.count += 1;
@@ -1489,6 +1529,17 @@ export async function runLoop(loopCtx) {
               bashRepeat = { key: null, count: 0, command: "", outcome: "" };
             }
           }
+          if (settled.ok) {
+            iterSuccess += 1;
+            if (isPath && target) noteFile(absPath || target);
+            const out = settled.output || "";
+            emit({ event: "tool.completed", callID: callId, tool: call.name, state: { status: "completed", input: call.args, output: out, ...toolStateExtra(call.name, call.args, settled) } });
+            return out || "(no output)";
+          }
+          if (isPath && target) noteFile(absPath || target);
+          const errText = settled.partial ? `${settled.error}\nPartial output:\n${settled.partial}` : settled.error;
+          noteToolError(errText);
+          emit({ event: "tool.failed", callID: callId, tool: call.name, state: { status: "error", input: call.args, error: errText, ...toolStateExtra(call.name, call.args, settled) } });
           return errText;
         },
       });

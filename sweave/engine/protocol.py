@@ -155,8 +155,12 @@ RUN_REQUEST_REQUIRED: tuple[str, ...] = (
 #:   engine's own comment carries the numbers): the Step 3 #1 trace
 #:   (5f08a13b8ba0) never repeated a command byte-identically (the
 #:   doom guard's job, 3, never fired there) yet ran one command core
-#:   77x under cosmetic variation; 5 sits above the doom guard and
-#:   matched that stretch while healthy stretches ran distinct probes.
+#:   77x under cosmetic variation — tool-reported SUCCESS (each probe
+#:   a ``;``-chain ending ``echo "exit=$?"``, so the chain exited 0
+#:   while the wrapped test was the thing timing out), which is why
+#:   the detector's key is outcome-inclusive (user ruling B): "ok" is
+#:   a bucket like any other. 5 sits above the doom guard and matched
+#:   that stretch while healthy stretches ran distinct probes.
 #:   A POLICY knob (defaults, not constraints): a project tunes when
 #:   the nudge fires, never WHETHER the detector can ask — no on/off
 #:   boolean exists over the wire.
