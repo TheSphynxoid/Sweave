@@ -23,6 +23,16 @@
 > **Agent guide**: `AGENTS.md`. UI v2 plan is folded into DESIGN.md §6 R4.
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
+### Next — plan of record (2026-11-23)
+`docs/HARNESS_HARDENING_PLAN.md`: Phase A (bash pipeline status,
+model-aware history + compaction, ceiling redesign, repeated-command
+detector), then Phase B (review flow, permissions, commit stamp + stats),
+then the rest of `docs/CONCURRENT_TOOLS_PLAN.md` (Steps 1, 2, 6 done;
+Step 3 in flight). **Dogfooding** (AGENTS.md) is paused after the
+in-flight Step 3 run until that plan's restart threshold is met; its
+baseline measurements and the spec-debt list live there. Security
+register: `docs/SECURITY_PLAN.md`.
+
 ### What Works (Verified - focused gates)
 - ✅ **Session tree + specialist conversations + detach + pop out (2026-11-22)**:
   each session in the sidebar expands to its specialists' conversations (one

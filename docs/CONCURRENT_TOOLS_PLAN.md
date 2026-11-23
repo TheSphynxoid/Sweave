@@ -6,6 +6,10 @@ blocking). Forks F1-F4 ruled
 2026-11-22 (recommendations accepted; F1 refined to worktree-scoped
 writes). Question tool v2 added the same day (Step 5).
 
+> **Reordered 2026-11-23:** `docs/HARNESS_HARDENING_PLAN.md` Phases A
+> and B land before this plan's Steps 4, 5 and 7; Step 3 is in flight.
+> The follow-up section below is the source those phases were drawn from.
+
 ## Why
 
 Live session `live-gate-20261122-222415-bfd3fc` (2026-11-22): the engine

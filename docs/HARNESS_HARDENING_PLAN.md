@@ -1,0 +1,178 @@
+# Harness hardening — plan of record
+
+**Status:** planned 2026-11-23 (user-ruled reshuffle). Supersedes the
+order of the remaining `docs/CONCURRENT_TOOLS_PLAN.md` work: Phase A and
+B here land before that plan's Steps 4, 5 and 7. **Dogfooding is paused**
+after the in-flight Step 3 run until the restart threshold below is met.
+
+## Why
+
+The first three dogfood runs (2026-11-23) showed that harness flaws cost
+more than the features being built, and every run pays for them again:
+the `bash` tool reported 170 of 174 test runs as successes while the
+test hung; the history window slid every step once past its budget and
+dropped the prompt-cache share from ~100% to ~1%; a 300-step ceiling
+killed a specialist although the soft-cap ruling says ceilings ask; and
+the review flow left the human with "needs input" and nothing to act on.
+Most of these were already specified and never built (see Spec debt).
+
+## Rulings (user-locked 2026-11-23)
+
+1. **Order:** Phase A (harness honesty and waste), then Phase B
+   (supervision), then the rest of the concurrency plan, then the
+   differentiators. Small fixes slot in anywhere.
+2. **Dogfooding pauses** after the in-flight Step 3 run and restarts only
+   at the threshold below. During dogfooding, a run that dies of a
+   *harness* flaw (not a model mistake) pauses dogfooding again until
+   that flaw is fixed.
+3. **Every run is measured** with the fields in "Measurement" and
+   recorded in this document (until B3 moves collection into Sweave).
+4. **No default step ceiling.** A per-project cost knob may set one; a
+   set ceiling asks keep/stop, never kills. Any trip resumes the same
+   session. (Supersedes the 2026-09-15 ceiling values.)
+5. **The history budget derives from the model** (registry
+   `limit.context`), as an overridable default fraction; an engine
+   constant is wrong. Near the budget the engine compacts once into a
+   stable prefix instead of sliding the window per step.
+6. **"Always allow" outside the project scopes to the folder**, with
+   the secret-store guard (ruled earlier the same day; see
+   `CONCURRENT_TOOLS_PLAN.md` follow-ups and `SECURITY_PLAN.md` D2).
+7. **How work is done:** A1 and the A3 bypass fix are small and fully
+   diagnosed, so they are built directly (tests first); the rest is
+   built by dogfooding once the threshold is met.
+
+## Starting point (verified 2026-11-23 at `ed2b5ea`) and owners
+
+| Invariant / question | Owner |
+|---|---|
+| What a `bash` call reports (status, output tail) | `runBash` in `sweave-engine/src/tools.js` |
+| What history the provider sees per step | `capHistory` + `HISTORY_MAX_*` in `sweave-engine/src/sessions.js` |
+| Model context limits | the model registry (`models.meta.json` `limit.context`, read through `sweave/config/`) |
+| When a turn stops by count | `MAX_ITERATIONS*` in `sweave-engine/src/loop.js` (cost backstop) |
+| Keep/stop on a ceiling trip | `_ceiling_hold`, `sweave/runtime/job_runner.py:1703` (bypassed in the Step 3 run; cause not yet found) |
+| Loop health (doom, stuckness, failure volume) | guards in `runLoop`, `sweave-engine/src/loop.js`; the destination detector is specified in `docs/PLUGGABLES_PLAN.md` |
+| Which kind of attention a record needs | `needs_attention` (one flag, two meanings), set in `runtime/job_runner.py:2559` |
+| Where the human acts on it | `TurnDelegations.tsx` (chat card), Children/Plan pages |
+| A review's verdict | reviewer output text only; `Delegation.verdict` stays empty |
+| Permission grants | grant store in `sweave-engine/src/loop.js` (`resolveAsk`, `approvalMatches`) |
+| Run stats | usage ledger, `/api/stats/summary` (`docs/USAGE_LEDGER_PLAN.md`) |
+
+## Measurement
+
+Per delegation, from its trace (until B3 makes Sweave record them):
+steps, input tokens, cache-read share, wall time, tool calls, `bash`
+calls, permission asks, how it ended. Per run: the Sweave commit the
+server ran, the model, human stops.
+
+### Baseline (all on `opencode-go/glm-5.3-flash`)
+
+| Run (server commit) | Delegation | Steps | Input tokens | Cache read | Wall time | Tool calls | `bash` | Asks | Ended |
+|---|---|---|---|---|---|---|---|---|---|
+| Step 2 (`5d61826`) | orchestrator | 42 | 2.45M | 92% | 55 min | 54 | 0 | 0 | done |
+| | backend-specialist | 277 | 24.75M | 73% | 51 min | 281 | 188 | 15 | review (approved) |
+| | reviewer | 39 | 1.31M | 91% | 19 min | 51 | 38 | 0 | APPROVE |
+| Step 6 (`81c27d8`) | orchestrator | 15 | 0.49M | 82% | 31 min | 20 | 0 | 0 | done |
+| | backend-specialist | 272 | 21.84M | 69% | 30 min | 281 | 224 | 0 | review (approved) |
+| | reviewer | 61 | 2.11M | 95% | ~13 min | 70 | 63 | 0 | APPROVE |
+| Step 3 (`7e62464`, CRLF fix in) | orchestrator | 42 | 2.99M | 86% | — | 64 | 0 | 0 | done (re-dispatched) |
+| | software-engineer #1 | 301 | 55.84M | 71% (~1% after step ~205) | 61 min | 309 | 222 | 0 | **killed at 300** |
+| | software-engineer #2 (same engine session) | 115 so far | 7.57M | **2%** | running | 117 | 72 | 0 | in flight |
+
+Notes: Step 2's 15 asks were `%TEMP%` patch-script writes (the CRLF
+bug, fixed in `d400c10`); from Step 3 on, `bash` is mostly test runs.
+In Step 3 #1, 174 test runs were piped or redirected and 170 reported
+success.
+
+## Restart threshold (dogfooding resumes when all hold)
+
+Checked by tests (hermetic) and then confirmed by the first resumed
+run's measurements:
+
+1. **A1:** a pipeline whose first stage exits non-zero (incl. `timeout`
+   124) is reported with every stage's status. Test-pinned.
+2. **A2:** the history budget comes from the model's context limit;
+   in a long scripted session past the budget, the cache-read share
+   stays at **≥ 70%** on the steps after compaction (today: ~1%), and
+   files read before compaction are named in the compacted prefix.
+3. **A3:** no default ceiling; a configured ceiling files keep/stop
+   (test reproduces tonight's bypass first); a trip resumes the same
+   session.
+4. **A4:** the same command timing out or failing identically **5
+   times** escalates instead of continuing.
+5. **First resumed run:** no harness-caused death, cache-read share
+   ≥ 70% over the whole run, and every timed-out test visible to the
+   model as a failure. If it misses, dogfooding pauses again (ruling 2).
+
+## Phases
+
+### Phase A — the harness tells the truth and stops wasting
+
+- **A1. Pipeline status in `bash` results.** Report each stage's exit
+  status (e.g. `exit 0 (stages: 124, 0, 0)`) and state in the tool
+  description that the tool keeps the output tail, so filtering test
+  output is unnecessary. Owner: `runBash`. Gate: engine tests incl. a
+  masked `timeout` pipeline.
+- **A2. Model-aware history budget + compaction.** Budget = default
+  fraction of the model's `limit.context` (knob per project); when near
+  it, compact once into a summary that keeps files read, decisions and
+  open work, then keep that prefix stable. Owner: `sessions.js` +
+  the model registry. Gate: the threshold's A2 test.
+- **A3. Ceiling redesign.** Remove the default total ceiling; the
+  per-project knob asks; reproduce and fix the `_ceiling_hold` bypass;
+  resume the same session on any trip. Gate: tests for all three.
+- **A4. Repeated-command detector** (first slice of the
+  `PLUGGABLES_PLAN` loop detector): identical command with identical
+  failure/timeout 5 times → escalation naming the command and outputs.
+  Its acceptance check runs on the Step 3 #1 trace and must flag it.
+
+### Phase B — supervision the human can act on
+
+- **B1. Review flow.** The record carries the attention kind (`answer`
+  | `review`); the chat card names it and holds its action; a running
+  review shows on the card it reviews; the reviewer's verdict settles
+  the reviewer and lands on the reviewed record.
+- **B2. Permissions.** Folder-scoped always-allow with the secret-store
+  guard (per-project override); per-run scratch folder pre-granted.
+- **B3. Commit stamp and stats.** `built_from` (version + short commit +
+  dirty) on `/api/version`, every delegation record and trace; the Stats
+  page gains the Measurement fields above, comparable run over run.
+
+### Phase C — the rest of `CONCURRENT_TOOLS_PLAN.md`
+
+Step 3 (in flight; finished or redone after Phase A), Step 4 (error
+remedies), Step 5 (question tool v2), Step 7 (live gate).
+
+### Phase D — the differentiators (DESIGN.md §1)
+
+Specialist memory that measurably pays off; integration preview
+surface; observability export (labels and provenance first); the
+security sweep (`docs/SECURITY_PLAN.md`), required before the
+web-search tool.
+
+### Small fixes (anytime)
+
+Tests that need the gitignored `models.yaml` / `models.meta.json`;
+package data for `sweave/skills/**`.
+
+## Spec debt (specified, not built or broken)
+
+| Item | Specified | Status 2026-11-23 |
+|---|---|---|
+| Soft cap: ceilings ask, never kill | 2026-09-16 (`76de385`) | built, bypassed in practice (A3) |
+| Reasoning-loop detector | 2026-09-15, `docs/PLUGGABLES_PLAN.md` | not built (A4 is the first slice) |
+| History handling for long sessions | hygiene B5 | sliding cap only; no compaction, not model-aware (A2) |
+| Integration branches for testing | DESIGN §1 principle 4, 2026-08-29 | not built as a preview surface (Phase D) |
+| Credentials vault/encryption | `docs/R4_4_PLAN.md` step 5 | not built (`SECURITY_PLAN.md` E3) |
+
+## Non-goals
+
+No engine protocol bump unless a step proves it necessary. No new
+harness. Phase A does not change the delegation contract (the skill
+stays as is).
+
+## Risks
+
+- Compaction quality: a summary that drops a needed fact costs a
+  re-read; the files-read list in the prefix is the mitigation.
+- Removing the ceiling without the A4 detector would let a blind loop
+  run longer; A3 and A4 land together before dogfooding resumes.
