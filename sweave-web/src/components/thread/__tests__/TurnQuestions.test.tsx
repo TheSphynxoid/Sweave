@@ -251,6 +251,36 @@ describe("TurnQuestions", () => {
     ).toBeTruthy();
   });
 
+  it("breadth-refused folder states the count and the limit (B2 round 2)", async () => {
+    // The guard's breadth rule: a folder with more direct subfolders
+    // than the per-project limit stays exact-path, and the reason
+    // names BOTH numbers. scope_guard is an opaque string from the
+    // engine — the card renders it verbatim inside the exact-path
+    // shape (no UI parsing; one writer of the wording, the engine).
+    getMock.mockResolvedValue(
+      rec({
+        kind: "permission",
+        options: ["allow once", "always allow", "deny"],
+        metadata: {
+          requestID: "eng_04",
+          permission: "external_directory",
+          patterns: ["C:\\Users\\user\\sweep.txt"],
+          scope_folder: null,
+          scope_guard: "has 96 subfolders (over the 64 folder-grant limit)",
+          scope_once: "this turn",
+        },
+      }) as EscalationRecord,
+    );
+    render(<TurnQuestions delegationId="chat-abc" />);
+    await screen.findByTestId("turn-question-card");
+    expect(
+      screen.getByText(
+        /stays exact-path: has 96 subfolders \(over the 64 folder-grant limit\)/,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/and everything under it/)).toBeNull();
+  });
+
   it("legacy metadata without scope_guard keeps the plain exact-grant line", async () => {
     // An older engine record (no scope_guard field): the legacy
     // 'grants exactly' line stands unchanged.
