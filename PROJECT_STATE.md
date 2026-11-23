@@ -37,6 +37,28 @@ the hardening plan. Security
 register: `docs/SECURITY_PLAN.md`.
 
 ### What Works (Verified - focused gates)
+- ✅ **B2 permissions: folder-scoped always-allow with the secret-store
+  guard, per-delegation scratch folder, per-project overlay knob
+  (2026-11-23)**: "always allow" on any path-keyed ask grants the
+  containing folder EVERYWHERE (the Step 3 two-human-stop repro —
+  `%TEMP%\sweave-step3-commit1.txt` then `...commit2.txt` — closed;
+  pinned end-to-end); `grantFolderGuard` refuses a drive root, the
+  home folder, or a folder that IS/CONTAINS a secret store
+  (`~/.sweave`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`,
+  `~/.kube`), leaving an exact-path grant whose reason rides the ask
+  (`scope_guard`) and renders on the card; each delegation gets
+  `%TEMP%/sweave/<delegation_id>/` pre-granted read+write and named in
+  its turn prompt (both roles; failed mkdir degrades, never kills);
+  the knobs (`folder_scope`, `guard_secret_stores`) live in a
+  per-project `permissions` overlay section (evidenced defaults, both
+  True) and reach the engine as one additive run field (`folder_scope`;
+  the guard has no wire knob — "folder scope without the guard" is not
+  a wire shape). Owners: grant store in `sweave-engine/src/loop.js`
+  (`resolveAsk` + `grantFolderGuard`), scratch path in
+  `sweave/runtime/specialist_runtime.py`, knobs in
+  `sweave/config/{schemas,manager}.py`. Gates: engine 117/117,
+  pytest 22 new tests across 5 files, vitest 547/547,
+  `run.py --check` 14/14, ruff 0. Security register D2/D5 ✅.
 - ✅ **Session tree + specialist conversations + detach + pop out (2026-11-22)**:
   each session in the sidebar expands to its specialists' conversations (one
   row per engine session id, task markers inline, read-only view at

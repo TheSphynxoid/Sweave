@@ -68,10 +68,10 @@ information disclosure, LLM06 excessive agency).
 | ID | Property | Kind | Owner | Evidence | Status |
 |---|---|---|---|---|---|
 | D1 | Always-grants are per run and per specialist, in memory only (never journaled, never leak across specialists) | invariant | `sweave-engine/src/loop.js` grant store | engine tests | ✅ |
-| D2 | A grant never covers a secret store: folder-scoped always-allow refuses a drive root, the home folder itself, or any folder containing `~/.sweave`, `~/.ssh` or similar (ruled 2026-11-23); the card names the folder | default (per-project override) | grant store | — | 📐 (CONCURRENT_TOOLS_PLAN follow-ups) |
+| D2 | A grant never covers a secret store: folder-scoped always-allow refuses a drive root, the home folder itself, or any folder containing `~/.sweave`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud` or `~/.kube` (ruled 2026-11-23); the ask card names the folder and the reason (the exact-path grant it falls back to) | default (per-project override) | grant store in `sweave-engine/src/loop.js` (`resolveAsk` + `grantFolderGuard`) | `sweave-engine/test/permission-folder-scope.test.mjs` (injected-home unit + the production-seam guarded case) | ✅ |
 | D3 | Writes stay inside the task's worktree / write scope unless the human grants more | invariant | engine `external_directory` gate, write scope | engine tests | ✅ |
 | D4 | Agents never merge to or push the base branch | invariant | DESIGN §1 principles 3-4, harness tool sets | — | ⚠️ enforced by tool sets and prompts; `bash` could run git; ❓ a hard gate |
-| D5 | Per-run scratch folder pre-granted; other temp paths keep asking | default | planned | — | 📐 |
+| D5 | Per-delegation scratch folder (`%TEMP%/sweave/<delegation_id>/`) pre-granted read+write and named in the prompt; other temp paths keep asking | default (the knob is the project overlay's `permissions` section; the scratch grant itself is not configurable) | `sweave/runtime/specialist_runtime.py` (`ensure_scratch_folder` + `scratch_permission_rules`) renders the rules; the engine map consumes them | `tests/test_permissions_b2.py` (runtime) + `sweave-engine/test/permission-folder-scope.test.mjs` (engine consumption: allow inside scratch, ask outside) | ✅ |
 
 ## E. Secrets and credentials
 
@@ -123,10 +123,11 @@ and each regulation row needs a real assessment before it is relied on.
 | 2026-10-02 | web API, ids → paths, secrets in traces | live attack against a running server + code pass | path traversal via delegation id (fixed, B1/B2); token gate and origin defence added (A1-A3); redaction moved to one owner (E1) | see `docs/GOTCHAS.md` "Security pass (2026-10-02)" |
 | 2026-10-06 | origin check | audit | origin match was hostname-only; made port-aware (A2) | see `sweave/web/auth.py` docstring |
 | 2026-11-23 | permission grants (dogfood) | live runs | "always allow" outside the project behaved as once; folder scope + secret-store guard ruled (D2) | `5d574cb` |
+| 2026-11-23 | permissions B2 | dogfood repro + tests | the Step 3 two-human-stop repro closed: "always allow" on `%TEMP%\sweave-step3-commit1.txt` now covers `...commit2.txt` (folder scope everywhere, D2's guard refusing dangerous folders); per-delegation scratch folder pre-granted (D5); per-project `permissions` overlay knob; pinned engine + runtime + UI tests. Non-goal held: no protocol bump (additive `folder_scope` run field only) | `96679e6`+`c298c97`+`006b135`+`a9d54c1` |
 
 ## Next
 
 1. Fill the ❓ rows with a sweep (B3, B4, C5, C7, E2) and pin tests.
 2. Before the web-search/fetch tool ships: C3, C4, C6 and the H2
    mapping are its done gate.
-3. D2/D5 land with the permission follow-ups.
+3. ~~D2/D5 land with the permission follow-ups~~ Done 2026-11-23 (B2).

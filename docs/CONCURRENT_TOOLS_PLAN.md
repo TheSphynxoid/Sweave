@@ -450,7 +450,8 @@ on branch `dogfood/step2`, orchestrator + `backend-specialist` on
 glm-5.3-flash) and serves as the **before** measurement for Steps 3/6.
 Items found so far; not yet ordered into steps.
 
-* **Always-allow outside the project scopes to the folder** (user-locked
+* **DONE (B2, 2026-11-23): always-allow outside the project scopes to
+  the folder** (user-locked
   2026-11-23; supersedes the exact-path half of the 2026-09-15 ruling).
   Evidence: the run's five `%TEMP%` script writes each re-asked after
   "always allow" (`scope_folder: null`), so "always" behaved as "once".
@@ -462,11 +463,20 @@ Items found so far; not yet ordered into steps.
   is allowed via the project overlay (`{project}/.sweave/config.yaml`,
   `OVERRIDABLE_SECTIONS` in `config/manager.py` gains a permissions
   section). Owner: the grant store in `sweave-engine/src/loop.js`
-  (`resolveAsk` / `approvalMatches`).
-* **Per-run scratch folder** (policy default, B2): each delegation gets
+  (`resolveAsk` / `approvalMatches`). Landed in
+  `96679e6`/`c298c97`/`006b135` (HARNESS_HARDENING_PLAN B2): the
+  project-subtree bound removed everywhere, guard + reason on the
+  card, `permissions` overlay section live, commit1/commit2 repro
+  pinned in `sweave-engine/test/permission-folder-scope.test.mjs`.
+* **DONE (B2, 2026-11-23): per-run scratch folder** (policy default,
+  B2): each delegation gets
   `%TEMP%/sweave/<delegation_id>/`, read+write pre-granted and named in
   the prompt, so agent-created scratch files never ask. Other `%TEMP%`
-  writes keep asking.
+  writes keep asking. Landed in `c298c97`
+  (`sweave/runtime/specialist_runtime.py` renders the rules + prompt
+  line per delegation, both roles; engine consumption pinned in
+  `sweave-engine/test/permission-folder-scope.test.mjs` and
+  `tests/test_permissions_b2.py`).
 * **Tests depend on gitignored repo-root files.**
   `test_engine_selection.py::test_variant_refused_verified_means_drift`
   and `test_routers_smoke.py::test_api_models` fail in any fresh

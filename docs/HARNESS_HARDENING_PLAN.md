@@ -211,11 +211,18 @@ the new watcher.
   | `review`); the chat card names it and holds its action; a running
   review shows on the card it reviews; the reviewer's verdict settles
   the reviewer and lands on the reviewed record.
-- **B2. Permissions.** Folder-scoped always-allow with the secret-store
-  guard (per-project override); per-run scratch folder pre-granted.
-  Acceptance check (Step 3 repro): "always allow" on
+- **B2. Permissions (done 2026-11-23, `96679e6`/`c298c97`/`006b135`).**
+  Folder-scoped always-allow EVERYWHERE (the old project-subtree bound
+  removed) with the secret-store guard (drive root / home folder /
+  folders containing `~/.sweave`, `~/.ssh`, `~/.aws`, `~/.gnupg`,
+  `~/.config/gcloud`, `~/.kube` stay exact-path, reason on the card);
+  per-delegation scratch folder (`%TEMP%/sweave/<delegation_id>/`)
+  pre-granted read+write and named in the prompt; per-project
+  `permissions` overlay knob (`folder_scope`, `guard_secret_stores`).
+  Acceptance check (Step 3 repro, closed): "always allow" on
   `%TEMP%\sweave-step3-commit1.txt` covers a later write of
-  `%TEMP%\sweave-step3-commit2.txt` with no second ask.
+  `%TEMP%\sweave-step3-commit2.txt` with no second ask — pinned
+  end-to-end in `sweave-engine/test/permission-folder-scope.test.mjs`.
 - **B3. Commit stamp and stats.** `built_from` (version + short commit +
   dirty) on `/api/version`, every delegation record and trace; the Stats
   page gains the Measurement fields above, comparable run over run.
@@ -322,6 +329,33 @@ package data for `sweave/skills/**`.
   (evidence in `sessions.js`). Not done: a per-project config knob for
   `history_fraction` (the engine accepts it; nothing in config sets it
   yet).
+- **B2 done (2026-11-23, `96679e6` + `c298c97` + `006b135`).** The
+  Step 3 two-human-stop repro is closed: `resolveAsk` grants the
+  containing folder EVERYWHERE (the `insideRoot(projectDir, ...)`
+  bound removed), except `grantFolderGuard` folders — a drive root,
+  the home folder itself, or any folder that IS or CONTAINS a secret
+  store (`~/.sweave`, `~/.ssh`, `~/.aws`, `~/.gnupg`,
+  `~/.config/gcloud`, `~/.kube`) — which stay exact-path with the
+  reason riding `scope_guard` on the ask (the card renders it; the
+  question text always names what an always-grant would cover).
+  Per-delegation scratch folder `<temp>/sweave/<delegation_id>/`
+  pre-granted read+write (map rules appended after the rendered
+  roots, last-match-wins) and named in the turn prompt for both
+  roles (trace: `scratch_folder`); a failed mkdir degrades to
+  no-pre-grant, never a dead turn. Per-project knobs
+  (`permissions.folder_scope` / `guard_secret_stores`) overlayable
+  via `{project}/.sweave/config.yaml` (evidenced defaults, both True);
+  the Python side decides both and sends only a non-default
+  `folder_scope` on the run body — the engine's guard has no wire
+  knob (protocol.py documents the split), so "folder scope without
+  the guard" is not a wire shape. No protocol bump (additive field,
+  `RUN_REQUEST_OPTIONAL`). Tests: engine
+  `sweave-engine/test/permission-folder-scope.test.mjs` (9, incl. the
+  commit1/commit2 acceptance end-to-end); Python
+  `tests/test_permissions_b2.py` (14), `tests/test_project_config.py`
+  (+5), `tests/test_soft_store_wiring.py` (+1 real-lifespan),
+  `tests/test_engine_retry.py` (+2 wire); UI
+  `TurnQuestions.test.tsx` (+3). Security register D2/D5 now ✅.
 - **Resume gate:** items 1-4 hold. Dogfooding may resume; item 5 is the
   first resumed run, watched with `scripts/watch_run.py`, and needs a
   dogfood server rebuilt from master (the current one runs `7e62464`).

@@ -112,3 +112,13 @@ and report it; do not invent an id)`.
 - No multi-select today. Batch related questions instead of calling
   `ask_human` repeatedly; never batch unrelated ones. Don't use it for
   repo-factual questions — read the files.
+
+## Scratch folder
+
+Each delegation gets a per-delegation scratch folder pre-granted for
+read and write — the turn prompt names it (`Scratch folder
+(pre-granted for read and write): …`); write scratch/temp files there
+and they never ask. Other temp paths may ask; an "always allow" on one
+covers that path's folder and everything under it, except guarded
+folders (a drive root, the home folder, or a folder containing a
+secret store), which stay exact-path — the ask card says which it is.
