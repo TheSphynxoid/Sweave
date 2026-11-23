@@ -77,12 +77,17 @@ server ran, the model, human stops.
 | | reviewer | 61 | 2.11M | 95% | ~13 min | 70 | 63 | 0 | APPROVE |
 | Step 3 (`7e62464`, CRLF fix in) | orchestrator | 42 | 2.99M | 86% | — | 64 | 0 | 0 | done (re-dispatched) |
 | | software-engineer #1 | 301 | 55.84M | 71% (~1% after step ~205) | 61 min | 309 | 222 | 0 | **killed at 300** |
-| | software-engineer #2 (same engine session) | 115 so far | 7.57M | **2%** | running | 117 | 72 | 0 | in flight |
+| | software-engineer #2 (same engine session) | 192 | 14.02M | **1%** (whole run) | 1h53 (~1h20 of it waiting on ask 1) | 192 | 112 | 2 | review; cherry-picked as `c5bf9d5` + `8fd2759` |
 
 Notes: Step 2's 15 asks were `%TEMP%` patch-script writes (the CRLF
 bug, fixed in `d400c10`); from Step 3 on, `bash` is mostly test runs.
 In Step 3 #1, 174 test runs were piped or redirected and 170 reported
-success.
+success. Step 3 had no reviewer: the orchestrator had already ended
+its turn when #2 landed in review, so the operator review (gates +
+diff) was the only gate. Both of #2's asks were commit-message files in
+`%TEMP%` (`sweave-step3-commit1.txt`, then `...commit2.txt`); "always
+allow" on the first did not cover the second (exact-path grant), a
+live repro of B2. Both were answered by the operator: 2 human stops.
 
 ## Restart threshold (dogfooding resumes when all hold)
 
@@ -134,6 +139,9 @@ run's measurements:
   the reviewer and lands on the reviewed record.
 - **B2. Permissions.** Folder-scoped always-allow with the secret-store
   guard (per-project override); per-run scratch folder pre-granted.
+  Acceptance check (Step 3 repro): "always allow" on
+  `%TEMP%\sweave-step3-commit1.txt` covers a later write of
+  `%TEMP%\sweave-step3-commit2.txt` with no second ask.
 - **B3. Commit stamp and stats.** `built_from` (version + short commit +
   dirty) on `/api/version`, every delegation record and trace; the Stats
   page gains the Measurement fields above, comparable run over run.
@@ -172,7 +180,7 @@ run's measurements:
 
 ### Phase C — the rest of `CONCURRENT_TOOLS_PLAN.md`
 
-Step 3 (in flight; finished or redone after Phase A), Step 4 (error
+Step 3 (done 2026-11-23 by the dogfood run, cherry-picked `c5bf9d5` + `8fd2759`), Step 4 (error
 remedies), Step 5 (question tool v2), Step 7 (live gate).
 
 ### Phase D — the differentiators (DESIGN.md §1)
