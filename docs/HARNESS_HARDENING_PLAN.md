@@ -200,10 +200,38 @@ the new watcher.
 - **A3b. Ceiling redesign, rest** (the bypass is done). Remove the
   default total ceiling; the per-project knob asks; resume the same
   session on any trip. Gate: tests for both.
-- **A4. Repeated-command detector** (first slice of the
-  `PLUGGABLES_PLAN` loop detector): identical command with identical
-  failure/timeout 5 times → escalation naming the command and outputs.
-  Its acceptance check runs on the Step 3 #1 trace and must flag it.
+- **A4. Repeated-command detector (done 2026-11-23, `5c6d114` +
+  `d8b3b47`; first slice of the `PLUGGABLES_PLAN` loop detector,
+  nudge-only — ruling 4).** Same command core with the same outcome 5
+  times (consecutive) → an ask naming the agent, the normalized
+  command (200 chars), the count and the outcome ("timed out" /
+  "exit N"); options "Keep waiting" / "Stop it" (no "always allow" —
+  a loop verdict is per-occurrence, never a grant). Fires at the step
+  boundary, ONCE per key per turn. Acceptance: the prescribed
+  byte/normalizer-identical reading does NOT hold on the Step 3 #1
+  trace (sampled, 222 bash calls: max byte-identical run 1 — the doom
+  guard's job, never fired there — and ZERO repeats under the
+  prescribed normalizer, because every call varies its grep/tail
+  tail, log file, pattern value or timeout), and there is no 5-long
+  same-outcome failure streak: the doomed stretch is 77 consecutive
+  `timeout 35 node --test test/defer-join.test.mjs …` probes the
+  model READ as successful (echo exit=0; the wrapped test's 124s
+  appear ~20x, non-consecutively). Amended detection key (executor's
+  amendment right, reported): CONSECUTIVE same (normalized command
+  core, outcome), where the core strips the cosmetic wildcard
+  variation (cd prefix, redirections, log file, the post-`;` tail)
+  and keeps the timeout value + pattern flag shape. A synthetic
+  acceptance fixture mirrors that stretch (generator committed in
+  `sweave-engine/test/repeat-command.test.mjs`; no trace content in
+  the repo) and the detector flags it at 5. Threshold: evidenced
+  default 5 (above the doom guard's 3; matched the doomed stretch;
+  healthy stretches ran distinct probes), overridable per run with
+  `repeat_command_threshold` (int ≥ 2, additive run field, no
+  protocol bump). Gate: engine tests 12 (acceptance, keep, stop
+  reject-shape, success/mixed-outcome/pattern-variation never fire,
+  override 2 / absent 5, once-per-turn, asked→answered in stream);
+  pytest 2008 (validator, harness forwarding, fold fields, watcher);
+  ruff 0.
 
 ### Phase B — supervision the human can act on
 
@@ -451,6 +479,43 @@ package data for `sweave/skills/**`.
   made every new %TEMP% file ask again (6 asks this run), the
   behaviour B2 now changes.
 
+- **A4 done (2026-11-23, `5c6d114` engine + `d8b3b47` Python).**
+  What shipped: the pure detection surface in `sweave-engine/src/loop.js`
+  (`normalizeCommand`, `bashOutcome`, `repeatKey` — exported,
+  test-pinned), a bounded per-turn tracker in `runLoop` counting
+  CONSECUTIVE same-(normalized bash command core, outcome) pairs, and
+  the nudge: at the step boundary, once per key per turn, through
+  `callEnginePermission` — "Keep waiting" / "Stop it", the stop ending
+  the turn via the doom-guard reject shape (`step.boundary` reason
+  `repeated_command` + typed error). Trace events
+  `loop_repeat_asked` {command, count, outcome, threshold} /
+  `loop_repeat_answered` {answer} (orchestrator-side vocabulary,
+  free-form). Python: `repeat_command_threshold` additive run field
+  (int ≥ 2; `RUN_REQUEST_OPTIONAL`, `validate_run_request`, the
+  `max_subfolders` precedent, no bump) folded through
+  `sweave/harness/engine.py`; `fold_run` counts the two events into
+  `repeat_command_asked` / `repeat_command_answered` (+ `last_repeat`);
+  the watcher prints a new ask once. Default 5, evidenced (see A4).
+  **Runner-hold verification (no change made):** a pending escalation
+  suspends the turn fuse — `_bounded_turn`'s hold branch
+  `sweave/runtime/job_runner.py:1225-1248` reads
+  `_soft_record(delegation)` each slice and, on `status == "pending"`,
+  counts a hold, slides the deadline by exactly the waited time and
+  re-arms; `_await_soft_verdict`
+  (`sweave/runtime/job_runner.py:1613-1630`) polls unbounded (holds
+  are unbounded by ruling) and maps answered keep→keep /
+  stop-skip-timeout→stop / vanished→gone. The engine's ask creates
+  exactly such a pending record (`POST /api/engine/permission`,
+  `wait: false`, kind=permission — `sweave/web/routers/engine.py:156`),
+  so the hold branch covers it unchanged. **Acceptance result:** the
+  acceptance fixture (synthetic, mirrors the Step 3 #1 doomed stretch:
+  same core, varying logs) fires exactly once naming the command,
+  count 5, outcome `exit 1` — see the A4 entry's amended-evidence
+  paragraph for why the fixture, not the raw trace, is the gate.
+  Gates: `npm test` 134 pass / 0 fail; `pytest tests -n auto -q`
+  (with the three standing deselects) 2008 passed; `ruff check .`
+  0 errors.
+
 ## Non-goals
 
 No engine protocol bump unless a step proves it necessary. No new
@@ -462,5 +527,10 @@ stays as is).
 - Compaction quality: a summary that drops a needed fact costs a
   re-read; the files-read list in the prefix is the mitigation.
 - Removing the ceiling without the A4 detector would let a blind loop
-  run longer; A3b and A4 land together. Until then the 300-step ceiling
-  stays and, with the bypass fixed, asks.
+  run longer; A3b and A4 land together. **A4 has landed (2026-11-23);
+  A3b has not** — the pairing still binds in one direction: until A3b
+  removes the default ceiling, the 300-step ceiling stays and, with
+  the bypass fixed, asks. The detector's ask is a third, more
+  specific nudge on the same keep/stop surface; it never kills, so a
+  blind loop that survives it (repeated "Keep waiting") still ends at
+  the ceiling's ask.
