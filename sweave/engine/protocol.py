@@ -79,7 +79,13 @@ SWEAVE_NATIVE_TOOLS: tuple[str, ...] = (
 #: vocabulary (``sweave/harness/opencode.py``) per the
 #: identical-trace-events invariant. Vocabulary owner is the
 #: transparency track — new shapes are proposed there first, never
-#: invented here.
+#: invented here. ``compaction`` (2026-11-23, slash-commands design,
+#: additive — no version bump; an older Python side's dispatch falls
+#: through unknown kinds) makes every compaction visible: phased
+#: ``started`` / ``reasoning`` / ``text`` / ``done`` / ``skipped``
+#: payloads, both triggers (the automatic threshold and the ``/run``
+#: ``compact`` field). The token/cost record stays on the existing
+#: ``step.boundary`` reason ``compaction``.
 TRACE_EVENT_NAMES: tuple[str, ...] = (
     "token",
     "reasoning",
@@ -92,6 +98,7 @@ TRACE_EVENT_NAMES: tuple[str, ...] = (
     "done",
     "error",
     "tokens_used",
+    "compaction",
 )
 
 #: ``POST /run`` required fields. ``session_id`` is the durable engine
@@ -187,6 +194,7 @@ RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "max_subfolders",
     "repeat_command_threshold",
     "max_steps",
+    "compact",
 )
 ROLE_ORCHESTRATOR = "orchestrator"
 ROLE_SPECIALIST = "specialist"
@@ -227,7 +235,12 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
     """
     if not isinstance(body, dict):
         raise ValueError("bad:body (must be an object)")
-    for field_name in RUN_REQUEST_REQUIRED:
+    # composed_prompt is required EXCEPT on a compact run (the manual
+    # compaction sends no user text at all).
+    required = RUN_REQUEST_REQUIRED
+    if body.get("compact") is not None and "composed_prompt" not in body:
+        required = tuple(f for f in RUN_REQUEST_REQUIRED if f != "composed_prompt")
+    for field_name in required:
         if field_name not in body or body[field_name] is None:
             raise ValueError(f"missing:{field_name}")
     tools = body["tools"]
@@ -303,6 +316,19 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
             or steps < 1
         ):
             raise ValueError("bad:max_steps (must be an integer >= 1 when present)")
+    if "compact" in body:
+        # Manual compaction (slash-commands design Task 1, additive —
+        # no protocol bump): ``compact: { focus?: str }``. When present
+        # the run compacts and ends done without a model step, so
+        # ``composed_prompt`` may be omitted/empty. focus is
+        # length-capped (2000) and only ever appended to the summary
+        # instruction.
+        compact = body["compact"]
+        if not isinstance(compact, dict):
+            raise ValueError("bad:compact (must be an object when present)")
+        focus = compact.get("focus")
+        if focus is not None and (not isinstance(focus, str) or len(focus) > 2000):
+            raise ValueError("bad:compact (focus must be a string <= 2000 chars when present)")
     return body
 
 

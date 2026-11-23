@@ -173,6 +173,39 @@ test("the live prompt is pinned even past the user-message budget", () => {
   assert.deepEqual(plan.pinIds, ["live"]);
 });
 
+// Manual compaction (/run compact, the slash-commands plan Task 1):
+// `opts.manual === true` skips the COMPACT_AT_FRACTION threshold — the
+// user asked to compact now, whatever the history size — and keeps as
+// tail only the newest complete step (from the last assistant entry
+// onward, never starting the kept range with a tool result). Nothing
+// to cover -> null (the run answers `skipped`, reason
+// "nothing to compact").
+test("manual plan ignores the threshold", () => {
+  const entries = [u("u0", "task"), ...readStep(1, "a.txt"), ...readStep(2, "b.txt"), ...readStep(3, "c.txt")];
+  // 3 x 100 chars of tool output is far under 0.8 x 1000: the automatic
+  // plan returns null here.
+  assert.equal(compactionPlan(entries, budget, null), null);
+  const plan = compactionPlan(entries, budget, null, { manual: true });
+  assert.ok(plan, "a manual plan under the threshold");
+  const lastAssistant = entries.map((m) => m.role).lastIndexOf("assistant");
+  const throughIdx = entries.findIndex((m) => m.id === plan.throughId);
+  assert.ok(throughIdx < lastAssistant, "the newest step stays verbatim");
+  assert.notEqual(entries[throughIdx + 1].role, "tool");
+});
+
+test("manual plan keeps the newest step and never starts on a tool result", () => {
+  const entries = [u("u0", "task"), ...readStep(1, "a.txt"), ...readStep(2, "b.txt"), ...readStep(3, "c.txt")];
+  const plan = compactionPlan(entries, budget, null, { manual: true });
+  assert.ok(plan);
+  const throughIdx = entries.findIndex((m) => m.id === plan.throughId);
+  assert.equal(entries[throughIdx + 1].role, "assistant");
+});
+
+test("manual plan on a history with one exchange is null", () => {
+  const entries = [u("u0", "task"), a("a1", "the whole answer")];
+  assert.equal(compactionPlan(entries, budget, null, { manual: true }), null);
+});
+
 test("the summary instruction asks for the fixed sections", async () => {
   const { COMPACTION_INSTRUCTION } = await import("../src/sessions.js");
   for (const section of [

@@ -1084,6 +1084,131 @@ const SWEAVE_TOOL_NAMES = new Set([
 ]);
 
 /**
+ * Run one compaction (the summary call) and record it on the session.
+ * Extracted from the inline A2b block (slash-commands plan Task 1) so
+ * BOTH triggers call it: the automatic threshold inside the loop
+ * (trigger "auto") and a /run `compact` field (trigger "manual").
+ *
+ * Emits the visible `compaction` events around the call: `started`
+ * (id, trigger, focus?), then the summary call's own `reasoning` /
+ * `text` deltas as `compaction` events of the same phases, then `done`
+ * (summary = the stored summary; fallback names a failed/empty call).
+ * The `step.boundary` reason `compaction` still carries the token/cost
+ * record — this function only adds the visible layer.
+ *
+ * Abort during the summary call throws before `store.addCompaction`
+ * (no record for an aborted compaction — the session stays usable).
+ */
+async function runCompaction({ session, store, effective, plan, budget, liveMessageId, trigger, focus, emit, resolved, model, defs, body, signal, isAborted, mapHistory, totals }) {
+  // The compaction id is minted up front: `started` carries it (the UI
+  // block opens on this id) and the record closes `done` with the same.
+  const compId = newMessageId("cmp");
+  const covered = effective.slice(1, plan.coveredIdx + 1);
+  const prior = (session.compactions || []).find(
+    (c) => effective[1] && c.id === effective[1].id,
+  );
+  // started names the compaction before any text moves (the UI block
+  // opens on this).
+  emit({
+    event: "compaction",
+    phase: "started",
+    id: compId,
+    trigger,
+    ...(focus ? { focus } : {}),
+  });
+  let summary = "";
+  let cUsage = null;
+  let fallbackReason = null;
+  try {
+    const res = await providerStream({
+      baseURL: resolved.baseURL,
+      key: resolved.key,
+      provider: model.provider,
+      modelId: model.model_id,
+      modelVariant: model.variant,
+      flavor: resolved.flavor,
+      anthropicAuth: resolved.anthropicAuth,
+      sessionId: session.id,
+      // The SAME history (and tool defs) as the step it replaces,
+      // plus one instruction: the provider can serve the whole
+      // prefix from cache. The focus (a manual compaction's steering
+      // text) is appended to the instruction — its only destination.
+      messages: mapHistory([
+        ...effective,
+        {
+          id: newMessageId("msg"),
+          role: "user",
+          content: COMPACTION_INSTRUCTION + (focus ? `\n\nFocus from the user: ${focus}` : ""),
+        },
+      ]),
+      defs,
+      signal,
+      onToken: (t) => emit({ event: "compaction", phase: "text", text: t }),
+      onReasoning: (t) => emit({ event: "compaction", phase: "reasoning", text: t }),
+      maxRetries: body.max_retries,
+      logPrefix: `sweave-engine:${session.id}:compaction`,
+      idleTimeoutMs: body.provider_idle_timeout_ms,
+    });
+    summary = String(res.text || "").trim();
+    cUsage = res.usage;
+    if (!summary) fallbackReason = "the model returned no text";
+  } catch (e) {
+    // An abort (the loop's typed error, or the transport's AbortError
+    // when the socket died mid-read) is NEVER a fallback: it throws
+    // before addCompaction — no record for an aborted compaction.
+    if (isAborted() || (e && (e.code === "aborted" || e.name === "AbortError"))) throw e;
+    fallbackReason = `the summary call failed (${String((e && e.message) || e).slice(0, 200)})`;
+  }
+  if (fallbackReason) summary = fallbackSummary(covered, fallbackReason);
+  const comp = {
+    id: compId,
+    throughId: plan.throughId,
+    pinIds: plan.pinIds,
+    summary,
+    files: compactionFiles(covered, prior ? prior.files : null),
+    coveredMessages:
+      covered.filter((m) => m && !m.compaction).length + (prior ? prior.coveredMessages || 0 : 0),
+    fallback: Boolean(fallbackReason),
+    at: Date.now(),
+  };
+  store.addCompaction(session, comp);
+  const cIn = cUsage?.prompt_tokens || 0;
+  const cOut = cUsage?.completion_tokens || 0;
+  const cReason = cUsage?.completion_tokens_details?.reasoning_tokens || 0;
+  const cCache = cUsage?.prompt_tokens_details?.cached_tokens || 0;
+  totals.in += cIn;
+  if (cIn > totals.maxIn) totals.maxIn = cIn;
+  totals.out += cOut;
+  totals.reason += cReason;
+  totals.cacheRead += cCache;
+  emit({
+    event: "step.boundary",
+    reason: "compaction",
+    cost: 0,
+    tokens: { input: cIn, output: cOut, reasoning: cReason, cache: { read: cCache, write: 0 } },
+    compaction: {
+      coveredMessages: comp.coveredMessages,
+      filesRead: comp.files.read.length,
+      filesChanged: comp.files.changed.length,
+      fallback: comp.fallback,
+    },
+  });
+  // done names the finished compaction (the UI block folds on this);
+  // the id pairs it with `started`.
+  emit({
+    event: "compaction",
+    phase: "done",
+    id: comp.id,
+    coveredMessages: comp.coveredMessages,
+    filesRead: comp.files.read.length,
+    filesChanged: comp.files.changed.length,
+    fallback: comp.fallback,
+    summary: comp.summary,
+  });
+  return comp;
+}
+
+/**
  * Run the agentic loop for one turn. Emits token, tool lifecycle,
  * step.boundary, permission.asked, done and tokens_used events via
  * emit(); appends the finished exchange to the session store.
@@ -1164,6 +1289,16 @@ export async function runLoop(loopCtx) {
   // steps×context, not size); maxIn is the fire-risk number
   // (compaction triggers read this, never the sum).
   let maxIn = 0;
+  // runCompaction mutates the turn's totals through this object (the
+  // locals above are loop-private; both compaction triggers share the
+  // turn's cost accounting).
+  const compactionTotals = {
+    get in() { return totalIn; }, set in(v) { totalIn = v; },
+    get out() { return totalOut; }, set out(v) { totalOut = v; },
+    get reason() { return totalReason; }, set reason(v) { totalReason = v; },
+    get cacheRead() { return totalCacheRead; }, set cacheRead(v) { totalCacheRead = v; },
+    get maxIn() { return maxIn; }, set maxIn(v) { maxIn = v; },
+  };
   let lastRepeat = { key: "", count: 0 };
   // Repeated-command detector state (A4): the CONSECUTIVE same
   // (normalized command core + outcome bucket) streak for bash calls
@@ -1246,6 +1381,64 @@ export async function runLoop(loopCtx) {
     }
   }
 
+  // Manual compaction (slash-commands plan Task 1): a /run carrying
+  // `compact: { focus? }` compacts NOW and ends done without a model
+  // step. The plan skips the threshold (manual) and keeps only the
+  // newest complete step verbatim; nothing to cover answers `skipped`
+  // and still ends done (a no-op compaction is not a failure). Abort
+  // during the summary call throws before addCompaction (runCompaction's
+  // own rule) — the run ends in the abort path, the session usable.
+  if (body.compact) {
+    const rawHistory = store.historyForRun(session, liveMessageId);
+    const effective = effectiveHistory(rawHistory, session);
+    const mapHistory = (h) =>
+      resolved.flavor === "responses"
+        ? historyToResponsesInput(h, historyBudget)
+        : resolved.flavor === "messages"
+          ? historyToMessagesInput(h, historyBudget)
+          : historyToProviderMessages(h, historyBudget);
+    const plan = compactionPlan(effective, historyBudget, liveMessageId, { manual: true });
+    if (!plan) {
+      emit({ event: "compaction", phase: "skipped", reason: "nothing to compact" });
+      return {
+        output: "",
+        usage: { input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0, context_input: 0 },
+        variantStripped: null,
+      };
+    }
+    await runCompaction({
+      session,
+      store,
+      effective,
+      plan,
+      budget: historyBudget,
+      liveMessageId,
+      trigger: "manual",
+      focus: typeof body.compact.focus === "string" && body.compact.focus ? body.compact.focus : null,
+      emit,
+      resolved,
+      model,
+      defs: all,
+      body,
+      signal,
+      isAborted,
+      mapHistory,
+      totals: compactionTotals,
+    });
+    return {
+      output: "",
+      usage: {
+        input: totalIn,
+        output: totalOut,
+        reasoning: totalReason,
+        cache_read: totalCacheRead,
+        cache_write: 0,
+        context_input: maxIn,
+      },
+      variantStripped: null,
+    };
+  }
+
   for (;;) {
     if (isAborted()) throw Object.assign(new Error("aborted"), { code: "aborted" });
     if (maxIterations !== null && iterations >= maxIterations) {
@@ -1275,78 +1468,24 @@ export async function runLoop(loopCtx) {
     let effective = effectiveHistory(rawHistory, session);
     const plan = compactionPlan(effective, historyBudget, liveMessageId);
     if (plan) {
-      const covered = effective.slice(1, plan.coveredIdx + 1);
-      const prior = (session.compactions || []).find(
-        (c) => effective[1] && c.id === effective[1].id,
-      );
-      let summary = "";
-      let cUsage = null;
-      let fallbackReason = null;
-      try {
-        const res = await providerStream({
-          baseURL: resolved.baseURL,
-          key: resolved.key,
-          provider: model.provider,
-          modelId: model.model_id,
-          modelVariant: model.variant,
-          flavor: resolved.flavor,
-          anthropicAuth: resolved.anthropicAuth,
-          sessionId: session.id,
-          // The SAME history (and tool defs) as the step it replaces,
-          // plus one instruction: the provider can serve the whole
-          // prefix from cache.
-          messages: mapHistory([
-            ...effective,
-            { id: newMessageId("msg"), role: "user", content: COMPACTION_INSTRUCTION },
-          ]),
-          defs: all,
-          signal,
-          onToken: () => {},
-          onReasoning: () => {},
-          maxRetries: body.max_retries,
-          logPrefix: `sweave-engine:${session.id}:compaction`,
-          idleTimeoutMs: body.provider_idle_timeout_ms,
-        });
-        summary = String(res.text || "").trim();
-        cUsage = res.usage;
-        if (!summary) fallbackReason = "the model returned no text";
-      } catch (e) {
-        if (isAborted() || (e && e.code === "aborted")) throw e;
-        fallbackReason = `the summary call failed (${String((e && e.message) || e).slice(0, 200)})`;
-      }
-      if (fallbackReason) summary = fallbackSummary(covered, fallbackReason);
-      const comp = {
-        id: newMessageId("cmp"),
-        throughId: plan.throughId,
-        pinIds: plan.pinIds,
-        summary,
-        files: compactionFiles(covered, prior ? prior.files : null),
-        coveredMessages:
-          covered.filter((m) => m && !m.compaction).length + (prior ? prior.coveredMessages || 0 : 0),
-        fallback: Boolean(fallbackReason),
-        at: Date.now(),
-      };
-      store.addCompaction(session, comp);
-      const cIn = cUsage?.prompt_tokens || 0;
-      const cOut = cUsage?.completion_tokens || 0;
-      const cReason = cUsage?.completion_tokens_details?.reasoning_tokens || 0;
-      const cCache = cUsage?.prompt_tokens_details?.cached_tokens || 0;
-      totalIn += cIn;
-      if (cIn > maxIn) maxIn = cIn;
-      totalOut += cOut;
-      totalReason += cReason;
-      totalCacheRead += cCache;
-      emit({
-        event: "step.boundary",
-        reason: "compaction",
-        cost: 0,
-        tokens: { input: cIn, output: cOut, reasoning: cReason, cache: { read: cCache, write: 0 } },
-        compaction: {
-          coveredMessages: comp.coveredMessages,
-          filesRead: comp.files.read.length,
-          filesChanged: comp.files.changed.length,
-          fallback: comp.fallback,
-        },
+      await runCompaction({
+        session,
+        store,
+        effective,
+        plan,
+        budget: historyBudget,
+        liveMessageId,
+        trigger: "auto",
+        focus: null,
+        emit,
+        resolved,
+        model,
+        defs: all,
+        body,
+        signal,
+        isAborted,
+        mapHistory,
+        totals: compactionTotals,
       });
       effective = effectiveHistory(rawHistory, session);
     }

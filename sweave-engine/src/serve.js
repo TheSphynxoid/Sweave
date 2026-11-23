@@ -88,7 +88,12 @@ function readBody(req) {
 
 function validateRun(body) {
   if (!body || typeof body !== "object") return "bad:body (must be an object)";
-  for (const f of ["session_id", "composed_prompt", "tools", "permission_map", "model", "turn_timeout", "cwd"]) {
+  // composed_prompt is optional ONLY when a compact field rides along
+  // (a manual compaction sends no user text at all).
+  const required = body.compact !== undefined
+    ? ["session_id", "tools", "permission_map", "model", "turn_timeout", "cwd"]
+    : ["session_id", "composed_prompt", "tools", "permission_map", "model", "turn_timeout", "cwd"];
+  for (const f of required) {
     if (body[f] === undefined || body[f] === null) return `missing:${f}`;
   }
   if (!Array.isArray(body.tools) || !body.tools.every((t) => typeof t === "string")) {
@@ -185,6 +190,23 @@ function validateRun(body) {
     const m = body.max_steps;
     if (typeof m !== "number" || !Number.isInteger(m) || m < 1) {
       return "bad:max_steps (must be an integer >= 1 when present)";
+    }
+  }
+  // Manual compaction (slash-commands plan Task 1): an additive
+  // optional run field, `compact: { focus?: string }`. When present
+  // the run compacts and ends done without a model step, and
+  // `composed_prompt` may be "" (no user message is appended). focus
+  // is length-capped (2000) and only ever appended to the summary
+  // instruction.
+  if (body.compact !== undefined) {
+    if (!body.compact || typeof body.compact !== "object" || Array.isArray(body.compact)) {
+      return "bad:compact (must be an object when present)";
+    }
+    if (
+      body.compact.focus !== undefined &&
+      (typeof body.compact.focus !== "string" || body.compact.focus.length > 2000)
+    ) {
+      return "bad:compact (focus must be a string <= 2000 chars when present)";
     }
   }
   return null;
@@ -309,6 +331,38 @@ async function runTurn(sessionId, body, res) {
   // failures used to mint permanent zero-msg sessions (116/358 in
   // the live journal) — a failed turn must not create a session.
   const session = store.ensure(sessionId);
+
+  // Manual compaction (Task 1): no user message is appended — the run
+  // compacts and ends done (runLoop's compact branch); a compaction
+  // record is the only journal change.
+  if (body.compact) {
+    const controller = new AbortController();
+    const turn = { controller, finished: false };
+    live.set(sessionId, turn);
+    const finish = () => {
+      turn.finished = true;
+      if (live.get(sessionId) === turn) live.delete(sessionId);
+      try {
+        store.flush(sessionId);
+      } catch {}
+    };
+    const timer = setTimeout(
+      () => {
+        if (turn.finished) return;
+        controller.abort(new Error("turn_timeout"));
+        sseEvent(res, { event: "error", code: "turn_timeout", message: `turn_timeout_exceeded_${body.turn_timeout}s` });
+        try { res.end(); } catch {}
+        finish();
+      },
+      Math.max(1, body.turn_timeout) * 1000,
+    );
+    try {
+      await runLoopTurn(sessionId, session, body, res, turn, finish, timer, null, sessionFresh);
+    } finally {
+      clearTimeout(timer);
+    }
+    return;
+  }
 
   const userMsg = {
     id: newMessageId("msg"),

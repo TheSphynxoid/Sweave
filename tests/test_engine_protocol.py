@@ -285,3 +285,46 @@ def test_engine_sidecar_declares_the_same_protocol_version():
     assert m, "serve.js must declare PROTOCOL_VERSION as a plain string literal"
     assert m.group(1) == PROTOCOL_VERSION
     assert "SWEAVE_ENGINE_PROTOCOL_VERSION" not in serve
+
+
+def test_compact_field_and_compaction_event_are_in_both_vocabularies():
+    """Slash-commands plan Task 1: the manual-compaction surface is
+    additive in BOTH owners of the vocabulary — protocol.py (the owner)
+    and serve.js validateRun (its projection). No version bump: the
+    field and the event name ride the v4 protocol unchanged."""
+    import re
+    from pathlib import Path
+
+    assert "compact" in RUN_REQUEST_OPTIONAL
+    assert "compaction" in TRACE_EVENT_NAMES
+    assert PROTOCOL_VERSION == "4"
+    # A compact run may omit composed_prompt entirely; a normal run may
+    # not (the field stays required without compact).
+    ok = _valid_run_body(compact={"focus": "keep decisions"})
+    del ok["composed_prompt"]
+    assert validate_run_request(ok)["compact"] == {"focus": "keep decisions"}
+    ok2 = _valid_run_body(compact={})
+    del ok2["composed_prompt"]
+    assert validate_run_request(ok2) is ok2
+    with pytest.raises(ValueError, match="missing:composed_prompt"):
+        no_prompt = _valid_run_body()
+        del no_prompt["composed_prompt"]
+        validate_run_request(no_prompt)
+    # Shape: an object; focus an optional string <= 2000 chars.
+    for bad in ("x", ["x"], {"focus": 5}, {"focus": "a" * 2001}):
+        with pytest.raises(ValueError, match="bad:compact"):
+            validate_run_request(_valid_run_body(compact=bad))
+    assert validate_run_request(_valid_run_body(compact={"focus": "f" * 2000})) is not None
+
+    # serve.js mirrors the same named rejections (the drift guard: the
+    # engine's validateRun refuses the shapes protocol.py refuses).
+    serve = (
+        Path(__file__).resolve().parent.parent / "sweave-engine" / "src" / "serve.js"
+    ).read_text(encoding="utf-8")
+    assert "bad:compact" in serve
+    assert re.search(r"bad:compact \(must be an object when present\)", serve), (
+        "serve.js validateRun must refuse non-object compact"
+    )
+    assert re.search(r"bad:compact \(focus must be a string <= 2000 chars when present\)", serve), (
+        "serve.js validateRun must refuse an oversized/non-string focus"
+    )

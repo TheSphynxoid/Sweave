@@ -720,27 +720,49 @@ export function effectiveHistory(entries, session) {
  * (any earlier compaction already applied). Returns null, or
  * `{ throughId, pinIds, coveredIdx }`: cover entries[1..coveredIdx]
  * (index 0 is the session's charter anchor and is never covered).
+ *
+ * `opts.manual === true` (a /run `compact` field, the slash-commands
+ * plan Task 1) compacts on request: the COMPACT_AT_FRACTION threshold
+ * is skipped, and the verbatim tail is only the newest complete step
+ * (from the last assistant entry onward — never starting the kept
+ * range with a tool result). A history with nothing to cover (one
+ * exchange, or everything after the last summary) returns null; the
+ * caller answers `compaction` `skipped` / "nothing to compact".
  */
-export function compactionPlan(entries, budget, liveMessageId = null) {
+export function compactionPlan(entries, budget, liveMessageId = null, opts = {}) {
   const b = effectiveBudget(budget);
   const list = Array.isArray(entries) ? entries : [];
-  const overChars = historyChars(list) > b.maxChars * COMPACT_AT_FRACTION;
-  const overCount =
-    Number.isFinite(b.maxMessages) && list.length > b.maxMessages * COMPACT_AT_FRACTION;
-  if (!overChars && !overCount) return null;
+  if (!opts.manual) {
+    const overChars = historyChars(list) > b.maxChars * COMPACT_AT_FRACTION;
+    const overCount =
+      Number.isFinite(b.maxMessages) && list.length > b.maxMessages * COMPACT_AT_FRACTION;
+    if (!overChars && !overCount) return null;
+  }
   // Keep the newest COMPACT_TAIL_FRACTION verbatim (by chars, and by
-  // count when the budget counts messages).
-  const tailChars = b.maxChars * COMPACT_TAIL_FRACTION;
-  const tailCount = Number.isFinite(b.maxMessages)
-    ? Math.floor(b.maxMessages * COMPACT_TAIL_FRACTION)
-    : Infinity;
+  // count when the budget counts messages). Manual keeps only the
+  // newest complete step: from the last assistant entry onward, so the
+  // summary has something verbatim after it (the design's "builder's
+  // call" on the exact tail rule).
   let k = list.length;
-  let acc = 0;
-  while (k > 1) {
-    const c = entryChars(list[k - 1]);
-    if (acc + c > tailChars || list.length - (k - 1) > tailCount) break;
-    acc += c;
-    k -= 1;
+  if (opts.manual) {
+    for (let i = list.length - 1; i >= 1; i--) {
+      if (list[i] && list[i].role === "assistant") {
+        k = i;
+        break;
+      }
+    }
+  } else {
+    const tailChars = b.maxChars * COMPACT_TAIL_FRACTION;
+    const tailCount = Number.isFinite(b.maxMessages)
+      ? Math.floor(b.maxMessages * COMPACT_TAIL_FRACTION)
+      : Infinity;
+    let acc = 0;
+    while (k > 1) {
+      const c = entryChars(list[k - 1]);
+      if (acc + c > tailChars || list.length - (k - 1) > tailCount) break;
+      acc += c;
+      k -= 1;
+    }
   }
   // The first kept entry never starts with a tool result (an orphan
   // without its call), and the last covered entry is a real journal

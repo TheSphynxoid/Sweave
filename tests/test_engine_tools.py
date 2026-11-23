@@ -15,6 +15,7 @@ single-shot regression.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -22,6 +23,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import httpx
 import pytest
 
 from tests.sidecars import (
@@ -45,7 +47,17 @@ STUB: dict = {
     "permission_status": {"status": "answered", "response": "once"},
     "compactions": [],
     "compact_reply": "SUMMARY: stub summary of the earlier work",
+    # Manual-compaction knobs (slash-commands plan Task 1): a delay
+    # before the compaction reply streams (the abort-mid-call test)
+    # and reasoning text streamed ahead of the summary (visibility
+    # events). Both reset in _reset_stub.
+    "compact_delay": 0.0,
+    "compact_reasoning": "",
 }
+
+# Module fixture state that is not a stub: the sidecar's data dir (the
+# engine journal shards — ground truth for "was a compaction recorded").
+SIDECAR: dict = {"data_dir": None}
 
 
 def _sse_chunk(obj: dict) -> bytes:
@@ -117,13 +129,26 @@ class _Handler(BaseHTTPRequestHandler):
                 if STUB.get("compact_fail"):
                     return self._send(400, {"error": {"message": "context too long", "code": 400}})
                 step = {"text": STUB["compact_reply"]}
+                is_compaction = True
             else:
                 step = STUB["script"].pop(0) if STUB["script"] else {"text": "DONE"}
+                is_compaction = False
+            if is_compaction and STUB.get("compact_delay"):
+                # Abort-mid-call: hold the reply headers open past the
+                # /abort (an Event, test-controlled).
+                STUB["compact_delay"].wait(timeout=30)
             self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             try:
+                if is_compaction and STUB.get("compact_reasoning"):
+                    # A compaction request may stream reasoning first
+                    # (the visibility events feed off it).
+                    self.wfile.write(
+                        _sse_chunk({"choices": [{"delta": {"reasoning_content": STUB["compact_reasoning"]}}]})
+                    )
+                    self.wfile.flush()
                 if step.get("text"):
                     self.wfile.write(_sse_chunk({"choices": [{"delta": {"content": step["text"]}}]}))
                     self.wfile.flush()
@@ -187,6 +212,41 @@ def _reset_stub():
     STUB["compactions"] = []
     STUB["compact_reply"] = "SUMMARY: stub summary of the earlier work"
     STUB["compact_fail"] = False
+    STUB["compact_delay"] = None
+    STUB["compact_reasoning"] = ""
+
+
+def _engine_journal(session_id: str) -> dict:
+    """The sidecar's durable journal for one session (its shard file,
+    the ground truth `session.compactions` reads come from)."""
+    shard = SIDECAR["data_dir"] / "sessions" / f"{session_id}.json"
+    return json.loads(shard.read_text(encoding="utf-8"))
+
+
+async def _journal_settled(session_id: str, expect_msgs: int | None = None, timeout: float = 10.0) -> dict:
+    """Read the journal shard after the sidecar's turn-end flush lands.
+
+    The flush is a rename over the shard (writeShardAsync); on Windows
+    a rename fails with EPERM when a reader holds the file open, so a
+    naive poll can both lose the read and (worse) make the SIDECAR's
+    write fail. Read gently: sleep first (the flush runs at turn end,
+    off the hot path), tolerate transient read errors, and stop as soon
+    as the expected message count shows up (when given)."""
+    import time
+
+    shard = SIDECAR["data_dir"] / "sessions" / f"{session_id}.json"
+    deadline = time.monotonic() + timeout
+    last: dict = {}
+    while True:
+        await asyncio.sleep(0.3)  # space reads out of the rename's way
+        try:
+            last = json.loads(shard.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            last = {}  # mid-rename; the next tick rereads
+        if expect_msgs is not None and len(last.get("messages") or []) >= expect_msgs:
+            return last
+        if time.monotonic() > deadline:
+            return last
 
 
 @pytest.fixture(scope="module")
@@ -220,6 +280,9 @@ def sidecar(tmp_path_factory, env_urls):
     wait_for_health(url)
     saved = {k: os.environ.get(k) for k in ("SWEAVE_ENGINE_URL",)}
     os.environ["SWEAVE_ENGINE_URL"] = url
+    # The engine session shards live here: tests that need the journal
+    # ground truth (a compaction recorded or not) read this directory.
+    SIDECAR["data_dir"] = data_dir
     try:
         yield url
     finally:
@@ -1385,6 +1448,54 @@ async def test_compaction_keeps_the_prefix_stable_past_the_budget(sidecar, workt
     assert len(boundaries) == len(STUB["compactions"])
 
 
+async def test_auto_compaction_emits_the_same_events(sidecar, worktree):
+    """Visibility (slash-commands plan Task 1): an AUTOMATIC compaction
+    emits the same phased events a manual one does — started (trigger
+    auto), reasoning/text while the summary streams, done — on the raw
+    SSE surface the Python side will consume in Task 3."""
+    _reset_stub()
+    for i in range(12):
+        (worktree / f"big{i}.txt").write_text(
+            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
+            encoding="utf-8",
+        )
+    STUB["compact_reasoning"] = "thinking about the summary"
+    STUB["script"] = [
+        {"calls": [_call("read", {"filePath": f"big{i % 12}.txt", "offset": 1 + i // 12})]}
+        for i in range(60)
+    ] + [{"text": "ALL READ"}]
+    sid = "eng_compact_auto_events"
+    events = await _stream_run(
+        sidecar,
+        _run_body(sid, worktree, composed_prompt="read everything", context_limit=20000),
+    )
+    assert _terminal(events, "done")
+    assert STUB["compactions"], "the run compacted at least once"
+    comps = _compaction_events(events)
+    phases = [c.get("phase") for c in comps]
+    n_compactions = len(STUB["compactions"])
+    assert phases.count("started") == n_compactions
+    started = [c for c in comps if c.get("phase") == "started"]
+    assert all(c["trigger"] == "auto" for c in started)
+    assert not any("focus" in c for c in started)  # no focus on the auto path
+    # Each compaction's summary call streamed the reasoning then the
+    # summary (the joins carry one copy per compaction — an automatic
+    # compaction may re-fire on a long run).
+    reasoning = [c for c in comps if c.get("phase") == "reasoning"]
+    assert reasoning and "".join(c["text"] for c in reasoning) == STUB["compact_reasoning"] * n_compactions
+    texts = [c for c in comps if c.get("phase") == "text"]
+    assert texts and "".join(c["text"] for c in texts) == STUB["compact_reply"] * n_compactions
+    dones = [c for c in comps if c.get("phase") == "done"]
+    assert len(dones) == n_compactions
+    assert all(d["coveredMessages"] > 0 for d in dones)
+    # started -> reasoning/text -> done, in order, per compaction.
+    order = [p for p in phases if p in ("started", "reasoning", "text", "done")]
+    assert order.index("started") < order.index("done")
+    # The cost record still rides step.boundary (the watcher counts it).
+    sse_boundaries = [e for e in events if e.get("event") == "step.boundary" and e.get("reason") == "compaction"]
+    assert len(sse_boundaries) == len(STUB["compactions"])
+
+
 @needs_node
 async def test_failed_summary_call_falls_back_and_the_turn_goes_on(sidecar, worktree):
     """A summary call that fails never fails the turn: the compaction
@@ -1419,6 +1530,250 @@ async def test_failed_summary_call_falls_back_and_the_turn_goes_on(sidecar, work
     assert "big0.txt" in summarized[-1]
     boundaries = [p for p in trace.of("step.boundary") if p.get("reason") == "compaction"]
     assert boundaries and all(p["compaction"]["fallback"] for p in boundaries)
+
+
+# ---------------------------------------------------------------------------
+# Manual compaction: the /run `compact` field + visible `compaction`
+# events (slash-commands plan Task 1). A compact run goes through the
+# raw /run surface (httpx): the Python harness forwards `compact` in
+# Task 3; the engine owns the field from Task 1.
+# ---------------------------------------------------------------------------
+
+
+def _run_body(session_id: str, worktree: Path, **overrides) -> dict:
+    """A minimal valid /run body against the stubbed openrouter base."""
+    return {
+        "session_id": session_id,
+        "composed_prompt": "do the task",
+        "tools": ["read"],
+        "permission_map": {},
+        "model": {"provider": "openrouter", "model_id": "test-model"},
+        "turn_timeout": 60,
+        "cwd": str(worktree),
+        **overrides,
+    }
+
+
+async def _stream_run(sidecar: str, body: dict) -> list[dict]:
+    """POST /run, return every SSE event as a dict (in wire order)."""
+    events: list[dict] = []
+    async with httpx.AsyncClient(base_url=sidecar, timeout=60.0) as client:
+        async with client.stream("POST", "/run", json=body) as resp:
+            assert resp.status_code == 200, resp.status_code
+            async for line in resp.aiter_lines():
+                if line.startswith("data:"):
+                    events.append(json.loads(line[5:]))
+    return events
+
+
+def _terminal(events: list[dict], name: str) -> dict:
+    """The one `name` terminal event (done / error) of a run."""
+    found = [e for e in events if e.get("event") == name]
+    assert found, f"no {name} event in {[e.get('event') for e in events]}"
+    return found[-1]
+
+
+def _compaction_events(events: list[dict]) -> list[dict]:
+    return [e for e in events if e.get("event") == "compaction"]
+
+
+async def _build_session(sidecar: str, worktree: Path, session_id: str, steps: int) -> int:
+    """Run a scripted session of `steps` read-steps (the raw /run
+    surface, same one the compact run itself uses). Returns only after
+    the journal on disk carries the setup turn's appends, and returns
+    the journal's message count (the pre-compact baseline)."""
+    STUB["script"] = [
+        {"calls": [_call("read", {"filePath": f"big{i % 12}.txt", "offset": 1 + i // 12})]}
+        for i in range(steps)
+    ] + [{"text": "SETUP DONE"}]
+    events = await _stream_run(
+        sidecar, _run_body(session_id, worktree, composed_prompt="read everything")
+    )
+    assert _terminal(events, "done")
+    # 1 (user) + 2*steps (each read step's assistant+tool) + 1 (final).
+    journal = await _journal_settled(session_id, expect_msgs=2 * steps + 2)
+    assert journal["messages"], "the journal never flushed the setup turn"
+    return len(journal["messages"])
+
+
+async def test_compact_run_compacts_without_a_user_message(sidecar, worktree):
+    """A /run with `compact: {}` and an empty composed_prompt compacts
+    on request: no user message lands in the journal, the run ends
+    done, and the compaction events stream started -> text -> done."""
+    _reset_stub()
+    for i in range(12):
+        (worktree / f"big{i}.txt").write_text(
+            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
+            encoding="utf-8",
+        )
+    sid = "eng_compact_manual"
+    n_before = await _build_session(sidecar, worktree, sid, steps=6)
+
+    body = _run_body(sid, worktree, composed_prompt="", compact={})
+    events = await _stream_run(sidecar, body)
+    assert _terminal(events, "done")
+    # No user message was appended for the compact run: `done` names no
+    # prompt unit (user_message_id is null).
+    assert _terminal(events, "done").get("user_message_id") is None
+    comps = _compaction_events(events)
+    assert [c.get("phase") for c in comps][:1] == ["started"]
+    assert comps[0]["trigger"] == "manual"
+    assert comps[0]["id"]
+    texts = [c for c in comps if c.get("phase") == "text"]
+    assert texts, "the summary streamed as compaction text events"
+    done = [c for c in comps if c.get("phase") == "done"]
+    assert len(done) == 1
+    assert done[0]["coveredMessages"] > 0
+    assert done[0]["summary"] == STUB["compact_reply"]
+    assert done[0]["fallback"] is False
+    # The journal gained NO user message: the compaction record only.
+    # (The settled read waits out the writeShardAsync that persists it.)
+    after = await _journal_settled(sid, expect_msgs=n_before)
+    assert len(after["messages"]) == n_before
+    assert not any(m["role"] == "user" for m in after["messages"][n_before:])
+    assert len(after["compactions"]) == 1
+    # The stub saw exactly one compaction request.
+    assert len(STUB["compactions"]) == 1
+
+
+async def test_compact_focus_reaches_the_summary_request(sidecar, worktree):
+    """`compact.focus` is appended to the summary instruction: the
+    recorded compaction request's last message carries the focus text."""
+    _reset_stub()
+    for i in range(12):
+        (worktree / f"big{i}.txt").write_text(
+            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
+            encoding="utf-8",
+        )
+    sid = "eng_compact_focus"
+    await _build_session(sidecar, worktree, sid, steps=6)
+    body = _run_body(
+        sid, worktree, composed_prompt="", compact={"focus": "keep the API decisions"}
+    )
+    events = await _stream_run(sidecar, body)
+    assert _terminal(events, "done")
+    assert STUB["compactions"], "the compaction request fired"
+    last = STUB["compactions"][-1]["messages"][-1]["content"]
+    assert "keep the API decisions" in last
+    # started carries the focus verbatim.
+    started = [c for c in _compaction_events(events) if c.get("phase") == "started"]
+    assert started and started[0]["focus"] == "keep the API decisions"
+
+
+async def test_compact_with_nothing_to_cover_is_skipped(sidecar, worktree):
+    """A compact run on a session with nothing to cover (one exchange)
+    emits one `skipped` compaction event, records nothing, ends done."""
+    _reset_stub()
+    sid = "eng_compact_skipped"
+    body = _run_body(sid, worktree, composed_prompt="first task")
+    events = await _stream_run(sidecar, body)
+    assert _terminal(events, "done")
+    assert len(STUB["compactions"]) == 0
+    sid2 = "eng_compact_skipped"
+    events = await _stream_run(
+        sidecar, _run_body(sid2, worktree, composed_prompt="", compact={})
+    )
+    assert _terminal(events, "done")
+    comps = _compaction_events(events)
+    assert len(comps) == 1
+    assert comps[0]["phase"] == "skipped"
+    assert comps[0]["reason"] == "nothing to compact"
+    # Ground truth: nothing was recorded on the engine session.
+    journal = await _journal_settled(sid2)
+    assert journal.get("compactions") in (None, [])
+
+
+async def test_failed_manual_summary_falls_back(sidecar, worktree):
+    """A failed summary call on a manual compaction falls back to the
+    assistant's notes: `done.fallback: true`, the run still ends done."""
+    _reset_stub()
+    STUB["compact_fail"] = True
+    for i in range(12):
+        (worktree / f"big{i}.txt").write_text(
+            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
+            encoding="utf-8",
+        )
+    sid = "eng_compact_fallback"
+    await _build_session(sidecar, worktree, sid, steps=6)
+    body = _run_body(sid, worktree, composed_prompt="", compact={})
+    events = await _stream_run(sidecar, body)
+    assert _terminal(events, "done")
+    done = [c for c in _compaction_events(events) if c.get("phase") == "done"]
+    assert len(done) == 1
+    assert done[0]["fallback"] is True
+    assert "No model summary" in done[0]["summary"]
+    # The record landed on the engine session (writeShardAsync persists
+    # it; the settled read waits that out).
+    after = await _journal_settled(sid, expect_msgs=None)
+    deadline = asyncio.get_event_loop().time() + 10.0
+    while len(after.get("compactions") or []) < 1 and asyncio.get_event_loop().time() < deadline:
+        after = await _journal_settled(sid, expect_msgs=None)
+    assert len(after["compactions"]) == 1
+
+
+async def test_abort_during_a_manual_compaction_records_nothing(sidecar, worktree):
+    """Review Focus 4: an abort mid-summary-call records no compaction
+    and leaves the session usable (a following normal /run succeeds)."""
+    _reset_stub()
+    for i in range(12):
+        (worktree / f"big{i}.txt").write_text(
+            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
+            encoding="utf-8",
+        )
+    sid = "eng_compact_abort"
+    n_before = await _build_session(sidecar, worktree, sid, steps=6)
+
+    STUB["compact_delay"] = threading.Event()
+    run_task = asyncio.create_task(
+        _stream_run(sidecar, _run_body(sid, worktree, composed_prompt="", compact={}))
+    )
+    # Wait until the stub holds the compaction reply open (the request
+    # is recorded the moment it arrives), then abort mid-call.
+    for _ in range(100):
+        if STUB["compactions"]:
+            break
+        await asyncio.sleep(0.05)
+    assert STUB["compactions"], "the compaction request reached the stub"
+    async with httpx.AsyncClient(base_url=sidecar, timeout=10.0) as client:
+        resp = await client.post("/abort", json={"session_id": sid})
+        assert resp.status_code == 200
+        assert resp.json()["outcome"] == "acknowledged"
+    STUB["compact_delay"].set()
+    events = await asyncio.wait_for(run_task, timeout=30)
+    # The turn ended in the error path (aborted), not done.
+    assert any(e.get("event") == "error" for e in events)
+    # Ground truth: no compaction record on the engine session. The
+    # abort path adds no journal entry of its own, so the settled read
+    # (expect the pre-compact count) settles fast.
+    after = await _journal_settled(sid, expect_msgs=n_before)
+    assert after.get("compactions") in (None, []), (
+        "an aborted compaction records nothing"
+    )
+    # The session is usable: a following normal /run succeeds.
+    STUB["script"] = [{"text": "BACK ON TRACK"}]
+    follow = await _stream_run(sidecar, _run_body(sid, worktree, composed_prompt="carry on"))
+    assert _terminal(follow, "done")
+    final = await _journal_settled(sid, expect_msgs=n_before + 3)
+    assert final.get("compactions") in (None, [])
+    assert len(final["messages"]) > n_before
+
+
+async def test_bad_compact_field_is_400(sidecar):
+    """`compact` must be an object with an optional string `focus`
+    (<= 2000 chars): anything else is a named 400, no session minted."""
+    import uuid
+
+    async def one(payload_sid, compact):
+        async with httpx.AsyncClient(base_url=sidecar, timeout=10.0) as client:
+            resp = await client.post(
+                "/run",
+                json=_run_body(payload_sid, Path("."), composed_prompt="", compact=compact),
+            )
+            assert resp.status_code == 400
+            assert "bad:compact" in resp.json()["reason"]
+
+    await one(f"eng_bad_{uuid.uuid4().hex[:8]}", "x")
+    await one(f"eng_bad_{uuid.uuid4().hex[:8]}", {"focus": "a" * 2001})
 
 
 # ---------------------------------------------------------------------------
