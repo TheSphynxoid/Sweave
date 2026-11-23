@@ -105,11 +105,15 @@ cost or a backstop and lands alongside live runs.
    `timeout` 124) is named in the result. Test-pinned.
 2. **A3 bypass (done, `2cf21ec`):** a ceiling trip files keep/stop in a
    real server instead of killing. Test-pinned (real lifespan).
-3. **Step R:** the engine's history budget comes from the model's
+3. **Step W:** a run is watched and measured from Sweave's own API,
+   live, with the Measurement fields; the operator's watcher and the
+   baseline row come from it, not from hand-parsed trace files.
+   Test-pinned (see Step W).
+4. **Step R:** the engine's history budget comes from the model's
    context limit, so a run the size of Step 3 (~300 steps, peak context
    ~121k tokens) never slides the window on glm-5.3-flash (~1M tokens).
    Test-pinned (see Step R).
-4. **First resumed run** (the confirming measurement): no
+5. **First resumed run** (the confirming measurement): no
    harness-caused death, cache-read share **≥ 70%** over the whole run,
    every timed-out test visible to the model as a failure. If it misses,
    dogfooding pauses again (ruling 2).
@@ -118,8 +122,41 @@ cost or a backstop and lands alongside live runs.
 
 ### Phase A — the harness tells the truth and stops wasting
 
-Order after the reslice: A1 (done) → A3 bypass (done) → **Step R** →
-dogfooding resumes → A2b, A3b, A4 (built here, measured on live runs).
+Order after the reslice: A1 (done) → A3 bypass (done) → **Step W** →
+**Step R** → dogfooding resumes → A2b, A3b, A4 (built here, measured on
+live runs). W goes first so R's effect on the cache share is read from
+the new watcher.
+
+- **Step W. Live run observation (user request 2026-11-23: "better
+  observation, so you can have a better watcher"; B3's backend half,
+  moved forward).** Question: what is a running delegation doing and
+  costing right now? Starting point (verified at `c0ca631`): the
+  session usage projector (`sweave/stats/session_usage.py`, served at
+  `GET /api/sessions/{id}/usage`) folds only `tokens_used`, which a
+  delegation writes **once, at the end** (the Step 3 #2 trace has one),
+  so a running specialist shows nothing; the per-step data is already in
+  the trace (`step.boundary` tokens + cache, `tool.*`, `permission.asked`,
+  `status_changed`). Owners: the trace is the source (one writer, the
+  runtime's `TraceLog`); the per-delegation fold is a new pure function
+  beside the session projector in `sweave/stats/` (one owner of "what a
+  run measured", consumed by the API, the watcher and later the Stats
+  page); no new writer, no new store. Shape:
+  - per delegation, live: status, steps, input tokens, cache-read share
+    (whole run and the last 20 steps), peak context vs the model's
+    limit, tool calls, `bash` calls and failures, permission asks
+    (pending one named), last event and its age, the most repeated
+    command and its count, how it ended;
+  - served per delegation and per chat session (the session's tree);
+  - `scripts/watch_run.py <session>`: polls that endpoint and prints
+    one line per *change worth acting on* (status change, new ask, stall
+    past N seconds, last-20 cache share under 50%, same command N times,
+    ceiling question), and at the end prints the Measurement row for
+    this document. The operator's Monitor runs this script.
+  Gate: fold tests over a fixture trace (incl. the running case: no
+  `tokens_used` yet, numbers still non-zero), one endpoint test, a
+  watcher test on scripted snapshots (prints changes once, not every
+  poll); then the first resumed run is watched with it.
+
 
 - **Step R. Model-sized history budget (first half of A2; resumes
   dogfooding).** The engine's `HISTORY_MAX_CHARS` / `HISTORY_MAX_MESSAGES`
