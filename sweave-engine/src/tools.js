@@ -81,7 +81,7 @@ export const UNIX_SHELL = detectUnixShell();
 // variants deterministically.
 export function bashDescriptionFor(shell, platform) {
   const tail =
-    "Oversized output keeps the tail (most recent); redirect to a file only for logs you will grep, and prefer the OS temp dir.";
+    "Oversized output keeps the tail (most recent), and every pipeline stage's exit status is reported, so piping test or build output through grep/head/tail is unnecessary (and hides failures); redirect to a file only for logs you will grep, and prefer the OS temp dir.";
   if (shell)
     return `Run a shell command in the turn cwd via Git Bash on Windows (Unix syntax: pipes, grep, head all work; prefer relative paths). ${tail}`;
   if ((platform ?? process.platform) === "win32")
@@ -499,6 +499,51 @@ export function bashHeredocRejected(command) {
   );
 }
 
+// Pipeline status (HARNESS_HARDENING_PLAN A1, 2026-11-23): a
+// pipeline's exit status is its LAST stage's, so `timeout 60 node
+// --test x | grep ... | head` reports success while the test hung
+// (Step 3 dogfood: 170 of 174 piped test runs). Under bash the
+// command is followed by a trailer that prints PIPESTATUS to stderr
+// behind a marker and re-exits with the last stage's status, so the
+// pipeline's meaning is unchanged; the marker is stripped and any
+// failing earlier stage is named in the result. Heredocs are
+// rejected before this point, so appending a line is safe. 141
+// (SIGPIPE: the reader closed early, e.g. `| head`) is not a failure.
+const PIPESTATUS_MARK = "__SWEAVE_PIPESTATUS__";
+const STATUS_SHELL =
+  UNIX_SHELL || (process.platform !== "win32" && existsSync("/bin/bash") ? "/bin/bash" : null);
+
+function withPipeStatus(command) {
+  return (
+    `${command}\n` +
+    `__sweave_ps=("\${PIPESTATUS[@]}"); ` +
+    `printf '\\n${PIPESTATUS_MARK}%s\\n' "\${__sweave_ps[*]}" >&2; ` +
+    `exit "\${__sweave_ps[\${#__sweave_ps[@]}-1]}"`
+  );
+}
+
+/** Strip the marker; return [cleanStderr, stagesNote|null]. */
+function takePipeStatus(stderr) {
+  const re = new RegExp(`\\r?\\n?${PIPESTATUS_MARK}([0-9 ]*)\\r?\\n?$`);
+  const m = re.exec(stderr || "");
+  if (!m) return [stderr || "", null];
+  const clean = (stderr || "").slice(0, m.index);
+  const stages = m[1].trim().split(/\s+/).filter(Boolean).map(Number);
+  if (stages.length < 2) return [clean, null];
+  const bad = stages
+    .slice(0, -1)
+    .map((code, i) => ({ code, i }))
+    .filter(({ code }) => code !== 0 && code !== 141);
+  if (!bad.length) return [clean, null];
+  const named = bad
+    .map(({ code, i }) => (code === 124 ? `stage ${i + 1} timed out` : `stage ${i + 1} exited ${code}`))
+    .join(", ");
+  return [
+    clean,
+    `[pipeline stages exited: ${stages.join(" ")} — ${named}; the pipeline's own status is its last stage's]`,
+  ];
+}
+
 function runBash(cwd, command, timeoutMs, signal) {
   return new Promise((resolvePromise) => {
     // Heredoc guard (agent parity): `cat <<EOF ...` file authoring
@@ -541,7 +586,7 @@ function runBash(cwd, command, timeoutMs, signal) {
       resolvePromise(value);
     };
     const child = exec(
-      command,
+      STATUS_SHELL ? withPipeStatus(command) : command,
       {
         cwd,
         timeout,
@@ -556,10 +601,16 @@ function runBash(cwd, command, timeoutMs, signal) {
         // abort still kills the direct child — grandchildren may
         // orphan exactly as under cmd, no worse). Undefined keeps
         // the platform default.
-        ...(UNIX_SHELL ? { shell: UNIX_SHELL } : {}),
+        // POSIX: bash explicitly (PIPESTATUS), when present.
+        ...(STATUS_SHELL ? { shell: STATUS_SHELL } : {}),
       },
       (error, stdout, stderr) => {
-        const out = truncateTail((stdout || "") + (stderr ? `\n[stderr]\n${stderr}` : ""));
+        const [cleanErr, stagesNote] = takePipeStatus(stderr);
+        const out = truncateTail(
+          (stdout || "") +
+            (cleanErr ? `\n[stderr]\n${cleanErr}` : "") +
+            (stagesNote ? `\n${stagesNote}` : "")
+        );
         if (error) {
           if (error.killed && (error.signal === "SIGTERM" || error.signal === "SIGKILL")) {
             settle({
