@@ -354,3 +354,75 @@ questions (one multi-select) and the answers reach the model.
   verify-first item).
 * **Stale-sidecar mixes.** A sidecar from before Step 3 still returns
   `queued:`; the harness-agnostic wording keeps that correct.
+
+## Follow-ups from the Step 2 dogfood run (2026-11-23)
+
+Step 2 is being run inside Sweave itself (isolated 8100 server, project
+on branch `dogfood/step2`, orchestrator + `backend-specialist` on
+glm-5.3-flash) and serves as the **before** measurement for Steps 3/6.
+Items found so far; not yet ordered into steps.
+
+* **Always-allow outside the project scopes to the folder** (user-locked
+  2026-11-23; supersedes the exact-path half of the 2026-09-15 ruling).
+  Evidence: the run's five `%TEMP%` script writes each re-asked after
+  "always allow" (`scope_folder: null`), so "always" behaved as "once".
+  "Always allow" grants the target's folder and its subfolders. Guard:
+  if that folder is a drive/filesystem root, the home directory itself,
+  or contains `~/.sweave`, `~/.ssh` or a similar secret store, the grant
+  stays exact-path and the ask card says why. The card always names the
+  folder being granted. The guard is the default; per-project override
+  is allowed via the project overlay (`{project}/.sweave/config.yaml`,
+  `OVERRIDABLE_SECTIONS` in `config/manager.py` gains a permissions
+  section). Owner: the grant store in `sweave-engine/src/loop.js`
+  (`resolveAsk` / `approvalMatches`).
+* **Per-run scratch folder** (policy default, B2): each delegation gets
+  `%TEMP%/sweave/<delegation_id>/`, read+write pre-granted and named in
+  the prompt, so agent-created scratch files never ask. Other `%TEMP%`
+  writes keep asking.
+* **Tests depend on gitignored repo-root files.**
+  `test_engine_selection.py::test_variant_refused_verified_means_drift`
+  and `test_routers_smoke.py::test_api_models` fail in any fresh
+  checkout or worktree (no `models.yaml` / `models.meta.json`);
+  reproduced at `5d61826`. Every specialist in a worktree hits this.
+* **Re-read reduction** (tokens, cost, latency): measure first from this
+  run's traces (files read per agent, orchestrator/specialist overlap,
+  same-agent re-reads, re-send cost), then choose among: unchanged-read
+  stub within a session (correct only while the earlier read is still in
+  history), excerpt hand-off in the brief (policy default), shared-prefix
+  ordering for provider prompt caching, files attached to `defer`.
+* **Agent test runs saturate the CPU.** `pytest -n auto` from a
+  specialist uses every core for ~5 min; consider a worker-count default
+  for agent-run suites and showing the long-running command in the UI.
+* **Engine `edit` rejects CRLF regions.** Every repo file is CRLF, so
+  the specialist did every edit through a `%TEMP%` patch script (the
+  source of the temp-file asks and many of its 172 `bash` calls).
+* **Review flow, three seams.** (a) The orchestrator's final answer asked
+  the user whether to dispatch a reviewer while the system had already
+  auto-dispatched one at the same instant. (b) The reviewer's brief named
+  the task id (`309490df`) as if it were a commit; it had to work out
+  that HEAD was the work. (c) The reviewer's APPROVE stayed in its text:
+  the record's `verdict` is empty and the reviewer itself sits in
+  `review` status.
+* **"needs input" has two referents and no action beside it** (A2).
+  `needs_attention` means "answer a pending escalation" OR "promote a
+  review" (set on every success landing in `review`,
+  `runtime/job_runner.py:2559`), but the thread's delegation card
+  (`TurnDelegations.tsx:248`) always says "needs input" and offers only
+  the escalation preview; the promote action lives on the Children/Plan
+  pages. The reviewer itself also lands in `review`, so a finished
+  review asks for review. Direction: the record/projection carries the
+  kind (`answer` | `review`), the pill names it, and its action sits on
+  the card where the pill is (answer inline / approve or open the diff);
+  a reviewer's verdict settles the reviewer and lands on the reviewed
+  record.
+* **Step 3 input from the reviewer:** a child marked delivered after the
+  round-0 scan but before the wait settles leaves `_wait_for_children`
+  returning `[]`, and synthesis runs with an empty Child Results section
+  and no skip note. Unreachable until Step 3 wires the caller; Step 3
+  must fast-path that case or name delivered children in the note.
+* **Run cost (before measurement).** Orchestrator 41 steps / 2.36M input
+  tokens (92% cached); specialist 277 steps / 24.7M (73% cached), 51 min;
+  reviewer 19 min. The cost driver is steps x context, not single reads;
+  the orchestrator read the same core files the specialist re-read.
+* **Step order:** consider moving Step 6 (`sweave-harness` skill) before
+  Step 3; the gitignored-config failure is its first real entry.
