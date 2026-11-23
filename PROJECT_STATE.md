@@ -25,9 +25,10 @@
 
 ### Next — plan of record (2026-11-23)
 `docs/HARNESS_HARDENING_PLAN.md` (resliced 2026-11-23): A1 bash
-pipeline status and the A3 ceiling-bypass fix are done; **Step R**
-(model-sized history budget) is next and is the resume gate for
-**dogfooding** (AGENTS.md), paused until it lands. Then A2b compaction,
+pipeline status, the A3 ceiling-bypass fix, Step W (live run
+observation: `GET /api/stats/watch`, `scripts/watch_run.py`) and Step R
+(model-sized history budget) are done, so the resume gate for
+**dogfooding** (AGENTS.md) holds; the first resumed run confirms it. Then A2b compaction,
 A3b ceiling redesign and A4 repeated-command detector alongside live
 runs, then Phase B (review flow, permissions, soft interrupt, commit
 stamp + stats), then the rest of `docs/CONCURRENT_TOOLS_PLAN.md`

@@ -126,7 +126,11 @@ operate and extend itself (DESIGN.md §1). Per step:
   and brings it to master by cherry-pick (never `git merge`).
 - Every run is measured against the previous ones (steps, tokens,
   cache share, time, `bash` share, human stops) and its findings land
-  in the active plan's follow-up section before the next run.
+  in the active plan's follow-up section before the next run. Watch and
+  measure with `scripts/watch_run.py --session <id> --base <url> --home
+  <server home>` (it reads `GET /api/stats/watch`, prints only changes
+  worth acting on, and ends with the plan's Measurement rows), not with
+  hand-parsed traces.
 
 ## How we plan — planning session method
 

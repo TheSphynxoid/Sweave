@@ -82,13 +82,15 @@ server ran, the model, human stops.
 | | backend-specialist | 272 | 21.84M | 69% | 30 min | 281 | 224 | 0 | review (approved) |
 | | reviewer | 61 | 2.11M | 95% | ~13 min | 70 | 63 | 0 | APPROVE |
 | Step 3 (`7e62464`, CRLF fix in) | orchestrator | 42 | 2.99M | 86% | — | 64 | 0 | 0 | done (re-dispatched) |
-| | software-engineer #1 | 301 | 55.84M | 71% (~1% after step ~205) | 61 min | 309 | 222 | 0 | **killed at 300** |
+| | software-engineer #1 | 300 | 27.92M | 71% (~2% over the last 20 steps) | 61 min | 309 | 222 | 0 | **killed at 300** |
 | | software-engineer #2 (same engine session) | 192 | 14.02M | **1%** (whole run) | 1h53 (~1h20 of it waiting on ask 1) | 192 | 112 | 2 | review; cherry-picked as `c5bf9d5` + `8fd2759` |
 
 Notes: Step 2's 15 asks were `%TEMP%` patch-script writes (the CRLF
 bug, fixed in `d400c10`); from Step 3 on, `bash` is mostly test runs.
 In Step 3 #1, 174 test runs were piped or redirected and 170 reported
-success. Step 3 had no reviewer: the orchestrator had already ended
+success. (Corrected 2026-11-23 with the Step W fold: the first hand-made
+row read 301 steps / 55.84M because it counted the trip boundary, which
+carries the whole turn's totals, as one more step.) Step 3 had no reviewer: the orchestrator had already ended
 its turn when #2 landed in review, so the operator review (gates +
 diff) was the only gate. Both of #2's asks were commit-message files in
 `%TEMP%` (`sweave-step3-commit1.txt`, then `...commit2.txt`); "always
@@ -290,6 +292,26 @@ package data for `sweave/skills/**`.
   ceiling, the per-project knob) is still to build. Note for the restart
   run: the pulsed re-run gate is now live too, so a wire death with a
   recent beacon asks keep/stop instead of failing.
+
+- **Step W done (2026-11-23).** `sweave/stats/run_watch.py` (the fold,
+  `ac6640f`), `GET /api/stats/watch` (`dc63d31`, security row F4),
+  `scripts/watch_run.py` (`cb2fbb2`). Checked against the Step 3 traces:
+  it reproduces the hand counts and caught the double-counted baseline
+  row above. Not yet run live (the dogfood server predates it); the
+  first resumed run is its live check.
+- **Step R done (2026-11-23).** Engine: `historyBudgetFor` +
+  `capHistory(entries, budget)` in all three mappers and the single-shot
+  path; `context_limit` / `history_fraction` are additive run fields
+  (no bump), mirrored in `validate_run_request` (`04ae1d8`). Python: the
+  runtime sends the registry's `limit.context` per turn, wired in the
+  lifespan and pinned by a real-lifespan test (`bc43668`). Defaults:
+  fraction 0.5, 3 chars/token, no message cap when the window is known
+  (evidence in `sessions.js`). Not done: a per-project config knob for
+  `history_fraction` (the engine accepts it; nothing in config sets it
+  yet).
+- **Resume gate:** items 1-4 hold. Dogfooding may resume; item 5 is the
+  first resumed run, watched with `scripts/watch_run.py`, and needs a
+  dogfood server rebuilt from master (the current one runs `7e62464`).
 
 ## Non-goals
 
