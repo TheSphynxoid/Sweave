@@ -113,6 +113,21 @@ What held: A1's check-the-room list. It is concrete, the three systems it names
 are real, and it is the rule that would have caught the copy-store mistake on
 day one.
 
+## Dogfooding — the standing method (user-locked 2026-11-23)
+
+Plan steps are built by Sweave itself until it can reliably fix,
+operate and extend itself (DESIGN.md §1). Per step:
+- An isolated server (its own working copy and home folder, so the
+  user's server, `~/.sweave` and `config.yaml`/`models.yaml` are never
+  touched), a fresh branch and Sweave project for the step, and the
+  orchestrator given a brief written as a user would write it.
+- The operator watches without steering, then verifies the result
+  (re-runs the gates, reads the diff, weighs the reviewer's verdict)
+  and brings it to master by cherry-pick (never `git merge`).
+- Every run is measured against the previous ones (steps, tokens,
+  cache share, time, `bash` share, human stops) and its findings land
+  in the active plan's follow-up section before the next run.
+
 ## How we plan — planning session method
 
 The planning session's job is to **produce and keep current the plan of record**

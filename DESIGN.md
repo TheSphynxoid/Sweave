@@ -26,6 +26,35 @@ Non-negotiable principles (inherited from Polly):
 5. **Harness-agnostic specs.** Agents are declared in YAML; the executor is swappable
    (OpenCode today; Claude Code / Codex on the roadmap).
 
+### Differentiators and the self-hosting goal (user articulation, 2026-11-23)
+
+Two differentiators, in order:
+1. **Persistent specialists that act as a team.** Work moves between the
+   orchestrator and specialists (`defer`, `hand_off`, `report_back`)
+   with no human copy-paste between agents, and a specialist carries
+   what it learned about a project into its next task. Measure of
+   success: a specialist's Nth task on a project costs fewer steps,
+   tokens and re-reads than its first. As of the 2026-11-23 dogfood
+   runs this does not show yet (each specialist started cold).
+2. **Observability good enough to train on.** Every team run is a
+   record: trajectories, briefs, hand-offs, reviews and outcomes, so
+   anyone training or fine-tuning models can collect team-style
+   engineering and prompting data. Needs, in order: outcome labels
+   (review verdict on the record, human approval, landed or not),
+   provenance (model, config, Sweave commit on every record), exact
+   provider context, a documented export. Consent and secret redaction
+   on export are invariants, not defaults.
+
+**Configurability is what makes both possible and is maintained:**
+policies ship as evidenced defaults with knobs (AGENTS.md B2), never
+as hard-coded behavior.
+
+**Standing method: dogfooding.** From 2026-11-23, Sweave's own plan
+steps are built by Sweave (isolated server, one branch per step; the
+operator reviews and cherry-picks), and every run is measured against
+the previous ones. This continues until Sweave can reliably **fix,
+operate and extend itself**.
+
 ### The two funnels (user articulation, 2026-09-04)
 
 Sweave is two funnels between the human and the machinery:
