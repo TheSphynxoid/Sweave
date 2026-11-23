@@ -1666,7 +1666,9 @@ class JobRunner:
             existing = await self._soft_record(delegation)
         except Exception:  # noqa: BLE001
             existing = None
-        if existing is not None and (
+        from sweave.runtime.escalation import is_pending_notice
+
+        if existing is not None and not is_pending_notice(existing) and (
             existing.get("status") == "pending"
             or _is_soft_limit_record(existing)
         ):
@@ -1730,10 +1732,20 @@ class JobRunner:
             rec = await self._soft_record(delegation)
         except Exception:  # noqa: BLE001
             return "bypass"
-        if rec is not None and rec.get("status") == "pending":
+        from sweave.runtime.escalation import is_pending_notice
+
+        if (
+            rec is not None
+            and rec.get("status") == "pending"
+            and not is_pending_notice(rec)
+        ):
             if not bool((rec.get("metadata") or {}).get("ceiling")):
                 # Another question owns this delegation; don't
-                # overwrite a live ask.
+                # overwrite a live ask. A pending NOTICE (for the
+                # orchestrator) owns nothing against a human ask: the
+                # store carries it into the ceiling record (A4 dogfood
+                # run, 2026-11-23: a notice made the reviewer die at
+                # the ceiling unasked).
                 return "bypass"
         else:
             resume_note = read_resume_note(trace)

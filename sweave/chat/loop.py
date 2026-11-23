@@ -303,6 +303,40 @@ def direct_worktree_task_id(session_id: str) -> str:
     return f"direct-{slug}-{digest}"
 
 
+def child_escalation_lines(agent: str, rec: dict[str, Any] | None) -> list[str]:
+    """Synthesis lines for one child's escalation record.
+
+    2026-10-02 security pass: the question text is CHILD-AUTHORED
+    (whichever agent called the tool); only the answer is
+    human-supplied. Both sides are labelled so the model never reads
+    child text as human instruction. A notice that a human ask
+    replaced in the one-slot store rides on the record as
+    ``superseded_notice`` and is shown too (A4 dogfood run,
+    2026-11-23), so the orchestrator still reads it.
+    """
+    if not isinstance(rec, dict) or rec.get("status") not in {
+        "pending",
+        "answered",
+        "skipped",
+        "timeout",
+    }:
+        return []
+    lines = [
+        f"Child {agent} escalation "
+        f"({rec.get('kind', 'escalation')}/{rec.get('status')}): "
+        f"[child-authored] Q: {str(rec.get('question', '')).strip()} "
+        f"[human-supplied] A: "
+        f"{str(rec.get('response', '') or '').strip() or '(pending)'}"
+    ]
+    carried = rec.get("superseded_notice")
+    if isinstance(carried, dict) and str(carried.get("question") or "").strip():
+        lines.append(
+            f"Child {agent} notice (superseded by the ask above): "
+            f"[child-authored] {str(carried.get('question')).strip()}"
+        )
+    return lines
+
+
 class ChatLoop:
     """The orchestrator chat loop, one per server.
 
@@ -4217,27 +4251,9 @@ class ChatLoop:
                         )
                     except Exception:  # noqa: BLE001
                         child_esc = None
-                    if child_esc is not None and child_esc.get("status") in {
-                        "pending",
-                        "answered",
-                        "skipped",
-                        "timeout",
-                    }:
-                        extra_sections.append(
-                            # 2026-10-02 security pass: the question
-                            # text is CHILD-AUTHORED (whichever agent
-                            # called the tool); only the answer is
-                            # human-supplied. Label both sides so the
-                            # model never reads child text as human
-                            # instruction.
-                            f"Child {child.agent} escalation "
-                            f"({child_esc.get('kind', 'escalation')}/"
-                            f"{child_esc.get('status')}): "
-                            f"[child-authored] Q: "
-                            f"{str(child_esc.get('question', '')).strip()} "
-                            f"[human-supplied] A: "
-                            f"{str(child_esc.get('response', '') or '').strip() or '(pending)'}"
-                        )
+                    extra_sections.extend(
+                        child_escalation_lines(child.agent, child_esc)
+                    )
             synthesis_body = composed_synth.to_body()
             # Hygiene B6: partial-join honesty. The wait above returns
             # whatever is terminal at the deadline — name the unsettled

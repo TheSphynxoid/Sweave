@@ -216,6 +216,21 @@ async def _emit_via(emitter: EventEmitter | None, event: str, data: dict[str, An
         logger.warning("EscalationStore: emit failed for %s: %s", event, e)
 
 
+def is_notice(rec: dict[str, Any] | None) -> bool:
+    """True for a specialist's ``escalate`` notice: a message FOR the
+    orchestrator (kind ``escalation``, audience ``orchestrator``) that
+    asks the human nothing."""
+    return (
+        isinstance(rec, dict)
+        and rec.get("kind") == "escalation"
+        and rec.get("audience") == "orchestrator"
+    )
+
+
+def is_pending_notice(rec: dict[str, Any] | None) -> bool:
+    return is_notice(rec) and rec.get("status") == "pending"  # type: ignore[union-attr]
+
+
 class EscalationStore:
     """Persistence + event surface for ask_human escalations.
 
@@ -384,6 +399,16 @@ class EscalationStore:
                     == reuse_request_id
                 ):
                     return dict(existing), False
+            existing = self._records.get(delegation_id)
+            if is_pending_notice(existing) and not is_notice(rec):
+                # One slot per delegation: a human ask replaces a
+                # pending notice (a notice never blocks one), and the
+                # notice rides along so synthesis still shows it to
+                # the orchestrator (A4 dogfood run, 2026-11-23).
+                rec["superseded_notice"] = {
+                    "question": existing.get("question"),
+                    "created_at": existing.get("created_at"),
+                }
             self._records[delegation_id] = rec
             await self._persist(delegation_id)
         await self._emit(
