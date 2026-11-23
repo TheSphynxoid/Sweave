@@ -326,7 +326,7 @@ test("breadth rule edge: maxSubfolders 0 = never folder-grant (even an empty fol
     countSubfolders: () => 0,
   });
   assert.equal(g.folderGrant, null);
-  assert.equal(g.reason, "has 0 subfolders (over the 0 folder-grant limit)");
+  assert.equal(g.reason, "folder grants are off for this project (limit 0)");
 });
 
 test("breadth rule: an unreadable folder fails closed; the counter is bounded", async () => {
@@ -379,7 +379,7 @@ test("max_subfolders rides the run body and narrows the grant (production seam)"
   assert.equal(asks[0].metadata.scope_folder, null);
   assert.match(
     asks[0].metadata.scope_guard,
-    /has 0 subfolders \(over the 0 folder-grant limit\)/,
+    /folder grants are off for this project \(limit 0\)/,
   );
 });
 

@@ -241,7 +241,7 @@ class PermissionsConfig(BaseModel):
         a bounded, cheap one-level count; the ruling's threat model
         ("a grant on the user folder would cover too much") is about
         its direct children, and a bounded count is O(N) on any
-        folder size. ``0`` (or negative) = never folder-grant.
+        folder size. ``0`` = never folder-grant (negative is rejected).
         Measured evidence (Windows dev machine, 2026-11-23, direct
         children): ``os.tmpdir()`` 6,027; ``C:\\Users\\user`` (the
         ruling's motivating example) 96; ``AppData\\Local`` 180; a

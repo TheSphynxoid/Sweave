@@ -477,7 +477,7 @@ def test_guard_folder_grant_breadth_limit(tmp_path, monkeypatch):
     assert guard_folder_grant(folder, max_subfolders=3, count_subfolders=lambda f, _lim: 3) is None
     # 0 = never folder-grant.
     reason0 = guard_folder_grant(folder, max_subfolders=0, count_subfolders=lambda f, _lim: 0)
-    assert reason0 == "has 0 subfolders (over the 0 folder-grant limit)"
+    assert reason0 == "folder grants are off for this project (limit 0)"
 
 
 def test_guard_folder_grant_unreadable_fails_closed(tmp_path, monkeypatch):

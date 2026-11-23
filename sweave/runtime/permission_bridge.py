@@ -300,7 +300,7 @@ def guard_folder_grant(
     if limit == 0:
         # 0 = never folder-grant (the explicit stricter posture, engine
         # parity); even an empty folder refuses.
-        return "has 0 subfolders (over the 0 folder-grant limit)"
+        return "folder grants are off for this project (limit 0)"
     try:
         seen = counter(f, limit)
     except Exception:  # noqa: BLE001 — fail closed

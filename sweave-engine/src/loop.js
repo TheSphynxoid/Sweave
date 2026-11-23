@@ -25,7 +25,7 @@ import {
   join as joinPath,
   isAbsolute as isAbs,
 } from "node:path";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, opendirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import {
   providerHttpError,
@@ -562,10 +562,14 @@ const DEFAULT_MAX_SUBFOLDERS = 64;
 // fresh count per ask (cheap; staleness here is a security value —
 // a folder that just grew past the limit must re-guard immediately).
 function countSubfoldersBounded(dir, limit) {
+  // opendirSync streams entries; readdirSync would read the whole
+  // folder (6k+ entries in %TEMP%) before the early exit could help.
+  let handle = null;
   try {
-    const entries = readdirSync(dir, { withFileTypes: true });
+    handle = opendirSync(dir);
     let n = 0;
-    for (const e of entries) {
+    let e;
+    while ((e = handle.readSync()) !== null) {
       if (!e.isDirectory()) continue;
       n += 1;
       if (n > limit) return n; // early exit at limit+1
@@ -573,6 +577,12 @@ function countSubfoldersBounded(dir, limit) {
     return n;
   } catch {
     return null; // unreadable folder -> fail closed (callers decide)
+  } finally {
+    try {
+      handle?.closeSync();
+    } catch {
+      // already closed
+    }
   }
 }
 
@@ -684,7 +694,7 @@ export function grantFolderGuard(
     if (limit === 0) {
       return {
         folderGrant: null,
-        reason: "has 0 subfolders (over the 0 folder-grant limit)",
+        reason: "folder grants are off for this project (limit 0)",
       };
     }
     const seen = countSubfolders(f, limit);
