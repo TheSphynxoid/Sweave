@@ -569,6 +569,87 @@ def test_run_request_accepts_the_model_sized_history_fields():
             validate_run_request({**body, "history_fraction": bad})
 
 
+def test_run_request_accepts_folder_scope():
+    """B2 (HARNESS_HARDENING_PLAN): the per-project folder-scope knob
+    rides the run body as an additive optional bool (no protocol bump);
+    absent = True = the engine's own default."""
+    from sweave.engine.protocol import PROTOCOL_VERSION, validate_run_request
+
+    body = {
+        "session_id": "eng_x",
+        "composed_prompt": "hi",
+        "tools": [],
+        "permission_map": {},
+        "model": {"provider": "openrouter", "model_id": "m"},
+        "turn_timeout": 60.0,
+        "cwd": ".",
+    }
+    assert PROTOCOL_VERSION == "4"  # no bump for the additive field
+    assert validate_run_request({**body, "folder_scope": False})["folder_scope"] is False
+    assert validate_run_request({**body, "folder_scope": True})["folder_scope"] is True
+    for bad in ("false", 1, 0, None, []):
+        with pytest.raises(ValueError, match="bad:folder_scope"):
+            validate_run_request({**body, "folder_scope": bad})
+
+
+@pytest.mark.asyncio
+async def test_harness_forwards_folder_scope_when_set(tmp_path: Path):
+    """B2: the runtime's ``folder_scope`` decision (computed Python
+    side from the project overlay) lands on the /run body; absent or
+    non-bool metadata is omitted (older engines tolerate it either
+    way, but the honest wire only carries booleans)."""
+    from sweave.engine.protocol import PROTOCOL_VERSION
+    from sweave.harness.base import AgentSpec, Message
+    from sweave.harness.engine import SweaveEngineProcess
+
+    seen: list[dict] = []
+
+    class _FakeResp:
+        status_code = 200
+        headers = {"X-Sweave-Engine-Protocol": PROTOCOL_VERSION}
+
+        def raise_for_status(self) -> None:
+            pass
+
+        async def aread(self) -> bytes:
+            return b""
+
+        async def aiter_lines(self):
+            yield 'data: {"event": "done", "output": "ok"}'
+
+    class _FakeCM:
+        async def __aenter__(self):
+            return _FakeResp()
+
+        async def __aexit__(self, *a: object) -> bool:
+            return False
+
+    class _FakeClient:
+        def stream(self, method: str, url: str, json=None, **kw):
+            seen.append(json)
+            return _FakeCM()
+
+    spec = AgentSpec(
+        name="o", role="o", model="", system_prompt="",
+        worktree_path=tmp_path, memory_bank="", tools=[],
+        env={}, harness="sweave-engine",
+    )
+    proc = SweaveEngineProcess(spec, "http://127.0.0.1:9", "eng_wire_3")
+    proc._client = _FakeClient()  # type: ignore[assignment]
+    await proc.send(Message(type="user", content="hi",
+                            metadata={"folder_scope": False}))
+    assert seen[0]["folder_scope"] is False
+    await proc.send(Message(type="user", content="hi",
+                            metadata={"folder_scope": True}))
+    assert seen[1]["folder_scope"] is True
+    # Absent / junk metadata stays off the wire (the engine defaults).
+    await proc.send(Message(type="user", content="hi", metadata={}))
+    await proc.send(Message(type="user", content="hi",
+                            metadata={"folder_scope": "nope"}))
+    assert "folder_scope" not in seen[2]
+    assert "folder_scope" not in seen[3]
+
+
 @pytest.mark.asyncio
 async def test_harness_forwards_context_limit_when_set(tmp_path: Path):
     """Step R: ``context_limit`` / ``history_fraction`` metadata land

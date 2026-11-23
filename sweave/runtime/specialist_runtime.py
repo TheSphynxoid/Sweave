@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -415,6 +416,81 @@ def _engine_session_resume(stored: str, fresh: bool) -> bool:
     return bool(stored) and not fresh and stored.startswith("eng_")
 
 
+# Scratch-folder root (HARNESS_HARDENING_PLAN B2): every delegation
+# gets ``<temp>/sweave/<delegation_id>/`` pre-granted for read and
+# write, named in the prompt, so agent-created scratch files never
+# ask. Other temp paths keep asking (D5).
+SCRATCH_DIR_MARKER = "sweave"
+
+
+def scratch_folder_for(delegation_id: str) -> Path | None:
+    """The delegation's own scratch folder, derived per delegation.
+
+    ``None`` when the delegation id is unusable (never fail the turn
+    on a naming problem — the turn just runs without a pre-grant and
+    asks normally).
+    """
+    did = str(delegation_id or "").strip()
+    if not did or "/" in did or "\\" in did:
+        return None
+    try:
+        return Path(tempfile.gettempdir()) / SCRATCH_DIR_MARKER / did
+    except Exception:  # noqa: BLE001 — scratch is best-effort
+        return None
+
+
+def ensure_scratch_folder(delegation_id: str) -> Path | None:
+    """Create the delegation's scratch folder, best-effort.
+
+    Returns the created (or existing) path, or ``None`` when the
+    folder could not be derived OR created — the caller omits the
+    pre-grant and the prompt line, and the turn proceeds (a failed
+    mkdir is a degraded turn, not a dead one).
+    """
+    path = scratch_folder_for(delegation_id)
+    if path is None:
+        return None
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning(
+            "SpecialistRuntime: scratch folder unavailable for %s (%s); "
+            "turn proceeds without the pre-grant",
+            delegation_id,
+            exc,
+        )
+        return None
+    return path
+
+
+def scratch_permission_rules(scratch: Path) -> dict[str, Any]:
+    """The ``external_directory`` allow rules for one scratch folder.
+
+    Mirrors :func:`render_external_directory`'s per-root shape (base,
+    ``base/*``, ``base/**``) so the two rendered maps can never drift:
+    same rule names, same separator convention (``os.sep`` on the
+    glob patterns — pattern matching is last-match-wins and the
+    checked pattern carries platform separators).
+
+    Order matters: the CALLER appends these AFTER the existing
+    ``external_directory`` rules, because ``evaluatePermission`` is
+    last-match-wins — scratch allows must beat the catch-all ask.
+    """
+    base = str(scratch)
+    sep = "\\" if "\\" in base else "/"
+    return {
+        base: "allow",
+        base + f"{sep}*": "allow",
+        base + f"{sep}**": "allow",
+    }
+
+
+SCRATCH_PROMPT_LINE = (
+    "Scratch folder (pre-granted for read and write): {path} — "
+    "write scratch/temp files there; they never ask."
+)
+
+
 class SpecialistRuntime:
     """Orchestrates one delegation through a ServeRunner.
 
@@ -450,6 +526,68 @@ class SpecialistRuntime:
         # no limit on the wire (engine constants). The registry owns
         # the number; this runtime only carries it per turn.
         self.model_meta: Any = None
+        # Permissions reader (HARNESS_HARDENING_PLAN B2): wired to a
+        # ``project_dir -> PermissionsConfig`` callable in the
+        # lifespan (``ConfigManager.get_for_project(dir).permissions``),
+        # following the same injected-reader pattern as
+        # ``model_meta`` / ``escalation_store``. None = the ruled
+        # defaults (``PermissionsConfig()``) for every project. The
+        # overlay owns the knobs; this runtime resolves them per turn
+        # and carries them on the wire.
+        self.permissions_config: Any = None
+
+    def _effective_permissions(self, project_dir: Any) -> Any:
+        """Effective ``PermissionsConfig`` for the turn's project.
+
+        ``project_dir`` may be a str/Path or None (orchestrator turns
+        in-tree pass the project dir; None keeps global defaults).
+        Resolution: the injected reader when wired, else the global
+        defaults; any reader failure degrades to the defaults (a bad
+        config must never fail the turn — the same fail-soft rule as
+        ``_context_limit_metadata``).
+        """
+        from sweave.config.schemas import PermissionsConfig
+
+        reader = self.permissions_config
+        if reader is not None:
+            try:
+                resolved = reader(project_dir)
+                if resolved is not None:
+                    return resolved
+            except Exception:  # noqa: BLE001 — defaults, never a dead turn
+                logger.warning(
+                    "SpecialistRuntime: permissions resolve failed for "
+                    "%s; using defaults",
+                    project_dir,
+                )
+        return PermissionsConfig()
+
+    def _permissions_run_fields(
+        self, project_dir: Any
+    ) -> dict[str, Any]:
+        """``{"folder_scope": bool}`` for the turn's engine message.
+
+        B2 owner split (see ``sweave/engine/protocol.py``): the
+        Python side decides BOTH knobs from the per-project overlay;
+        the engine consumes ``folder_scope`` only and keeps its own
+        secret-store guard always on. ``guard_secret_stores=False``
+        therefore widens nothing over the wire — a project that
+        disables the guard keeps folder scope OFF here (the ask card
+        names the exact path), because "folder scope without the
+        guard" is not a shape the engine accepts. Absent (no config /
+        no reader / failure) = the ruled defaults (True/True): we send
+        NOTHING, and the engine defaults to folder-scope-on itself.
+        Only a non-default decision rides the wire (same rule as
+        ``context_limit``: absence = the engine constant).
+        """
+        from sweave.config.schemas import PermissionsConfig
+
+        perms = self._effective_permissions(project_dir)
+        if not isinstance(perms, PermissionsConfig):
+            return {}
+        if not perms.folder_scope:
+            return {"folder_scope": False}
+        return {}
 
     def _context_limit_metadata(self, ref: Any) -> dict[str, Any]:
         """``{"context_limit": N}`` for the turn's model, or ``{}``.
@@ -1148,6 +1286,36 @@ class SpecialistRuntime:
                 )
                 permission_map["edit"] = dict(write_map)
                 permission_map["write"] = dict(write_map)
+            # Per-delegation scratch folder (HARNESS_HARDENING_PLAN B2,
+            # D5): derived per delegation, created best-effort, then
+            # (a) pre-granted for read+write by APPENDING allow rules
+            # to the external_directory map — last-match-wins means the
+            # appended rules beat the catch-all ask — and (b) named in
+            # the prompt so the agent knows where scratch never asks.
+            # A failed mkdir degrades gracefully: no pre-grant, no
+            # prompt line, turn proceeds. The whole block is
+            # fail-soft: ANY scratch failure (derivation, mkdir, rule
+            # rendering) degrades to no-scratch, never a dead turn.
+            scratch: Any = None
+            try:
+                scratch = ensure_scratch_folder(delegation.delegation_id)
+            except Exception as scratch_err:  # noqa: BLE001 — degraded, not dead
+                logger.warning(
+                    "SpecialistRuntime: scratch folder setup failed for "
+                    "%s (%s); turn proceeds without the pre-grant",
+                    delegation.delegation_id,
+                    scratch_err,
+                )
+                scratch = None
+            if scratch is not None:
+                permission_map["external_directory"].update(
+                    scratch_permission_rules(scratch)
+                )
+            scratch_line = (
+                SCRATCH_PROMPT_LINE.format(path=scratch)
+                if scratch is not None
+                else ""
+            )
             spec = EngineAgentSpec(
                 name=specialist.name,
                 role=(
@@ -1212,6 +1380,18 @@ class SpecialistRuntime:
                     )
                 except Exception:  # noqa: BLE001
                     pass
+            # Scratch line rides the FINAL prompt for both roles (the
+            # EngineMessage metadata below carries delegation_id on
+            # both paths): (a) the agent SEES where scratch never
+            # asks; (b) the record and the enforcement cannot drift —
+            # the same turn carries the map rules AND the text.
+            if scratch_line:
+                prompt_text = (
+                    prompt_text.rstrip()
+                    + "\n\n"
+                    + scratch_line
+                )
+                trace.append("scratch_folder", {"path": str(scratch)})
             msg = EngineMessage(
                 type="user",
                 content=prompt_text,
@@ -1223,6 +1403,10 @@ class SpecialistRuntime:
                     # Project root for bounding always-grants
                     # (2026-09-15 ruling; absent = exact-path grants).
                     **({"project_dir": str(scope_dir)} if scope_dir else {}),
+                    # B2 per-project permission knobs (additive; the
+                    # harness forwards them as run fields). Absent =
+                    # the ruled defaults.
+                    **self._permissions_run_fields(project_dir),
                     **_handoff_metadata(specialist, delegation),
                     **(
                         {"write_scope": str(worktree_path)}

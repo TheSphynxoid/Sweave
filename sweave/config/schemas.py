@@ -212,6 +212,39 @@ class ServerConfig(BaseModel):
     port: int = 8080
 
 
+class PermissionsConfig(BaseModel):
+    """Permission-grant policy knobs (HARNESS_HARDENING_PLAN B2).
+
+    Evidenced defaults (AGENTS.md B2 — policies ship with the evidence
+    that picked them and the knob to change them), per-project
+    overridable via the ``{project}/.sweave/config.yaml`` overlay:
+
+    ``folder_scope: true``
+        "Always allow" on a path-keyed permission ask grants the
+        containing folder and everything under it, everywhere (the
+        engine guard still refuses dangerous folders). Evidence for
+        the default: the 2026-11-23 dogfood Step 3 run stopped twice
+        for sibling ``%TEMP%`` commit-message files
+        (``sweave-step3-commit1.txt`` then ``...commit2.txt``) because
+        the pre-B2 exact-path grant made "always" behave as "once".
+        Would change to ``False`` if folder scope proves too broad in
+        practice (an agent earning a folder grant it should not have).
+    ``guard_secret_stores: true``
+        A folder grant never covers a drive root, the home folder, or
+        any folder containing a secret store (``~/.sweave`` — where
+        credentials.json lives — ``~/.ssh``, ``~/.aws``, ``~/.gnupg``,
+        ``~/.config/gcloud``, ``~/.kube``); the ask card names the
+        folder and why it stays exact-path (SECURITY_PLAN D2).
+        Evidence: the same D2 ruling. Disabling is the project's
+        explicit choice: the Python side then also drops
+        ``folder_scope`` (the engine accepts no "folder scope without
+        the guard" shape), so the ask card names the exact path.
+    """
+
+    folder_scope: bool = True
+    guard_secret_stores: bool = True
+
+
 class SweaveConfig(BaseSettings):
     """Main Sweave configuration."""
     model_config = SettingsConfigDict(
@@ -228,6 +261,7 @@ class SweaveConfig(BaseSettings):
     models: ModelsConfig = Field(default_factory=ModelsConfig)
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
     titling: TitlingConfig = Field(default_factory=TitlingConfig)
+    permissions: PermissionsConfig = Field(default_factory=PermissionsConfig)
 
     @field_validator("titling", mode="before")
     @classmethod

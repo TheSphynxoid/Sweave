@@ -43,3 +43,40 @@ def test_lifespan_wires_the_model_registry_into_the_runtime(tmp_home):
         state = app.state.app_state
         rt = state.job_runner.specialist_runtime
         assert rt.model_meta == state.config_manager.get_model_meta
+
+
+def test_lifespan_wires_the_permissions_reader_into_the_runtime(tmp_home):
+    """B2: the runtime reads the per-project permission knobs through
+    the one effective-config reader
+    (``ConfigManager.get_for_project(dir).permissions``), the same
+    injected-reader pattern as ``model_meta`` above. Unwired, every
+    turn would silently take the global defaults and a project
+    overlay's ``permissions.folder_scope: false`` would never reach
+    the engine (the A3 lesson again)."""
+    from sweave.web.server import app
+
+    with TestClient(app):
+        state = app.state.app_state
+        rt = state.job_runner.specialist_runtime
+        assert callable(rt.permissions_config)
+        # The reader resolves through the same config manager the app
+        # serves: calling it returns the effective PermissionsConfig
+        # for a directory (defaults when the dir has no overlay).
+        resolved = rt.permissions_config(None)
+        assert resolved.folder_scope is True
+        assert resolved.guard_secret_stores is True
+        # It is the live reader, not a copy: a project overlay written
+        # after wiring is visible on the next call (fresh overlay read
+        # per resolution, two-file ruling).
+        from pathlib import Path
+
+        import yaml
+
+        proj = Path(tmp_home) / "wired-proj"
+        (proj / ".sweave").mkdir(parents=True)
+        (proj / ".sweave" / "config.yaml").write_text(
+            yaml.safe_dump({"permissions": {"folder_scope": False}}),
+            encoding="utf-8",
+        )
+        assert rt.permissions_config(proj).folder_scope is False
+        assert rt.permissions_config(None).folder_scope is True

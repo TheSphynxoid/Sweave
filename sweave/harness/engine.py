@@ -614,6 +614,16 @@ class SweaveEngineProcess:
                 and 0 < _frac <= 1
             ):
                 body["history_fraction"] = _frac
+            # Permissions scope (HARNESS_HARDENING_PLAN B2, additive):
+            # the per-project folder-scope decision, computed Python
+            # side from the project overlay and carried in message
+            # metadata. Only a non-default decision rides the wire;
+            # absent = the engine's own default (folder scope on, its
+            # secret-store guard always on — the guard has no wire
+            # knob, see sweave/engine/protocol.py).
+            _folder_scope = message.metadata.get("folder_scope")
+            if isinstance(_folder_scope, bool):
+                body["folder_scope"] = _folder_scope
             # Step-2 additive passthrough (runtime-owned; absent keeps
             # step-1 behavior): delegation_id links sweave-tool calls,
             # role gates which sweave tools the loop offers.

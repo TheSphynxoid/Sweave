@@ -618,6 +618,14 @@ async def lifespan(app: FastAPI):
     # Step R: per-turn model context limit from the one registry
     # reader (pinned by tests/test_soft_store_wiring.py).
     specialist_runtime.model_meta = config_manager.get_model_meta
+    # B2 (permissions): per-project permission knobs from the one
+    # effective-config reader (global + project overlay), same
+    # injected-reader pattern as model_meta above. The overlay owns
+    # the knobs; the runtime resolves per turn and sends the decision
+    # on the run body. Pinned by tests/test_soft_store_wiring.py.
+    specialist_runtime.permissions_config = lambda project_dir: (  # noqa: E731
+        config_manager.get_for_project(project_dir).permissions
+    )
 
     # Session handoff: built once the loop and escalation store exist.
     # The first turn of a handoff target runs through the normal chat path.

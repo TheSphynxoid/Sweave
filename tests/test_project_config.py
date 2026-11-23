@@ -144,6 +144,70 @@ def test_overlay_invalid_section_falls_back_to_global(tmp_path: Path):
     assert effective.routing.turn_retries == 1
 
 
+# ---------------------------------------------------------------------------
+# B2 permissions section (HARNESS_HARDENING_PLAN B2, AGENTS.md B2):
+# evidenced defaults, per-project overridable, global default when absent
+# ---------------------------------------------------------------------------
+
+
+def test_permissions_defaults_are_the_ruled_ones(tmp_path: Path):
+    """Evidenced defaults (AGENTS.md B2): folder scope ON (the Step 3
+    dogfood run stopped twice for sibling %TEMP% files) and the
+    secret-store guard ON (the D2 ruling)."""
+    from sweave.config.schemas import PermissionsConfig, SweaveConfig
+
+    defaults = PermissionsConfig()
+    assert defaults.folder_scope is True
+    assert defaults.guard_secret_stores is True
+    # The main config carries them without any file.
+    assert SweaveConfig().permissions == defaults
+
+
+def test_overlay_merges_a_project_permissions_section(tmp_path: Path):
+    cm = _manager(tmp_path)
+    proj = tmp_path / "proj"
+    _overlay(
+        proj,
+        {"permissions": {"folder_scope": False, "guard_secret_stores": False}},
+    )
+    effective = cm.get_for_project(proj)
+    assert effective.permissions.folder_scope is False
+    assert effective.permissions.guard_secret_stores is False
+    assert cm.overlay_sections_for(proj) == ["permissions"]
+    # Global config keeps the defaults (overlay is per project).
+    assert cm.get_for_project(None).permissions.folder_scope is True
+
+
+def test_permissions_overlay_field_level_merge(tmp_path: Path):
+    """Field-level: one key set, the other inherits global."""
+    cm = _manager(tmp_path)
+    proj = tmp_path / "proj"
+    _overlay(proj, {"permissions": {"folder_scope": False}})
+    effective = cm.get_for_project(proj)
+    assert effective.permissions.folder_scope is False
+    assert effective.permissions.guard_secret_stores is True
+
+
+def test_permissions_overlay_invalid_falls_back_to_global(tmp_path: Path):
+    cm = _manager(tmp_path)
+    proj = tmp_path / "proj"
+    _overlay(proj, {"permissions": {"folder_scope": "sometimes"}})
+    effective = cm.get_for_project(proj)
+    # The invalid section falls back to the global values loudly
+    # (warning), never failing the caller.
+    assert effective.permissions.folder_scope is True
+    assert effective.permissions.guard_secret_stores is True
+
+
+def test_no_overlay_permissions_are_the_global_defaults(tmp_path: Path):
+    cm = _manager(tmp_path)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    effective = cm.get_for_project(proj)
+    assert effective.permissions.folder_scope is True
+    assert effective.permissions.guard_secret_stores is True
+
+
 def test_overlay_bad_yaml_falls_back_to_global(tmp_path: Path):
     cm = _manager(tmp_path)
     proj = tmp_path / "proj"

@@ -6,7 +6,14 @@ import yaml
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
-from .schemas import HarnessSettings, ModelsConfig, RoutingConfig, RoutingRule, SweaveConfig
+from .schemas import (
+    HarnessSettings,
+    ModelsConfig,
+    PermissionsConfig,
+    RoutingConfig,
+    RoutingRule,
+    SweaveConfig,
+)
 
 
 def _set_models_default_line(text: str, scalar: str) -> str | None:
@@ -812,6 +819,7 @@ class ConfigManager:
             "models": ModelsConfig,
             "routing": RoutingConfig,
             "harness": HarnessSettings,
+            "permissions": PermissionsConfig,
         }
         for key, value in overlay.items():
             if key not in OVERRIDABLE_SECTIONS:
@@ -919,4 +927,7 @@ class ConfigManager:
 PROJECT_CONFIG_FILENAME = "config.yaml"
 
 #: Top-level sections a project file may override (field-level merge).
-OVERRIDABLE_SECTIONS = ("models", "routing", "harness")
+#: ``permissions`` (HARNESS_HARDENING_PLAN B2): the permission-grant
+#: policy knobs (folder scope, the secret-store guard) — a policy, not
+#: an invariant, so it is overridable per project (AGENTS.md B2).
+OVERRIDABLE_SECTIONS = ("models", "routing", "harness", "permissions")

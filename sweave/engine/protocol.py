@@ -122,6 +122,28 @@ RUN_REQUEST_REQUIRED: tuple[str, ...] = (
 #: Step R, additive, no bump): the model's context window in tokens
 #: (registry ``limit.context``) and an optional override of the share of
 #: it history may use; absent = the engine's fixed history constants.
+#:
+#: Permission scope (HARNESS_HARDENING_PLAN B2, additive, no bump).
+#: The engine is a POLICY CONSUMER: it enforces what these run fields
+#: tell it; the numbers/booleans belong to the per-project config
+#: (``PermissionsConfig``, ``sweave/config/schemas.py``) which the
+#: runtime resolves per turn and sends here. Owner split (one writer
+#: per knob):
+#: - ``folder_scope`` (bool, default true): "always allow" on a path
+#:   ask grants the containing folder everywhere (ruling 6 2026-11-23).
+#:   The Python side computes it from the project overlay
+#:   (``permissions.folder_scope``); ``absent = true`` = today's
+#:   default. ``false`` narrows always-grants back to exact-path.
+#: - ``guard_secret_stores`` (bool, default true): the Python side
+#:   decides the guard by the same overlay key and DOES NOT SEND
+#:   ``folder_scope`` when it would send folder scope WITH the guard
+#:   disabled — the split keeps the engine's own secret-store guard
+#:   ALWAYS ON whenever folder scope is on (the engine never accepts
+#:   "folder scope without the guard" over the wire, so a stale or
+#:   malicious orchestrator cannot widen grants past the guard).
+#:   Disabling the guard is therefore a Python-side project choice
+#:   that turns folder scope OFF (the ask card then names the exact
+#:   path); the guard itself has no engine wire knob.
 RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "delegation_id",
     "role",
@@ -133,6 +155,7 @@ RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "handoff_id",
     "context_limit",
     "history_fraction",
+    "folder_scope",
 )
 ROLE_ORCHESTRATOR = "orchestrator"
 ROLE_SPECIALIST = "specialist"
@@ -218,6 +241,8 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
         frac = body["history_fraction"]
         if isinstance(frac, bool) or not isinstance(frac, int | float) or not 0 < frac <= 1:
             raise ValueError("bad:history_fraction (must be in (0, 1] when present)")
+    if "folder_scope" in body and not isinstance(body["folder_scope"], bool):
+        raise ValueError("bad:folder_scope (must be a bool when present)")
     return body
 
 
