@@ -138,6 +138,38 @@ run's measurements:
   dirty) on `/api/version`, every delegation record and trace; the Stats
   page gains the Measurement fields above, comparable run over run.
 
+- **B4. Soft interrupt (user request 2026-11-23).** Two ways to stop a
+  running specialist: *hard* (exists: `POST /abort` on the sidecar
+  kills the turn, record `turn_stopped_by_user`) and *soft*: the
+  specialist gets one chance to report before it stops.
+  Starting point: there is no channel into a running turn; the loop only
+  ends by finishing, by a trip (with the `step.boundary` handoff payload),
+  or by abort. Owners: the stop request belongs to the engine loop
+  (`runLoop`, checked at a step boundary); the report and the final
+  status belong to the delegation record (`JobRunner`).
+  Proposed shape (defaults, not yet ruled):
+  - a per-session wrap-up flag on the sidecar; the loop checks it at the
+    next step boundary, lets an in-flight tool call finish, then sends
+    one final model call **with tools off** asking for a report: what was
+    done, what is left, the state of the tree, how to resume;
+  - that reply becomes the delegation's result, and the record says it
+    was stopped with a report (a status distinct from `failed` and from
+    a hard stop: A2, one word per meaning);
+  - a grace deadline (default to be evidenced; overridable) falls back
+    to a hard abort if the report never comes;
+  - the same session stays resumable, so a later "continue" picks up
+    from the report;
+  - the ceiling keep/stop question (A3) gains a third answer, "wrap up",
+    using the same path; opencode, which has no such hook, falls back
+    to a hard stop and says so.
+  Open (ask-user): whether this needs an engine protocol bump
+  (user-locked) or fits as an additive route; whether the orchestrator
+  may soft-stop its own children, or only the human.
+  Gate: an engine test where a scripted provider is mid-run, the flag is
+  set, the next call has no tools and its text lands as the result; a
+  runner test for the status; a grace-deadline test that ends in a hard
+  abort.
+
 ### Phase C — the rest of `CONCURRENT_TOOLS_PLAN.md`
 
 Step 3 (in flight; finished or redone after Phase A), Step 4 (error
