@@ -191,7 +191,7 @@ the new watcher.
   description that the tool keeps the output tail, so filtering test
   output is unnecessary. Owner: `runBash`. Gate: engine tests incl. a
   masked `timeout` pipeline.
-- **A2b. Compaction** (second half of A2). When near the model-sized
+- **A2b. Compaction (done 2026-11-23)** (second half of A2). When near the model-sized
   budget, compact once into a summary that keeps files read, decisions
   and open work, then keep that prefix stable. Owner: `sessions.js`.
   Gate: in a long scripted session past the budget, cache-read share
@@ -609,6 +609,35 @@ build inside A4; name an owner first.
   only a question still pending blocks a new one. This reverses the
   supervisor step 2 rule "never a second question" (pinned now by
   `test_every_pulsed_death_asks_again`).
+
+- **A2b done (2026-11-23).** Near the history budget (0.8 of it) the
+  engine compacts instead of sliding. Owner: `sessions.js`. The journal
+  is never rewritten: a compaction is a record on the engine session
+  (`session.compactions`: `throughId`, pinned live prompt, summary,
+  files read/changed), and `effectiveHistory` is the one projection
+  that swaps the covered range for one byte-stable summary entry. A
+  compaction whose `throughId` was reverted away is ignored and the next
+  older one applies, so undo keeps working on the journal. The summary
+  is one model call over the same history and tool defs as the step it
+  precedes (the provider can serve the prefix from cache), with one
+  instruction appended; the engine adds the files read and changed
+  (deterministic, carried forward across compactions), so the gate's
+  "files read are named" does not depend on the model. A failed or
+  empty summary call falls back to the assistant's own last notes and
+  says so; it never fails the turn. The newest 0.25 of the budget stays
+  verbatim; the first kept entry is never a tool result. Single-shot
+  turns read the same compacted history. Telemetry: `step.boundary`
+  reason `compaction` with the call's tokens and
+  `{coveredMessages, filesRead, filesChanged, fallback}`. Defaults
+  (0.8 / 0.25 / 20k-char summary cap) are evidenced in `sessions.js`.
+  Gate (hermetic, `tests/test_engine_tools.py`): a 60-step scripted
+  session on a 30k-char budget compacted twice, the cap never slid, the
+  summary named `big0.txt` read before it, and each step after a
+  compaction repeated 88-97% of the previous request (the stand-in for
+  the cache-read share; the real share is measured on the next dogfood
+  run). Tests: `sweave-engine/test/compaction.test.mjs` (9), two
+  integration tests. Not done: a per-project knob for the thresholds;
+  `scripts/watch_run.py` does not yet count compactions.
 
 ## Non-goals
 
