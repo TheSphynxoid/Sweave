@@ -79,6 +79,7 @@ def fold_run(
     fallback: dict[str, float] | None = None
     tool_calls = bash_calls = bash_failures = masked = asks = ceiling_asked = 0
     commands: Counter[str] = Counter()
+    open_calls: dict[str, str] = {}  # callID -> tool, started and not settled
     first_ts: datetime | None = None
     last_ts: datetime | None = None
     last_event: str | None = None
@@ -118,15 +119,18 @@ def fold_run(
                 }
             elif name == "tool.started":
                 tool_calls += 1
+                open_calls[str(ev.get("callID") or tool_calls)] = str(ev.get("tool") or "?")
                 if ev.get("tool") == "bash":
                     bash_calls += 1
                     cmd = ((ev.get("state") or {}).get("input") or {}).get("command")
                     if isinstance(cmd, str) and cmd.strip():
                         commands[cmd.strip()[:_COMMAND_CHARS]] += 1
             elif name == "tool.failed":
+                open_calls.pop(str(ev.get("callID") or ""), None)
                 if ev.get("tool") == "bash":
                     bash_failures += 1
             elif name == "tool.completed":
+                open_calls.pop(str(ev.get("callID") or ""), None)
                 if ev.get("tool") == "bash":
                     out = (ev.get("state") or {}).get("output")
                     if isinstance(out, str) and _STAGE_MARK in out:
@@ -189,6 +193,9 @@ def fold_run(
         "ceiling_asked": ceiling_asked,
         "pending": pend,
         "top_command": {"command": top[0][0], "count": top[0][1]} if top else None,
+        # The newest tool call still in flight (None = between calls).
+        # A parent inside a joined ``defer`` is waiting, not stalled.
+        "open_tool": list(open_calls.values())[-1] if open_calls and not ended else None,
         "last_event": last_event,
         "last_event_ts": last_ts.isoformat() if last_ts else None,
         "idle_seconds": int((reference - last_ts).total_seconds()) if last_ts else None,

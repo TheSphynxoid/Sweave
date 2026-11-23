@@ -152,3 +152,16 @@ def test_build_watch_scopes_to_the_session_tree():
     c1 = out["delegations"][1]
     assert c1["context_limit"] == 1000000
     assert c1["steps"] == 3
+
+
+def test_an_open_tool_call_is_named():
+    """A parent inside a joined ``defer`` (or ``ask_human``) is waiting,
+    not stalled: the fold names the open call so the watcher can tell."""
+    ev = [
+        {"ts": _ts(0), "event": "tool.started", "tool": "defer", "callID": "c1",
+         "state": {"status": "pending", "input": {"target": "eng"}}},
+    ]
+    assert fold_run(ev)["open_tool"] == "defer"
+    ev.append({"ts": _ts(5), "event": "tool.completed", "tool": "defer", "callID": "c1",
+               "state": {"status": "completed", "output": "done: x"}})
+    assert fold_run(ev)["open_tool"] is None

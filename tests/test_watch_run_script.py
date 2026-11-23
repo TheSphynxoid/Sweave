@@ -111,3 +111,12 @@ def test_all_ended_is_detected():
     assert watch_run.all_ended(_snap(_row(ended="done"), _row("b" * 12, ended="review")))
     assert not watch_run.all_ended(_snap(_row(ended="done"), _row("b" * 12)))
     assert not watch_run.all_ended(_snap())
+
+
+def test_a_parent_waiting_on_a_joined_child_is_not_a_stall():
+    w = watch_run.Watcher(stall_seconds=300)
+    w.step(_snap(_row(open_tool="defer")))
+    assert w.step(_snap(_row(open_tool="defer", idle_seconds=900))) == []
+    w2 = watch_run.Watcher(stall_seconds=300)
+    w2.step(_snap(_row(open_tool="bash")))
+    assert w2.step(_snap(_row(open_tool="bash", idle_seconds=900))) != []

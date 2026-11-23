@@ -35,6 +35,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+#: Tools whose call blocks on someone else (a child, a human); an
+#: open call of one of these means "waiting", not "stalled".
+WAITING_TOOLS = frozenset({"defer", "ask_human", "hand_off"})
+
 
 def _short(did: str) -> str:
     return (did or "?")[-6:]
@@ -108,7 +112,13 @@ class Watcher:
 
             live = not row.get("ended")
             idle = row.get("idle_seconds")
-            if live and not pending and isinstance(idle, int) and idle >= self.stall_seconds:
+            # Waiting on a joined child or a human answer is not a stall
+            # (B2 run, 2026-11-23: the first live false positive).
+            waiting = row.get("open_tool") in WAITING_TOOLS
+            if (
+                live and not pending and not waiting
+                and isinstance(idle, int) and idle >= self.stall_seconds
+            ):
                 if not mem["stalled"]:
                     lines.append(f"stall: {who} idle {idle}s (last {row.get('steps', 0)} steps)")
                     mem["stalled"] = True
