@@ -450,6 +450,15 @@ Items found so far; not yet ordered into steps.
   the card where the pill is (answer inline / approve or open the diff);
   a reviewer's verdict settles the reviewer and lands on the reviewed
   record.
+* **A running review is invisible in the chat** (Step 6 run). While
+  the auto-dispatched reviewer worked (02:22-02:3x), the session showed
+  only the specialist's "needs input" and the orchestrator's finished
+  reply: nothing said a review was in progress, so the run looked done.
+  The reviewer should show on the card it reviews, with its state.
+* **Packaging gap (Step 6 reviewer):** no `[build-system]` /
+  package-data in `pyproject.toml`, so a non-editable install drops
+  `sweave/skills/**/SKILL.md` and the built-in root is silently skipped.
+  Source and editable runs are unaffected.
 * **Step 3 input from the reviewer:** a child marked delivered after the
   round-0 scan but before the wait settles leaves `_wait_for_children`
   returning `[]`, and synthesis runs with an empty Child Results section
