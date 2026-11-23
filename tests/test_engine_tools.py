@@ -1238,9 +1238,38 @@ async def test_orchestrator_ceiling_beyond_fifty(sidecar, worktree):
 
 
 @needs_node
-async def test_orchestrator_ceiling_trips_at_150(sidecar, worktree):
-    """Past 150 the orchestrator still trips loud with a handoff
-    record naming what ran (the ceiling is a cost backstop)."""
+async def test_no_default_ceiling_for_either_role(sidecar, worktree):
+    """A3b (ruling 4, 2026-11-23): no default step ceiling. A healthy
+    orchestrator turn past the old 150 and a specialist turn past the
+    old 300 both complete with no handoff."""
+    reads = [
+        {"filePath": "notes.txt", "offset": 1},
+        {"filePath": "notes.txt", "offset": 2},
+        {"filePath": "src/main.py"},
+    ]
+    from sweave.harness.engine import SweaveEngineHarness
+
+    for role, n in (("orchestrator", 160), ("specialist", 310)):
+        _reset_stub()
+        STUB["script"] = (
+            [{"calls": [_call("read", reads[i % 3])]} for i in range(n)]
+            + [{"text": f"{role} DONE"}]
+        )
+        proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["read"]))
+        trace = _FakeTrace()
+        result = await proc.send(
+            _message("keep reading", metadata={"role": role}), trace=trace
+        )
+        assert result.success, (role, result.error)
+        assert result.output == f"{role} DONE"
+        assert all("handoff" not in p for p in trace.of("step.boundary"))
+
+
+@needs_node
+async def test_set_max_steps_trips_with_a_handoff(sidecar, worktree):
+    """A project's ``max_steps`` (the per-project cost knob) sets the
+    ceiling: past it the turn trips loud with a handoff record naming
+    what ran; the runtime turns that trip into a keep/stop ask."""
     _reset_stub()
     reads = [
         {"filePath": "notes.txt", "offset": 1},
@@ -1248,7 +1277,7 @@ async def test_orchestrator_ceiling_trips_at_150(sidecar, worktree):
         {"filePath": "src/main.py"},
     ]
     STUB["script"] = (
-        [{"calls": [_call("read", reads[i % 3])]} for i in range(160)]
+        [{"calls": [_call("read", reads[i % 3])]} for i in range(30)]
         + [{"text": "NEVER REACHED"}]
     )
     from sweave.harness.engine import SweaveEngineHarness
@@ -1256,15 +1285,20 @@ async def test_orchestrator_ceiling_trips_at_150(sidecar, worktree):
     proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["read"]))
     trace = _FakeTrace()
     result = await proc.send(
-        _message("keep reading", metadata={"role": "orchestrator"}), trace=trace
+        _message(
+            "keep reading",
+            metadata={"role": "orchestrator", "max_steps": 20},
+        ),
+        trace=trace,
     )
     assert not result.success
     assert "max_steps" in (result.error or "")
+    assert "max loop iterations (20)" in (result.error or "")
     handoffs = [p for p in trace.of("step.boundary") if "handoff" in p]
     assert len(handoffs) == 1
     hand = handoffs[0]["handoff"]
-    assert hand["iterations"] == 150
-    assert hand["toolCalls"] == 150
+    assert hand["iterations"] == 20
+    assert hand["toolCalls"] == 20
     assert any("notes.txt" in f for f in hand["filesTouched"])
 
 

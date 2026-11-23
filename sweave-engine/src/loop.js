@@ -53,8 +53,19 @@ import {
   providerMessagesStream,
 } from "./messages.js";
 
-const MAX_ITERATIONS = 150;
 const DOOM_REPEATS = 3;
+// NO DEFAULT STEP CEILING (A3b, HARNESS_HARDENING_PLAN ruling 4,
+// user-locked 2026-11-23): a run has no total step ceiling unless the
+// run body carries `max_steps` (int >= 1, additive run field — the
+// per-project cost knob, `limits.max_steps`, resolved Python-side).
+// A set ceiling still trips with code "max_steps" and a handoff
+// record; the runtime turns that trip into a keep/stop ask, never a
+// kill. Evidence: the 300 default killed (or, since the soft cap,
+// stopped to ask) healthy specialists in the Step 3, B2 and A4
+// dogfood runs (322 steps over one keep; a reviewer at 300). Health
+// is governed by the guards below (doom, stuckness, failure volume,
+// the repeated-command ask), never by totals. History of the removed
+// values, kept for the record:
 // Role-aware ceiling (2026-09-14): the flat 50 killed healthy
 // implementation turns (two confirmed max_steps deaths on
 // succeeding read/edit/probe loops). Specialists doing
@@ -71,7 +82,7 @@ const DOOM_REPEATS = 3;
 // Explicitly NOT a loop guard (that conflation caused the
 // f774d84b-class deaths; see the locked reasoning-loop
 // detector in docs/PLUGGABLES_PLAN.md for the destination).
-const MAX_ITERATIONS_SPECIALIST = 300;
+// (Removed: MAX_ITERATIONS = 150, MAX_ITERATIONS_SPECIALIST = 300.)
 // Failure-volume trip (2026-09-15): cumulative tool iterations
 // with zero successes beyond a generous bound. Catches the
 // slow-bleed the streak misses (succeed sometimes, fail often —
@@ -1176,7 +1187,10 @@ export async function runLoop(loopCtx) {
   // stuckness streak + resumption handoff. toolCallCount counts
   // every processed call; filesTouched collects executed file
   // targets in first-seen order (capped) for the handoff record.
-  const maxIterations = body.role === "orchestrator" ? MAX_ITERATIONS : MAX_ITERATIONS_SPECIALIST;
+  // null = no ceiling (the default); a set knob is a positive int.
+  const maxIterations = Number.isInteger(body.max_steps) && body.max_steps >= 1
+    ? body.max_steps
+    : null;
   const maxFailed = body.role === "orchestrator" ? MAX_FAILED_ITERATIONS : MAX_FAILED_ITERATIONS_SPECIALIST;
   let noProgressStreak = 0;
   let streakStart = 0;
@@ -1234,7 +1248,7 @@ export async function runLoop(loopCtx) {
 
   for (;;) {
     if (isAborted()) throw Object.assign(new Error("aborted"), { code: "aborted" });
-    if (iterations >= maxIterations) {
+    if (maxIterations !== null && iterations >= maxIterations) {
       emit(handoffPayload("max_steps"));
       throw Object.assign(new Error(`max loop iterations (${maxIterations}) exceeded — partial work is kept; a keep/stop question may follow (keep continues the same session), else re-dispatch with narrower scope`), { code: "max_steps" });
     }

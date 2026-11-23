@@ -271,6 +271,42 @@ class PermissionsConfig(BaseModel):
         return v
 
 
+class LimitsConfig(BaseModel):
+    """Per-project cost limits (HARNESS_HARDENING_PLAN A3b).
+
+    Global ``~/.sweave/config.yaml`` and the project overlay
+    ``{project}/.sweave/config.yaml`` (field-level merge):
+
+    ``max_steps: null``
+        The run's total step ceiling. ``null`` (the default) = no
+        ceiling: ruling 4 (user-locked 2026-11-23). Evidence for the
+        default: the removed 150/300 engine values stopped healthy
+        turns in the Step 3, B2 and A4 dogfood runs (a specialist ran
+        322 steps over one keep; the A4 reviewer reached 300 mid-gate),
+        while health is the engine guards' job (doom, stuckness,
+        failure volume, the repeated-command ask), not a total's. A
+        set value is a cost choice: on a trip the run asks keep/stop
+        (``_ceiling_hold``), never kills. Would change if an unattended
+        run burns budget with every guard silent; that is evidence for
+        a guard, not for a default total.
+    """
+
+    max_steps: int | None = None
+
+    @field_validator("max_steps", mode="before")
+    @classmethod
+    def _validate_max_steps(cls, v: Any) -> Any:
+        # mode="before": pydantic would coerce True -> 1 and "200" ->
+        # 200; a bool or a string is a typo, not a ceiling.
+        if v is None:
+            return v
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise ValueError("max_steps must be an integer or null")
+        if v < 1:
+            raise ValueError("max_steps must be >= 1 (null = no ceiling)")
+        return v
+
+
 class SweaveConfig(BaseSettings):
     """Main Sweave configuration."""
     model_config = SettingsConfigDict(
@@ -288,6 +324,7 @@ class SweaveConfig(BaseSettings):
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
     titling: TitlingConfig = Field(default_factory=TitlingConfig)
     permissions: PermissionsConfig = Field(default_factory=PermissionsConfig)
+    limits: LimitsConfig = Field(default_factory=LimitsConfig)
 
     @field_validator("titling", mode="before")
     @classmethod

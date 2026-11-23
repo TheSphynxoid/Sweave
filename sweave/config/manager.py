@@ -8,6 +8,7 @@ from watchdog.observers import Observer
 
 from .schemas import (
     HarnessSettings,
+    LimitsConfig,
     ModelsConfig,
     PermissionsConfig,
     RoutingConfig,
@@ -820,6 +821,7 @@ class ConfigManager:
             "routing": RoutingConfig,
             "harness": HarnessSettings,
             "permissions": PermissionsConfig,
+            "limits": LimitsConfig,
         }
         for key, value in overlay.items():
             if key not in OVERRIDABLE_SECTIONS:
@@ -930,4 +932,6 @@ PROJECT_CONFIG_FILENAME = "config.yaml"
 #: ``permissions`` (HARNESS_HARDENING_PLAN B2): the permission-grant
 #: policy knobs (folder scope, the secret-store guard) — a policy, not
 #: an invariant, so it is overridable per project (AGENTS.md B2).
-OVERRIDABLE_SECTIONS = ("models", "routing", "harness", "permissions")
+#: ``limits`` (A3b): the per-project cost knobs (``max_steps``) — a
+#: policy with an evidenced default (no ceiling), overridable per project.
+OVERRIDABLE_SECTIONS = ("models", "routing", "harness", "permissions", "limits")

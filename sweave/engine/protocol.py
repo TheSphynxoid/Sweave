@@ -164,6 +164,14 @@ RUN_REQUEST_REQUIRED: tuple[str, ...] = (
 #:   A POLICY knob (defaults, not constraints): a project tunes when
 #:   the nudge fires, never WHETHER the detector can ask — no on/off
 #:   boolean exists over the wire.
+#: - ``max_steps`` (int >= 1, default absent = NO ceiling): the run's
+#:   total step ceiling (HARNESS_HARDENING_PLAN A3b, ruling 4,
+#:   2026-11-23). A POLICY knob (per project, ``limits.max_steps``):
+#:   a trip still reports code ``max_steps`` with a handoff record and
+#:   the runtime asks keep/stop — a ceiling never kills. Evidence for
+#:   the default (none): the removed 150/300 values stopped healthy
+#:   turns in the Step 3, B2 and A4 dogfood runs; health is the
+#:   guards' job, not a total's.
 RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "delegation_id",
     "role",
@@ -178,6 +186,7 @@ RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "folder_scope",
     "max_subfolders",
     "repeat_command_threshold",
+    "max_steps",
 )
 ROLE_ORCHESTRATOR = "orchestrator"
 ROLE_SPECIALIST = "specialist"
@@ -285,6 +294,15 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 "bad:repeat_command_threshold (must be an integer >= 2 when present)"
             )
+    if "max_steps" in body:
+        steps = body["max_steps"]
+        if (
+            isinstance(steps, bool)
+            or not isinstance(steps, int | float)
+            or not float(steps).is_integer()
+            or steps < 1
+        ):
+            raise ValueError("bad:max_steps (must be an integer >= 1 when present)")
     return body
 
 

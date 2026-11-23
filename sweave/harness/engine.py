@@ -644,6 +644,16 @@ class SweaveEngineProcess:
                 and _repeat_threshold >= 2
             ):
                 body["repeat_command_threshold"] = int(_repeat_threshold)
+            # Step ceiling (A3b): the per-project cost knob; only a
+            # plain int >= 1 rides the wire; absent = no ceiling.
+            _max_steps = message.metadata.get("max_steps")
+            if (
+                isinstance(_max_steps, int | float)
+                and not isinstance(_max_steps, bool)
+                and float(_max_steps).is_integer()
+                and _max_steps >= 1
+            ):
+                body["max_steps"] = int(_max_steps)
             # Step-2 additive passthrough (runtime-owned; absent keeps
             # step-1 behavior): delegation_id links sweave-tool calls,
             # role gates which sweave tools the loop offers.

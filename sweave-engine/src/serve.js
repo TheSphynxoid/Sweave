@@ -179,6 +179,14 @@ function validateRun(body) {
       return "bad:repeat_command_threshold (must be an integer >= 2 when present)";
     }
   }
+  // A3b: the per-project step ceiling, additive optional run field
+  // (same precedent). Absent = no ceiling (the default).
+  if (body.max_steps !== undefined) {
+    const m = body.max_steps;
+    if (typeof m !== "number" || !Number.isInteger(m) || m < 1) {
+      return "bad:max_steps (must be an integer >= 1 when present)";
+    }
+  }
   return null;
 }
 

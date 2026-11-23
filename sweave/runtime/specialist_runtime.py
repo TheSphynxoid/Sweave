@@ -535,6 +535,36 @@ class SpecialistRuntime:
         # overlay owns the knobs; this runtime resolves them per turn
         # and carries them on the wire.
         self.permissions_config: Any = None
+        # A3b: ``project_dir -> LimitsConfig`` reader (lifespan-injected,
+        # ``ConfigManager.get_for_project(dir).limits``). None = no
+        # ceiling for every project.
+        self.limits_config: Any = None
+
+    def _limits_run_fields(self, project_dir: Any) -> dict[str, Any]:
+        """The per-project step ceiling for the turn's engine message.
+
+        A3b (ruling 4, 2026-11-23): no default ceiling. The overlay owns
+        the knob (``limits.max_steps``); this resolves it through the
+        lifespan-injected ``limits_config`` reader and sends
+        ``max_steps`` only when set. Unwired, ``None``, unset or a
+        failing reader all send nothing (no ceiling) — a bad config
+        never fails the turn.
+        """
+        reader = self.limits_config
+        if reader is None:
+            return {}
+        try:
+            limits = reader(project_dir)
+        except Exception:  # noqa: BLE001 — no ceiling, never a dead turn
+            logger.warning(
+                "SpecialistRuntime: limits resolve failed for %s; no ceiling",
+                project_dir,
+            )
+            return {}
+        steps = getattr(limits, "max_steps", None)
+        if isinstance(steps, int) and not isinstance(steps, bool) and steps >= 1:
+            return {"max_steps": steps}
+        return {}
 
     def _effective_permissions(self, project_dir: Any) -> Any:
         """Effective ``PermissionsConfig`` for the turn's project.
@@ -1422,6 +1452,7 @@ class SpecialistRuntime:
                     # harness forwards them as run fields). Absent =
                     # the ruled defaults.
                     **self._permissions_run_fields(project_dir),
+                    **self._limits_run_fields(project_dir),
                     **_handoff_metadata(specialist, delegation),
                     **(
                         {"write_scope": str(worktree_path)}

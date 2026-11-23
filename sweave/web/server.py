@@ -626,6 +626,12 @@ async def lifespan(app: FastAPI):
     specialist_runtime.permissions_config = lambda project_dir: (  # noqa: E731
         config_manager.get_for_project(project_dir).permissions
     )
+    # A3b: the per-project step ceiling (``limits.max_steps``; unset =
+    # no ceiling), same reader pattern. Pinned by
+    # tests/test_step_limit_a3b.py.
+    specialist_runtime.limits_config = lambda project_dir: (  # noqa: E731
+        config_manager.get_for_project(project_dir).limits
+    )
 
     # Session handoff: built once the loop and escalation store exist.
     # The first turn of a handoff target runs through the normal chat path.
