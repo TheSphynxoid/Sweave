@@ -414,7 +414,7 @@ package data for `sweave/skills/**`.
   first resumed run, watched with `scripts/watch_run.py`, and needs a
   dogfood server rebuilt from master (the current one runs `7e62464`).
 
-- **B2 run (2026-11-23), in progress.** First resumed run: 5 commits
+- **B2 run (2026-11-23), done; cherry-picked to master.** First resumed run: 5 commits
   on `dogfood/stepB2` (folder-scoped always-allow with the guard,
   per-delegation scratch folder, per-project knob, ask-card wording,
   docs); the specialist ran 322 steps over one ceiling keep at 99%
@@ -427,6 +427,29 @@ package data for `sweave/skills/**`.
   mojibaked (`â€”`, UTF-8 read as cp1252 somewhere on that path); a
   turn cancel leaves the cancelled child's edits uncommitted in the
   worktree.
+  Round 2 (the corrected ruling): 3 commits; the specialist ran 196
+  steps (61.1M input, 99% cache, 1h25, 119 bash, 3 permission asks,
+  context peak 357k); the orchestrator 25 steps. The operator found
+  three small faults (an engine count that read the whole folder, a
+  wrong limit-0 reason, a docstring that contradicted the validator)
+  and fixed them on master (`5175350`).
+  **No reviewer verdict for round 2.** Its reviewer died at once on
+  engine `turn_active`: the cancelled turn had spawned a backstop
+  reviewer 196 ms AFTER the stop (the Stop-race gates return the
+  stopped bubble, so the turn reached the normal-completion
+  backstop). Nothing owned that reviewer, so nothing could cancel
+  it; it sat on a permission ask holding the session's one reviewer
+  conversation. Fixed on master (`34a42a0`: a stopped turn spawns
+  nothing). Still open: a stray same-agent delegation from another
+  turn still collides on the shared conversation (the per-chain busy
+  check cannot see it; per-run conversations are the real fix, see
+  `delegation_manager.py`).
+  UI gaps found (fold into B1): a grandchild's permission ask has no
+  answer card in the chat (the lanes look one level down), and the
+  Children page answers permission asks with free text instead of
+  the three options. Master's exact-path grants outside the project
+  made every new %TEMP% file ask again (6 asks this run), the
+  behaviour B2 now changes.
 
 ## Non-goals
 
