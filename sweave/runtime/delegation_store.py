@@ -54,6 +54,11 @@ Schema history
 * **v15** (session tree): adds ``detached_at`` (when the user detached a
   handoff's target session; written once by ``HandoffService.detach``);
   None for pre-change records.
+* **v16** (concurrent-tools plan Step 2): adds ``joined_in_turn_at``
+  (when the child's result was delivered to its parent **in-turn** via
+  the ``joined`` endpoint; the ChatLoop excludes such children from the
+  synthesis join set). Written once by ``POST
+  /api/delegations/{id}/joined``; None for pre-change records.
 """
 
 from __future__ import annotations
@@ -74,7 +79,7 @@ from sweave.runtime.locking import atomic_write_json
 logger = logging.getLogger(__name__)
 
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 SCHEMA_VERSION_PREP = 1  # M1.prep records
 SCHEMA_VERSION_V2 = 2  # M1.1 records
 SCHEMA_VERSION_V3 = 3  # M1.6 records
@@ -90,6 +95,7 @@ SCHEMA_VERSION_V12 = 12  # M2.2 records (verdict)
 SCHEMA_VERSION_V13 = 13  # M2.2 follow-up records (fix_of + fix_round)
 SCHEMA_VERSION_V14 = 14  # session handoff records (target_session_id + report)
 SCHEMA_VERSION_V15 = 15  # session tree records (detached_at)
+SCHEMA_VERSION_V16 = 16  # concurrent-tools Step 2 records (joined_in_turn_at)
 
 # Status transitions (closed set; JobRunner enforces them):
 #   queued   -> running
@@ -132,6 +138,21 @@ def in_join_set(record: Any) -> bool:
     doubles) without the field read as non-blocking.
     """
     return bool(getattr(record, "blocking", False))
+
+
+def was_delivered_in_turn(record: Any) -> bool:
+    """True when *record*'s result was already delivered to its parent
+    in-turn (the ``joined`` endpoint wrote the receipt).
+
+    Distinct from :func:`in_join_set` on purpose: that answers the
+    BLOCKING flag (which waits exist) — this answers DELIVERY (which
+    joined children must not be re-delivered by the ChatLoop's
+    synthesis round). The JobRunner parent gate shares in_join_set
+    deliberately (two waits, one rule) and must NOT gain this
+    exclusion. ``getattr``-based so pre-v16 records (or duck-typed
+    doubles) without the field read as not-delivered.
+    """
+    return getattr(record, "joined_in_turn_at", None) is not None
 
 
 def resolve_blocking(requested: bool | None, parent: Any | None) -> bool:
@@ -479,12 +500,21 @@ class Delegation:
     # Session tree: when the user detached the target session. The one
     # later write a handoff link allows; HandoffService is its only writer.
     detached_at: datetime | None = None
+    # Concurrent tools Step 2: when the child's result was delivered to
+    # its parent IN-TURN (the joined defer path). The one writer is
+    # POST /api/delegations/{id}/joined (plan F2 ruling: the record
+    # field written by ONE endpoint is the answer — no harness-specific
+    # skip). Consumers: ChatLoop round-0 children scan + join split
+    # (a delivered child must not be re-delivered via synthesis).
+    # Timestamp pattern matches the sibling stamp fields (isoformat in
+    # both directions).
+    joined_in_turn_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         for k in (
             "created_at", "updated_at", "started_at", "completed_at", "archived_at",
-            "report_seen_at", "detached_at",
+            "report_seen_at", "detached_at", "joined_in_turn_at",
         ):
             if d[k] is not None:
                 d[k] = d[k].isoformat()
@@ -528,8 +558,10 @@ class Delegation:
             d = _migrate_v12_to_v13(d)
         if schema_version < SCHEMA_VERSION_V14:
             d = _migrate_v13_to_v14(d)
-        if schema_version < SCHEMA_VERSION:
+        if schema_version < SCHEMA_VERSION_V15:
             d = _migrate_v14_to_v15(d)
+        if schema_version < SCHEMA_VERSION:
+            d = _migrate_v15_to_v16(d)
         # Always normalise to the current version on the record. The
         # migration step brings the field set up; this stamps the
         # version so the in-memory object matches what a fresh record
@@ -539,7 +571,7 @@ class Delegation:
         # Datetime parsing
         for k in (
             "created_at", "updated_at", "started_at", "completed_at", "archived_at",
-            "report_seen_at", "detached_at",
+            "report_seen_at", "detached_at", "joined_in_turn_at",
         ):
             v = d.get(k)
             if isinstance(v, str):
@@ -725,6 +757,18 @@ def _migrate_v13_to_v14(d: dict[str, Any]) -> dict[str, Any]:
 def _migrate_v14_to_v15(d: dict[str, Any]) -> dict[str, Any]:
     """Bring a v14 record forward (session tree): nothing was detached."""
     d.setdefault("detached_at", None)
+    return d
+
+
+def _migrate_v15_to_v16(d: dict[str, Any]) -> dict[str, Any]:
+    """Bring a v15 record forward to the v16 field set (concurrent
+    tools Step 2).
+
+    v15 records predate the delivered-in-turn receipt: no
+    ``joined_in_turn_at``. Nothing was ever delivered in-turn before
+    the ``joined`` endpoint existed — default None.
+    """
+    d.setdefault("joined_in_turn_at", None)
     return d
 
 

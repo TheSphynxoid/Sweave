@@ -1,6 +1,8 @@
 # Concurrent tool calls + blocking defer — plan
 
-**Status:** planned 2026-11-22. Not started. Forks F1-F4 ruled
+**Status:** planned 2026-11-22. Step 1 done 2026-11-22. Step 2 done
+2026-11-23 (record + endpoint + ChatLoop exclusion + /api/v2/tasks
+blocking). Forks F1-F4 ruled
 2026-11-22 (recommendations accepted; F1 refined to worktree-scoped
 writes). Question tool v2 added the same day (Step 5).
 
@@ -212,7 +214,7 @@ trees overlap, two writes to one tree do not; two calls needing permission
 asks never have two asks open; abort during a group settles the turn;
 existing loop tests green.
 
-### Step 2 — "Delivered in-turn" record + endpoint (Python) · ~0.5 day
+### Step 2 — "Delivered in-turn" record + endpoint (Python) · ~0.5 day · DONE 2026-11-23
 
 * Additive delegation field `joined_in_turn_at: str | None` (schema
   bump, read the "Delegation & Session schema" gotcha group first).

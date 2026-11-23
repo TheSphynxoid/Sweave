@@ -34,9 +34,10 @@ def test_v1_record_loads_as_v11_with_waitset_defaults():
     Review Phase 1 update: lands at v10 (+ review_bundle None).
     Worktree-policy update: lands at v11 (+ worktree_owned True).
     M2.2 update: lands at v12 (+ verdict None).
-    M2.2 follow-up update: lands at v13 (+ fix_of None, fix_round 0)."""
+    M2.2 follow-up update: lands at v13 (+ fix_of None, fix_round 0).
+    Concurrent tools Step 2 update: lands at v16 (+ joined_in_turn_at None)."""
     d = Delegation.from_dict(_minimal_record(1))
-    assert d.schema_version == SCHEMA_VERSION == 15
+    assert d.schema_version == SCHEMA_VERSION == 16
     assert d.blocking is False
     assert d.review_request is None
     assert d.engine_session_id is None
@@ -63,7 +64,7 @@ def test_v7_record_loads_as_v8_with_waitset_defaults():
     M2.2 update: lands at v12 (+ verdict None).
     M2.2 follow-up update: lands at v13 (+ fix lineage)."""
     d = Delegation.from_dict(_minimal_record(7, status="review"))
-    assert d.schema_version == 15
+    assert d.schema_version == 16
     assert d.blocking is False
     assert d.review_request is None
     assert d.engine_session_id is None
@@ -94,7 +95,7 @@ def test_v8_fields_round_trip():
     assert back.blocking is True
     assert back.review_request is not None
     assert back.review_request["confidence"] == 0.8
-    assert back.schema_version == 15
+    assert back.schema_version == 16
 
 
 def test_waitset_fields_default():
@@ -114,6 +115,6 @@ def test_unknown_fields_still_dropped():
     M2.2 update: v11 -> v12 (verdict).
     M2.2 follow-up update: v12 -> v13 (fix_of + fix_round)."""
     d = Delegation.from_dict(_minimal_record(8, future_field="x", blocking=True))
-    assert d.schema_version == 15
+    assert d.schema_version == 16
     assert d.blocking is True
     assert not hasattr(d, "future_field")

@@ -40,8 +40,8 @@ def test_v13_record_loads_as_v14_with_null_handoff_fields():
             "updated_at": "2026-11-01T10:00:00",
         }
     )
-    assert SCHEMA_VERSION == 15
-    assert d.schema_version == 15
+    assert SCHEMA_VERSION == 16
+    assert d.schema_version == 16
     assert d.target_session_id is None
     assert d.report is None
     assert d.report_seen_at is None

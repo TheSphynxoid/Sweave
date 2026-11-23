@@ -46,8 +46,10 @@ def test_schema_is_v7_with_no_waitset_fields():
     Worktree-policy update: schema is now v11 WITH worktree_owned.
     M2.2 update: schema is now v12 WITH verdict.
     M2.2 follow-up update: schema is now v13 WITH fix lineage.
+    Concurrent tools Step 2 update: schema is now v16 WITH
+    joined_in_turn_at (the delivered-in-turn receipt).
     """
-    assert SCHEMA_VERSION == 15
+    assert SCHEMA_VERSION == 16
     fields = set(Delegation.__dataclass_fields__)  # type: ignore[attr-defined]
     assert "blocking" in fields
     assert "review_request" in fields
@@ -64,6 +66,7 @@ def test_schema_is_v7_with_no_waitset_fields():
     assert d.verdict is None
     assert d.fix_of is None
     assert d.fix_round == 0
+    assert d.joined_in_turn_at is None
 
 
 def _runner_with_store(turn_timeout: float):

@@ -111,7 +111,7 @@ async def test_session_view_outgoing_excludes_detached(tmp_path):
 
 
 def test_records_round_trip_new_fields():
-    assert SCHEMA_VERSION == 15
+    assert SCHEMA_VERSION == 16
     assert SESSION_SCHEMA_VERSION == 4
     old = Delegation.from_dict(
         {"delegation_id": "d", "agent": "a", "schema_version": 14,

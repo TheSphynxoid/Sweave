@@ -67,6 +67,7 @@ from sweave.runtime.delegation_store import (
     in_join_set,
     is_join_settled,
     read_resume_note,
+    was_delivered_in_turn,
 )
 from sweave.runtime.handoff_types import HANDOFF_KIND
 from sweave.runtime.specialist_runtime import SpecialistRuntime, write_policy_for_mode
@@ -1338,6 +1339,14 @@ class ChatLoop:
         ``JOIN_SETTLED_STATUSES`` rule, same as the JobRunner parent
         gate.
 
+        Concurrent tools Step 2: a joined child whose result was
+        already delivered to its parent IN-TURN (``joined_in_turn_at``
+        set by the ``joined`` endpoint) is excluded from the join set
+        — it must not be re-delivered via synthesis. NOTE: the
+        JobRunner parent gate (job_runner.py) shares ``in_join_set``
+        deliberately (two waits, one rule) and does NOT gain this
+        exclusion — delivery here is chat-turn narration only.
+
         Bounded by the turn timeout (the same cap the runtime
         uses; ``timeout`` overrides the singleton for project-scoped
         turns) so a wedged join-set child can't stall the chat
@@ -1362,8 +1371,11 @@ class ChatLoop:
                 r for r in store.list()
                 if r.parent_task_id == parent_delegation_id
             ]
-            join = [r for r in all_children if in_join_set(r)]
-            skipped = [r for r in all_children if not in_join_set(r)]
+            join = [
+                r for r in all_children
+                if in_join_set(r) and not was_delivered_in_turn(r)
+            ]
+            skipped = [r for r in all_children if r not in join]
             return join, skipped
 
         while True:
@@ -4020,10 +4032,17 @@ class ChatLoop:
             # 6) Scan for children the orchestrator spawned via defer
             # (a handoff is a link to another session, never a child: it
             # owes this turn no wait, no synthesis round and no note).
+            # Concurrent tools Step 2: a child whose result was already
+            # delivered to its parent IN-TURN (the ``joined`` endpoint's
+            # receipt) is not a child for THIS turn's flow at all — the
+            # narrated defer + in-turn delivery IS the synthesis. Such a
+            # turn behaves exactly like a no-child turn (fast path; the
+            # narrated round persists via _finish's own persistence).
             children = [
                 r for r in store.list()
                 if r.parent_task_id == delegation.delegation_id
                 and r.kind != HANDOFF_KIND
+                and not was_delivered_in_turn(r)
             ]
             if children:
                 # Transparency (2026-09-11): one persisted assistant

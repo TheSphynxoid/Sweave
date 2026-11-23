@@ -365,7 +365,7 @@ def test_engine_session_id_migrates_to_none():
     assert rec.fix_of is None
     assert rec.fix_round == 0
     assert rec.schema_version == SCHEMA_VERSION
-    assert SCHEMA_VERSION == 15
+    assert SCHEMA_VERSION == 16
 
 
 @pytest.mark.asyncio

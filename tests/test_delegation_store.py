@@ -289,6 +289,10 @@ def test_v3_field_set_includes_all_m1_1_plus_m1_6_fields():
             "report",
             "report_seen_at",
             "detached_at",
+            # Concurrent tools Step 2 addition (v16): the
+            # delivered-in-turn timestamp written once by the
+            # ``joined`` endpoint.
+            "joined_in_turn_at",
         }
     actual = set(Delegation.__dataclass_fields__)  # type: ignore[attr-defined]
     assert actual == expected, (
@@ -302,7 +306,50 @@ def test_schema_version_is_v11():
     (fix_of + fix_round lineage on top of v12's verdict record)."""
     from sweave.runtime.delegation_store import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 15
+    assert SCHEMA_VERSION == 16
+
+
+def test_v15_record_loads_as_v16_with_joined_default():
+    """A v15 record (pre concurrent-tools Step 2) has no
+    ``joined_in_turn_at`` field; it defaults to None — nothing was
+    ever delivered in-turn before the ``joined`` endpoint existed."""
+    from sweave.runtime.delegation_store import SCHEMA_VERSION
+
+    v15_record = {
+        "schema_version": 15,
+        "delegation_id": "del-v15",
+        "task_id": "t15",
+        "agent": "backend",
+        "model": "",
+        "task": "x",
+        "status": "done",
+        "created_at": "2026-11-01T00:00:00",
+        "updated_at": "2026-11-01T00:00:00",
+        "completed_at": "2026-11-01T00:00:01",
+        "kind": "task",
+        "detached_at": None,
+    }
+    d = Delegation.from_dict(v15_record)
+    assert d.schema_version == SCHEMA_VERSION
+    assert d.joined_in_turn_at is None
+    # Round-trips as v16 with the timestamp field present (None here).
+    d2 = Delegation.from_dict(d.to_dict())
+    assert d2.schema_version == SCHEMA_VERSION
+    assert d2.joined_in_turn_at is None
+
+
+def test_joined_in_turn_at_roundtrip():
+    """A set ``joined_in_turn_at`` survives to_dict/from_dict as a
+    datetime (the sibling timestamp-field pattern: isoformat both
+    directions)."""
+    d = Delegation(agent="a", task="t")
+    assert d.joined_in_turn_at is None
+    ts = datetime(2026, 11, 22, 12, 30, 45)
+    d.joined_in_turn_at = ts
+    data = d.to_dict()
+    assert isinstance(data["joined_in_turn_at"], str)
+    d2 = Delegation.from_dict(data)
+    assert d2.joined_in_turn_at == ts
 
 
 def test_v5_record_loads_as_v6_with_archive_defaults():

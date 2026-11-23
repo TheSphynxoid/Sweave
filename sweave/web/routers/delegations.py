@@ -28,7 +28,11 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from sweave.runtime.delegation_store import Manifest, resolve_blocking
+from sweave.runtime.delegation_store import (
+    Manifest,
+    is_join_settled,
+    resolve_blocking,
+)
 from sweave.runtime.subagent_store import SubAgentRun
 from sweave.security import (
     UnsafeIdentifier,
@@ -112,6 +116,22 @@ class TaskSubmitV2Response(BaseModel):
     status: str
     agent: str
     model: str
+    # Concurrent tools Step 2: the RESOLVED wait-set flag (omitted
+    # resolves by parent kind at submit). The engine reads the answer
+    # from here instead of re-deriving the default (one owner:
+    # resolve_blocking; the response is a projection).
+    blocking: bool = False
+
+
+class JoinedIn(BaseModel):
+    """Concurrent tools Step 2: the caller of ``joined`` — the
+    delegation id of the turn that already received the child's
+    result in-turn (the engine passes its caller id; Step 3 wires
+    it). Must equal the child's ``parent_task_id``."""
+
+    model_config = {"extra": "ignore"}
+
+    caller_task_id: str
 
 
 class SubAgentRunStart(BaseModel):
@@ -474,6 +494,12 @@ async def submit_task_v2(
         else:
             project_name = state.active_project_name()
 
+    # Concurrent tools Step 2: resolve the wait-set flag ONCE — the
+    # same value goes onto the record and into the response, so the
+    # engine reads the resolved answer instead of re-deriving the
+    # default (one owner: resolve_blocking at submit).
+    resolved_blocking = resolve_blocking(request.blocking, parent)
+
     delegation = await state.job_runner.submit(
         agent=agent,
         task=request.task,
@@ -495,8 +521,8 @@ async def submit_task_v2(
         # M2.1: wait-set flag. Omitted resolves by parent kind:
         # chat-turn children join the synthesis wait-set by default
         # (2026-09-14 ruling); everything else stays
-        # fire-and-forget.
-        blocking=resolve_blocking(request.blocking, parent),
+        # fire-and-forget. Computed once above.
+        blocking=resolved_blocking,
         # Step 4: per-task harness override (transient). Unknown
         # names fail fast here so a typo never becomes a mystery
         # default three layers down.
@@ -578,6 +604,7 @@ async def submit_task_v2(
         status=delegation.status,
         agent=delegation.agent,
         model=delegation.model,
+        blocking=resolved_blocking,
     )
 
 
@@ -788,6 +815,112 @@ async def wait_for_delegation(
     if delegation is None:
         raise HTTPException(404, f"Delegation '{delegation_id}' not found")
     return delegation.to_dict()
+
+
+# ---------------------------------------------------------------------------
+# Concurrent tools Step 2: the delivered-in-turn receipt (F2 ruling).
+# The ONE writer of ``joined_in_turn_at``; the ChatLoop is a consumer
+# (it must not re-deliver a child via synthesis).
+# ---------------------------------------------------------------------------
+
+
+@router.post("/api/delegations/{child_id}/joined")
+async def mark_delegation_joined(
+    child_id: str,
+    request: JoinedIn,
+    state: AppState = Depends(get_state),
+):
+    """Mark a child's result as delivered to its parent IN-TURN.
+
+    The engine's joined ``defer`` calls this after it has the settled
+    result in hand, so the ChatLoop knows the child needs no synthesis
+    round. Refuses unless (a) the caller IS the child's
+    ``parent_task_id`` and (b) the child is join-settled
+    (``is_join_settled`` — the ONE settled rule; never an inline
+    status set). Idempotent: an already-marked child returns the same
+    success shape without re-writing the timestamp.
+    """
+    # 2026-10-02 security pass: both ids reach filesystem paths via
+    # the store lookup (child_id -> per-project store paths,
+    # caller_task_id -> record ids feeding TraceLog); validate at
+    # entry, never trust them to be path-shaped downstream.
+    try:
+        require_safe_identifier(child_id, field="child_id")
+        require_safe_identifier(request.caller_task_id, field="caller_task_id")
+    except UnsafeIdentifier as e:
+        raise HTTPException(400, str(e)) from e
+
+    # Lookup the child across all per-project stores exactly like the
+    # read endpoints; update through the SAME store instance found.
+    child = None
+    child_store = None
+    for store in _all_stores(state):
+        rec = store.get(child_id)
+        if rec is not None:
+            child = rec
+            child_store = store
+            break
+    if child is None:
+        raise HTTPException(404, f"Delegation '{child_id}' not found")
+
+    if child.parent_task_id != request.caller_task_id:
+        logger.warning(
+            "mark_delegation_joined: refused (caller is not the parent) "
+            "child=%s caller=%s parent=%s",
+            child_id,
+            request.caller_task_id,
+            child.parent_task_id,
+        )
+        raise HTTPException(
+            409,
+            f"rejected: delegation '{child_id}' was not deferred by "
+            f"'{request.caller_task_id}' (its parent is "
+            f"'{child.parent_task_id}') — only the deferring turn may "
+            "mark a child delivered",
+        )
+    if not is_join_settled(child.status):
+        logger.warning(
+            "mark_delegation_joined: refused (child not join-settled) "
+            "child=%s status=%s",
+            child_id,
+            child.status,
+        )
+        raise HTTPException(
+            409,
+            f"rejected: delegation '{child_id}' is not settled yet "
+            f"(status={child.status}) — wait for the result, do not "
+            "mark it delivered",
+        )
+    # Idempotent + race-safe: the compare-and-set expects the field to
+    # still be unset, so a racing second caller cannot double-write;
+    # its first-write already returned the same success shape.
+    if child.joined_in_turn_at is not None:
+        return _joined_response(child, created=False)
+    updated = await child_store.update_if(
+        child_id,
+        lambda r: r.joined_in_turn_at is None,
+        joined_in_turn_at=datetime.now(),
+    )
+    if updated is None:
+        # A racing caller wrote between the read and the CAS — the
+        # receipt already exists; idempotent success, no second write.
+        fresh = child_store.get(child_id)
+        if fresh is None or fresh.joined_in_turn_at is None:
+            raise HTTPException(503, "delegation store write failed")
+        return _joined_response(fresh, created=False)
+    return _joined_response(updated, created=True)
+
+
+def _joined_response(rec: Any, *, created: bool) -> dict:
+    """One success shape for both the first write and the idempotent
+    replay (the field's isoformat string rides along for the trace)."""
+    stamp = getattr(rec, "joined_in_turn_at", None)
+    return {
+        "delegation_id": rec.delegation_id,
+        "joined_in_turn": True,
+        "created": created,
+        "joined_in_turn_at": stamp.isoformat() if stamp is not None else None,
+    }
 
 
 # ---------------------------------------------------------------------------
