@@ -1407,11 +1407,12 @@ async def test_doom_rejections_feed_the_streak(sidecar, worktree):
 
 @needs_node
 async def test_edit_crlf_near_miss_names_lines(sidecar, worktree):
-    """CRLF file + LF oldString: the failure names the line-ending
-    cause + lines (hint-only: the file is untouched); a resent
-    CRLF-exact oldString then applies — normalization is
-    compare-only and never leaks into the write path."""
-    (worktree / "crlf.txt").write_bytes(b"line one\r\nline two\r\nline three\r\n")
+    """MIXED-EOL file + LF oldString: the failure names the
+    line-ending cause + lines (hint-only: the file is untouched); a
+    resent CRLF-exact oldString then applies. Refined 2026-11-23
+    (EDIT_HINT_PLAN amendment): only a mixed file still gets the hint;
+    a pure-CRLF file translates EOL (next test)."""
+    (worktree / "crlf.txt").write_bytes(b"line one\r\nline two\r\nline three\n")
     _reset_stub()
     STUB["script"] = [
         {"calls": [_call("edit", {"filePath": "crlf.txt", "oldString": "line two\n", "newString": "LINE TWO\n"})]},
@@ -1431,6 +1432,28 @@ async def test_edit_crlf_near_miss_names_lines(sidecar, worktree):
     assert "line-ending mismatch" in err
     assert "lines 2-2" in err
     assert "CRLF" in err
+    assert (worktree / "crlf.txt").read_bytes() == b"line one\r\nLINE TWO\r\nline three\n"
+
+
+@needs_node
+async def test_edit_pure_crlf_applies_lf_text_in_file_eol(sidecar, worktree):
+    """Pure-CRLF file + LF oldString/newString: the edit applies in
+    the file's own line endings on the first call (the file owns its
+    EOL; EDIT_HINT_PLAN amendment 2026-11-23)."""
+    (worktree / "crlf.txt").write_bytes(b"line one\r\nline two\r\nline three\r\n")
+    _reset_stub()
+    STUB["script"] = [
+        {"calls": [_call("edit", {"filePath": "crlf.txt", "oldString": "line two\n", "newString": "LINE TWO\n"})]},
+        {"text": "EOL DONE"},
+    ]
+    from sweave.harness.engine import SweaveEngineHarness
+
+    proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["read", "edit"]))
+    trace = _FakeTrace()
+    result = await proc.send(_message("edit it"), trace=trace)
+    assert result.success, result.error
+    assert result.output == "EOL DONE"
+    assert trace.of("tool.failed") == []
     assert (worktree / "crlf.txt").read_bytes() == b"line one\r\nLINE TWO\r\nline three\r\n"
 
 

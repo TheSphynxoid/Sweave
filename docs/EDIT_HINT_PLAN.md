@@ -19,6 +19,21 @@ burned on whitespace hunting, not work. The ceiling raise
 (50→150, same day) covers the legitimate half; this plan kills
 the waste half.
 
+## Amendment 2026-11-23 (user-locked): line endings are translated, not fuzzy
+
+Ruling 1 (hint-only) is refined for one case. On a file whose every
+line break is CRLF, `edit` speaks the file's EOL on both sides
+(`\n` -> `\r\n` in oldString and newString) and `write` over such a
+file keeps CRLF. This is a lossless translation, not a fuzzy match: the
+match count stays exact on the translated string, so ruling 1's worry
+(editing the wrong region) does not apply. Evidence: in the 2026-11-23
+dogfood runs the model never resent CRLF-exact text after the hint; it
+patched files through temp scripts instead (~220 bash calls per run).
+Mixed-EOL files and whitespace misses stay hint-only, exactly as below.
+Tests: `test_edit_pure_crlf_applies_lf_text_in_file_eol`,
+`test_edit_crlf_near_miss_names_lines` (now on a mixed file),
+`sweave-engine/test/crlf-edit.test.mjs`.
+
 ## 1. Rulings (PROPOSED 2026-09-16 — needs user lock)
 
 1. **Hint-only, never auto-apply.** A near-miss stays a
