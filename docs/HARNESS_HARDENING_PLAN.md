@@ -197,9 +197,9 @@ the new watcher.
   Gate: in a long scripted session past the budget, cache-read share
   stays **≥ 70%** on the steps after compaction, and files read before
   compaction are named in the compacted prefix.
-- **A3b. Ceiling redesign, rest** (the bypass is done). Remove the
-  default total ceiling; the per-project knob asks; resume the same
-  session on any trip. Gate: tests for both.
+- **A3b. Ceiling redesign, rest (done 2026-11-23, `1942a02` +
+  `73e7984`).** Remove the default total ceiling; the per-project knob
+  asks; resume the same session on any trip. Gate: tests for both.
 - **A4. Repeated-command detector (done 2026-11-23, `5c6d114` +
   `d8b3b47`; first slice of the `PLUGGABLES_PLAN` loop detector,
   nudge-only — ruling 4; amended same day, user ruling B
@@ -586,6 +586,29 @@ build inside A4; name an owner first.
   catch of the masked-success hole is the first time a dogfood run's
   orchestrator reviewed its specialist against the evidence.
 
+- **A3b done (2026-11-23, `1942a02` + `73e7984`).** No default step
+  ceiling: `loop.js` drops the 150/300 values, and a run has a ceiling
+  only when the body carries `max_steps` (int >= 1, an additive run
+  field, validated in `serve.js` and `protocol.py`). The knob is
+  `limits.max_steps` (`LimitsConfig`, global config or project overlay;
+  `null` = no ceiling), resolved per turn through the lifespan-injected
+  `SpecialistRuntime.limits_config` reader and sent only when set. A
+  set ceiling trips exactly as before, and `_ceiling_hold` asks
+  keep/stop. "Any trip resumes": the pulsed keep/stop gate (health
+  trips, pulsed wire deaths) used to fail with nobody asked when a
+  pending notice or an *answered* earlier question (a soft-limit keep)
+  sat on the delegation. Now only a live human ask holds the slot, and
+  a notice rides the new record. It still asks at most once per
+  attempt loop (pinned by `test_second_death_fails_without_second_question`).
+  Tests: `tests/test_step_limit_a3b.py` (13),
+  `tests/test_trip_resume_a3b.py` (2), and two engine tests in
+  `tests/test_engine_tools.py` (a 160-step orchestrator and a 310-step
+  specialist complete; `max_steps: 20` trips at 20 with a handoff).
+  Gates: pytest 2032, engine 138, ruff clean, `run.py` 14/14.
+  Open (ask-user): a health trip still re-runs at most once, where the
+  ceiling re-asks on every hit. Making every trip re-ask would reverse
+  the supervisor step 2 rule ("never a second question").
+
 ## Non-goals
 
 No engine protocol bump unless a step proves it necessary. No new
@@ -597,8 +620,9 @@ stays as is).
 - Compaction quality: a summary that drops a needed fact costs a
   re-read; the files-read list in the prefix is the mitigation.
 - Removing the ceiling without the A4 detector would let a blind loop
-  run longer; A3b and A4 land together. **A4 has landed (2026-11-23);
-  A3b has not** — the pairing still binds in one direction: until A3b
+  run longer; A3b and A4 land together. **Both have landed
+  (2026-11-23); the text below is the pre-A3b state, kept for the
+  record** — the pairing still binds in one direction: until A3b
   removes the default ceiling, the 300-step ceiling stays and, with
   the bypass fixed, asks. The detector's ask is a third, more
   specific nudge on the same keep/stop surface; it never kills, so a
