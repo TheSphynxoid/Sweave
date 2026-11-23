@@ -93,11 +93,14 @@ def fold_run(
     last_repeat: dict[str, Any] | None = None
     # A4 small fix (2026-11-23): a compaction boundary (reason
     # "compaction", engine loop.js) carries the SUMMARY call's tokens,
-    # not a model step's — counted separately, excluded from the
-    # step/token math. last_compaction mirrors the newest one for the
+    # not a model step's — counted separately, excluded from the step
+    # count and per-step window, billed into the run totals. last_compaction mirrors the newest one for the
     # watcher's ``compact:`` line (same pattern as last_repeat).
     compactions = 0
     last_compaction: dict[str, Any] | None = None
+    # The summary calls are billed: their tokens join the run's totals
+    # (never the per-step window or the step count).
+    compaction_in = compaction_cache = 0.0
     commands: Counter[str] = Counter()
     # callID -> (tool, detail): the open bash call's shortened command
     # rides beside its tool so the stall line can name what the agent
@@ -134,6 +137,8 @@ def fold_run(
                     # Not a step: its tokens belong to the summary call.
                     comp = ev.get("compaction") or {}
                     compactions += 1
+                    compaction_in += _num(tokens.get("input"))
+                    compaction_cache += _num((tokens.get("cache") or {}).get("read"))
                     last_compaction = {
                         "covered": int(_num(comp.get("coveredMessages"))),
                         "fallback": bool(comp.get("fallback")),
@@ -190,15 +195,16 @@ def fold_run(
             continue
 
     if boundaries:
-        input_tokens = sum(b[0] for b in boundaries)
-        cache_read = sum(b[1] for b in boundaries)
+        input_tokens = sum(b[0] for b in boundaries) + compaction_in
+        cache_read = sum(b[1] for b in boundaries) + compaction_cache
         context_peak = max(b[2] for b in boundaries)
     elif fallback is not None:
+        # The turn totals (engine loop.js) already include the summary calls.
         input_tokens = fallback["input"]
         cache_read = fallback["cache_read"]
         context_peak = fallback["context"]
     else:
-        input_tokens = cache_read = context_peak = 0.0
+        input_tokens, cache_read, context_peak = compaction_in, compaction_cache, 0.0
     window = boundaries[-recent:] if recent > 0 else boundaries
 
     error = None

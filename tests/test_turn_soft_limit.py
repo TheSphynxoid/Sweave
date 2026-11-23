@@ -364,3 +364,63 @@ def test_fmt_duration_minutes_and_hours(tmp_path: Path):
     assert fmt(60 * 60) == "1 hour"
     assert fmt(90 * 60) == "1 hour 30 minutes"
     assert fmt(2 * 3600 + 5 * 60) == "2 hours 5 minutes"
+
+
+def test_fmt_duration_singular_units(tmp_path: Path):
+    """Reviewer N1 (parallel1 run): "1 minutes" read wrong."""
+    fmt = _runner(tmp_path, EscalationStore(base_dir=tmp_path / "esc",
+                                            timeout_seconds=None))._fmt_duration
+    assert fmt(1.0) == "1 second"
+    assert fmt(60.0) == "1 minute"
+    assert fmt(3660.0) == "1 hour 1 minute"
+    assert fmt(2 * 3600 + 60) == "2 hours 1 minute"
+
+
+@pytest.mark.asyncio
+async def test_soft_question_names_the_open_bash_command(tmp_path: Path):
+    """The brief asked for the command in flight, not just "bash": a
+    long test run and a hung agent must read differently."""
+    store = EscalationStore(base_dir=tmp_path / "esc", timeout_seconds=None)
+    runner = _runner(tmp_path, store)
+    d = _delegation()
+    now = datetime.now()
+    cmd = "python -m pytest tests -n auto -q   " + "-x " * 60
+    trace = _write_trace(
+        tmp_path,
+        d.delegation_id,
+        [
+            ("status_changed", {"status": "running"}, now - timedelta(minutes=14)),
+            ("tool.started", {"tool": "bash", "state": {"input": {"command": cmd}}},
+             now - timedelta(minutes=8)),
+        ],
+    )
+    assert await runner._ask_soft_limit(d, trace, budget=14400.0) is True
+    rec = await store.get(delegation_id=d.delegation_id)
+    text = str(rec.get("question") or "")
+    assert "python -m pytest tests -n auto -q -x" in text  # whitespace collapsed
+    assert "-x " * 40 not in text  # shortened
+
+
+@pytest.mark.asyncio
+async def test_soft_question_survives_tz_aware_stamps(tmp_path: Path):
+    """Reviewer N2: an aware ts made `now - ts` raise TypeError, so the
+    question was never filed. Unreadable start -> fall back, still ask."""
+    from datetime import UTC
+
+    store = EscalationStore(base_dir=tmp_path / "esc", timeout_seconds=None)
+    runner = _runner(tmp_path, store)
+    d = _delegation()
+    aware = datetime.now(UTC)
+    trace = _write_trace(
+        tmp_path,
+        d.delegation_id,
+        [
+            ("status_changed", {"status": "running"}, aware - timedelta(minutes=14)),
+            ("tool.started", {"tool": "bash"}, aware - timedelta(minutes=8)),
+        ],
+    )
+    assert runner._turn_elapsed(trace) is None
+    assert runner._last_pulse(trace) is None
+    assert await runner._ask_soft_limit(d, trace, budget=14400.0) is True
+    rec = await store.get(delegation_id=d.delegation_id)
+    assert "Keep waiting or stop it?" in str(rec.get("question") or "")

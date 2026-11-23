@@ -138,6 +138,10 @@ PULSE_EVENTS = frozenset({
 #: Options on the soft-limit question (existing inline Question card
 #: renders them as buttons; free text also maps: keep iff it starts
 #: with "keep").
+#: Characters of an open bash command named in a pulse description (the
+#: soft-limit question's "last did"); same cut as the watcher's stall line.
+_PULSE_COMMAND_CHARS = 120
+
 SOFT_LIMIT_OPTIONS = ["Keep waiting", "Stop it"]
 
 
@@ -1530,9 +1534,9 @@ class JobRunner:
                 continue
             try:
                 ts = datetime.fromisoformat(str(ev.get("ts", "")))
-            except ValueError:
+                age = (now - ts).total_seconds()
+            except (ValueError, TypeError):  # TypeError: a tz-aware stamp
                 continue
-            age = (now - ts).total_seconds()
             if age < 0:
                 continue
             desc = str(ev.get("event", ""))
@@ -1540,6 +1544,12 @@ class JobRunner:
             tool = ev.get("tool") or state.get("tool")
             if tool:
                 desc = f"{ev.get('event')} {tool}"
+                cmd = (state.get("input") or {}).get("command") if tool == "bash" else None
+                if isinstance(cmd, str) and cmd.strip():
+                    # The command in flight, shortened: a long test run
+                    # and a hung agent must read differently.
+                    flat = " ".join(cmd.split())
+                    desc += f" `{flat[:_PULSE_COMMAND_CHARS]}`"
             text = str(ev.get("text") or "")[:80]
             if text and ev.get("event") == "reasoning":
                 desc = f"reasoning: {text}"
@@ -1554,19 +1564,18 @@ class JobRunner:
         For the soft-limit question text — minutes under an hour,
         hours+minutes above (the A4 run read "14400s" as a runtime).
         """
+        def unit(n: int, word: str) -> str:
+            return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
         secs = max(0, int(seconds))
         if secs < 60:
-            return f"{secs} seconds"
+            return unit(secs, "second")
         if secs < 3600:
-            return f"{secs // 60} minutes"
+            return unit(secs // 60, "minute")
         hours, mins = divmod(secs // 60, 60)
         if mins == 0:
-            return f"{hours} hour" if hours == 1 else f"{hours} hours"
-        return (
-            f"{hours} hour {mins} minutes"
-            if hours == 1
-            else f"{hours} hours {mins} minutes"
-        )
+            return unit(hours, "hour")
+        return f"{unit(hours, 'hour')} {unit(mins, 'minute')}"
 
     def _turn_elapsed(self, trace: TraceLog) -> float | None:
         """Seconds since the trace's FIRST event, or None (best-effort).
@@ -1602,9 +1611,9 @@ class JobRunner:
                 continue
             try:
                 ts = datetime.fromisoformat(str(ev.get("ts", "")))
-            except ValueError:
+                elapsed = (datetime.now() - ts).total_seconds()
+            except (ValueError, TypeError):  # TypeError: a tz-aware stamp
                 return None  # first event's stamp unreadable → start unknown
-            elapsed = (datetime.now() - ts).total_seconds()
             if elapsed < 0:
                 return None  # a stamp in the future is not a start
             return max(0.0, elapsed)

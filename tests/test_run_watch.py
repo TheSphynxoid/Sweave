@@ -178,26 +178,29 @@ def test_a_batched_question_is_named_by_its_first_entry():
 # -- Compactions and open_detail (A4 small fixes, 2026-11-23) ----------
 
 
-def _compaction(sec, covered=180, *, fallback=False, inp=5000):
+def _compaction(sec, covered=180, *, fallback=False, inp=5000, cache=0):
     """The engine's compaction boundary (sweave-engine/src/loop.js):
     a step.boundary with reason "compaction", a tokens payload that
     belongs to the SUMMARY call, and a compaction object."""
     return {
         "ts": _ts(sec), "event": "step.boundary", "reason": "compaction",
         "tokens": {"input": inp, "output": 300, "reasoning": 0,
-                   "cache": {"read": 0, "write": 0}},
+                   "cache": {"read": cache, "write": 0}},
         "compaction": {"coveredMessages": covered, "filesRead": 4,
                        "filesChanged": 1, "fallback": fallback},
     }
 
 
 def test_a_compaction_boundary_is_counted_and_excluded_from_steps():
-    """A compaction boundary's tokens belong to the summary call, not a
-    model step: excluded from steps/input_tokens, counted separately."""
-    ev = [_boundary(0, 1000, 900), _compaction(1), _boundary(2, 2000, 100)]
+    """A compaction boundary is not a model step, but its summary call is
+    billed: excluded from steps and the recent-cache window, counted
+    into the run's input/cache totals (the Measurement row is cost)."""
+    ev = [_boundary(0, 1000, 900), _compaction(1, cache=4000), _boundary(2, 2000, 100)]
     out = fold_run(ev)
     assert out["steps"] == 2  # the compaction is not a step
-    assert out["input_tokens"] == 3000  # its 5000 belongs to the summary call
+    assert out["input_tokens"] == 8000  # 1000 + 2000 + the summary call's 5000
+    assert out["cache_read"] == 5000  # 900 + 100 + 4000
+    assert out["recent_cache_share"] == 0.333  # steps only: 1000 / 3000
     assert out["compactions"] == 1
     assert out["last_compaction"] == {"covered": 180, "fallback": False}
     assert isinstance(out["last_compaction"]["covered"], int)  # renders "180", not "180.0"
@@ -209,7 +212,7 @@ def test_compaction_fallback_is_surfaced():
     ev = [_compaction(0, covered=90, fallback=True)]
     out = fold_run(ev)
     assert out["compactions"] == 1
-    assert out["steps"] == 0 and out["input_tokens"] == 0
+    assert out["steps"] == 0 and out["input_tokens"] == 5000
     assert out["last_compaction"] == {"covered": 90, "fallback": True}
 
 
