@@ -34,6 +34,14 @@ class MessageCreate:
     mode: str | None = None
     operation_id: str | None = None
     expected_revision: int | None = None
+    # Slash commands (Task 2): an explicit ``{"name": ..., "args": ...}``
+    # when the client recognised the line as a command. ``None`` (the
+    # default) keeps the legacy behaviour — a ``/``-prefixed line with
+    # no command field is always a plain message (a path like
+    # ``/usr/bin`` must stay sendable). The service layer passes it
+    # through to the chat loop's turn kwargs; the transcript never
+    # stores it (the record keeps what the user typed).
+    command: dict | None = None
 
 
 async def create_project(request: ProjectCreate) -> dict:

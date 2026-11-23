@@ -1812,6 +1812,13 @@ class ChatLoop:
         mode: str | None = None,
         operation_id: str | None = None,
         expected_revision: int | None = None,
+        # Slash commands (Task 2): when a skill command drives the
+        # turn, the composed prompt carries the SKILL.md body under its
+        # ``[skill /name]`` header INSTEAD of the typed line; the
+        # persisted user message keeps ``user_content`` exactly as the
+        # user typed it (one referent per record: the record never
+        # stores the expanded body). None = a normal turn.
+        skill_prompt: str | None = None,
     ) -> dict[str, Any]:
         """Run one user turn end-to-end. Returns the assistant message dict.
 
@@ -1912,6 +1919,7 @@ class ChatLoop:
                     delegation_id=delegation_id,
                     requested_mode=mode,
                     operation_id=operation_id,
+                    skill_prompt=skill_prompt,
                 )
             )
             self._turn_tasks[session_id] = task
@@ -2231,6 +2239,7 @@ class ChatLoop:
         rerun_info: dict[str, Any] | None = None,
         requested_mode: str | None = None,
         operation_id: str | None = None,
+        skill_prompt: str | None = None,
     ) -> dict[str, Any]:
         """The turn task: lock + register + body + crash cleanup.
 
@@ -2287,6 +2296,7 @@ class ChatLoop:
                     existing_user_msg=existing_user_msg,
                     rerun_info=rerun_info,
                     requested_mode=requested_mode,
+                    skill_prompt=skill_prompt,
                 )
                 await _capture_after()
                 if operation_id is not None:
@@ -3286,6 +3296,10 @@ class ChatLoop:
         existing_user_msg: Any | None = None,
         rerun_info: dict[str, Any] | None = None,
         requested_mode: str | None = None,
+        # Slash commands (Task 2): the prompt the model reads instead
+        # of the typed line. The persisted user message (step 1 below)
+        # stays ``user_content``; only the composed prompt swaps.
+        skill_prompt: str | None = None,
     ) -> dict[str, Any]:
             # 1) Persist the user message (fresh turns only; reruns
             # reuse the existing row and must NOT re-emit it — the UI
@@ -3523,7 +3537,11 @@ class ChatLoop:
 
             composed = await self._compose_prompt(
                 session=session,
-                user_content=user_content,
+                # A skill command's prompt replaces the typed line in
+                # what the model reads (Task 2). The persisted user
+                # message above keeps the typed text; the transcript
+                # never shows the expanded body.
+                user_content=skill_prompt or user_content,
                 project_dir=workspace_path,
                 children=None,
             )

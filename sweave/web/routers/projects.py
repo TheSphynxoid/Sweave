@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -277,6 +277,59 @@ async def api_get_session(session_id: str):
     if not session:
         raise HTTPException(404, f"Session '{session_id}' not found")
     return session
+
+
+@router.get("/api/sessions/{session_id}/commands")
+async def api_get_session_commands(
+    session_id: str,
+    state: AppState = Depends(get_state),
+):
+    """The slash-command menu for one session (slash-commands plan
+    Task 2).
+
+    ``sweave/chat/commands.py`` owns WHICH commands exist and whether
+    one is available; this route is a consumer. Scope is the session:
+    the skills of its project (``discover_skills``), the harness its
+    next orchestrator turn would use (``/compact`` is native-engine
+    only) and whether a turn is running right now. 404 for unknown
+    sessions; an idle/new session answers its built-ins + skills, never
+    an error.
+    """
+    from sweave.chat.commands import list_commands, session_harness
+    from sweave.projects import project_manager
+
+    session = project_manager.get_session_meta(session_id)
+    if session is None:
+        raise HTTPException(404, f"Session '{session_id}' not found")
+    chat_loop = state.chat_loop
+    if chat_loop is None:
+        raise HTTPException(500, "chat loop unavailable")
+
+    busy = getattr(chat_loop, "is_busy", None)
+    turn_active = bool(busy(session_id)) if callable(busy) else False
+    project = project_manager.get_project(session.project_name)
+    try:
+        harness = session_harness(chat_loop, session)
+        commands = list_commands(
+            project_dir=project.path if project is not None else None,
+            harness=harness,
+            turn_active=turn_active,
+        )
+    except Exception as e:  # noqa: BLE001 — the menu must never 500
+        logger.warning("Commands list failed for session %s: %s", session_id, e)
+        raise HTTPException(500, f"command list error: {e}") from e
+    return {
+        "commands": [
+            {
+                "name": c.name,
+                "kind": c.kind,
+                "description": c.description,
+                "available": c.available,
+                "reason": c.reason,
+            }
+            for c in commands
+        ]
+    }
 
 
 @router.get("/api/sessions/{session_id}/turn")
@@ -588,6 +641,80 @@ async def api_set_session_mode(
     return {"success": True, "session": session}
 
 
+def _resolve_command_kwargs(
+    session_id: str,
+    message: MessageCreate,
+    state: AppState,
+) -> dict[str, Any]:
+    """Validate a posted ``command`` and build its ``run_turn`` kwargs.
+
+    The registry (:mod:`sweave.chat.commands`) owns existence +
+    availability; this helper is the consumer's dispatch. Returns the
+    kwargs to merge into ``run_turn`` (today only ``skill_prompt``).
+    A built-in command does NOT run a normal turn — ``/compact``
+    dispatches to ``ChatLoop.run_compact`` (Task 3); until that lands
+    the route answers 501 rather than silently running a normal turn.
+
+    Unknown / unavailable names raise ``HTTPException(400)`` with the
+    registry's reason BEFORE anything is persisted — nothing survives
+    a rejected command (the route's contract).
+    """
+    from sweave.chat.commands import (
+        compose_skill_prompt,
+        list_commands,
+        resolve_command,
+        session_harness,
+    )
+    from sweave.chat.context import read_skill_body
+    from sweave.projects import project_manager
+
+    command = message.command
+    name = str(command.get("name") or "").strip()
+    args = command.get("args")
+    if not name:
+        raise HTTPException(400, "command.name is required")
+    if args is not None and not isinstance(args, str):
+        raise HTTPException(400, "command.args must be a string")
+    args = (args or "").strip()
+
+    session = project_manager.get_session_meta(session_id)
+    if session is None:
+        raise HTTPException(404, f"Session '{session_id}' not found")
+    chat_loop = state.chat_loop
+    if chat_loop is None:
+        raise HTTPException(500, "chat loop unavailable")
+
+    busy = getattr(chat_loop, "is_busy", None)
+    turn_active = bool(busy(session_id)) if callable(busy) else False
+    project = project_manager.get_project(session.project_name)
+    commands = list_commands(
+        project_dir=project.path if project is not None else None,
+        harness=session_harness(chat_loop, session),
+        turn_active=turn_active,
+    )
+    resolved = resolve_command(name, commands)
+    if resolved is None:
+        raise HTTPException(400, f"Unknown command /{name}")
+    if not resolved.available:
+        # The registry's reason is the user's answer ("compaction needs
+        # the native engine", "a turn is running", the shadowing note).
+        raise HTTPException(400, resolved.reason or f"/{name} is unavailable")
+    if resolved.kind == "builtin":
+        # Built-ins dispatch outside the turn pipeline. Only /compact
+        # ships today; Task 3 replaces this 501 with the
+        # ChatLoop.run_compact dispatch (the compact-only engine run,
+        # no user message persisted).
+        raise HTTPException(501, "compact not wired yet")
+    # A skill: the transcript keeps what the user typed; only the
+    # prompt the model sees carries the SKILL.md body, read through
+    # ``read_skill_body`` (a discover_skills root — never a request
+    # path).
+    body = read_skill_body(resolved.name, project.path if project is not None else None)
+    if body is None:
+        raise HTTPException(400, f"Unknown skill /{resolved.name}")
+    return {"skill_prompt": compose_skill_prompt(resolved.name, body, args)}
+
+
 @router.post("/api/sessions/{session_id}/messages")
 async def api_add_message(
     session_id: str,
@@ -602,9 +729,24 @@ async def api_add_message(
     # user rows on disk + two WS events; the UI then showed duplicated
     # user bubbles). Non-user roles (system, tool, assistant) keep the
     # legacy persist-only contract.
+    #
+    # Slash commands (Task 2): ``message.command`` names a registry
+    # command. Validated HERE, before the turn (a rejected command
+    # persists nothing); a skill adds ``skill_prompt`` to the turn
+    # kwargs, a built-in is dispatched separately below.
     if message.role == "user" and state.chat_loop is not None:
         if message.mode is not None and message.mode not in {"orchestrate", "direct"}:
             raise HTTPException(400, f"Unknown turn mode: {message.mode!r}")
+        command_kwargs: dict[str, Any] = {}
+        if message.command is not None:
+            if not isinstance(message.command, dict):
+                raise HTTPException(422, "command must be an object with name and args")
+            try:
+                command_kwargs = _resolve_command_kwargs(session_id, message, state)
+            except HTTPException:
+                raise
+            except Exception as e:  # noqa: BLE001
+                raise HTTPException(400, str(e)) from e
         try:
             turn_kwargs = {
                 "session_id": session_id,
@@ -616,6 +758,7 @@ async def api_add_message(
                 turn_kwargs["operation_id"] = message.operation_id
             if message.expected_revision is not None:
                 turn_kwargs["expected_revision"] = message.expected_revision
+            turn_kwargs.update(command_kwargs)
             assistant_msg = await state.chat_loop.run_turn(**turn_kwargs)
             return {
                 "success": True,
