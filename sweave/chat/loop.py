@@ -2333,10 +2333,10 @@ class ChatLoop:
                 if thinking_box[0] is not None:
                     await thinking_box[0].close_and_flush()
                 self._unregister_active_turn(session_id)
-            # Normal completion only (every branch above raises):
-            # backstop reviewer coverage for review-requests this
-            # turn left without a reviewer. Best-effort — the turn
-            # already finalized, so this never fails it.
+            # Reached on normal completion AND on a Stop-race return
+            # (the body's gates return the stopped bubble); the
+            # backstop itself skips a stopped turn. Best-effort — the
+            # turn already finalized, so this never fails it.
             await self._backstop_uncovered_reviews(session_id, delegation_id)
             return result
 
@@ -2765,13 +2765,29 @@ class ChatLoop:
         chain rules as an MCP defer (depth/loop/budget rejections
         skip loudly in trace, never fail anything).
 
-        Runs once per normally-completed turn (cancel/crash paths
-        raise before reaching it). Best-effort throughout: trace
+        Runs once per normally-completed turn. Crash paths raise
+        before reaching it; a user Stop does NOT always raise (the
+        Stop-race gates in the body return the stopped bubble), so
+        the stop is checked here: every Stop path records its result
+        in ``_cancel_results`` inside the turn task, and this runs in
+        that same task before :meth:`_cancel_live_turn` pops it. A
+        stopped turn spawns nothing (B2 dogfood run 2026-11-23: a
+        reviewer spawned after the Stop belonged to no live turn,
+        could not be cancelled, and blocked the next turn's reviewer
+        on the shared engine session). Best-effort throughout: trace
         events only, never raises.
         """
         from sweave.runtime.job_runner import REVIEWER_HINT
         from sweave.runtime.trace_log import TraceLog
 
+        if delegation_id in self._cancel_results:
+            try:
+                TraceLog(delegation_id).append(
+                    "review_backstop_skipped", {"reason": "turn stopped"}
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return
         try:
             if self.job_runner is None:
                 return

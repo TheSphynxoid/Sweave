@@ -243,6 +243,30 @@ async def test_backstop_without_runner_is_silent(tmp_path: Path):
     await chat._backstop_uncovered_reviews(session.id, "chat-missing")
 
 
+@pytest.mark.asyncio
+async def test_backstop_skips_a_stopped_turn(tmp_path: Path):
+    """B2 dogfood run 2026-11-23: a Stop that raced the turn's own
+    failure routed through the Stop-race gate, which RETURNS the
+    stopped bubble, so the turn reached the normal-completion
+    backstop and spawned a reviewer 196 ms after the stop. That
+    reviewer belonged to no live turn: nothing could cancel it, and
+    it later held the shared reviewer conversation so the next
+    turn's reviewer died on engine turn_active. A stopped turn
+    spawns nothing."""
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    store = await stores.for_project(tmp_path)
+    runner = _StubRunner(store, _manager())
+    chat = _chat_loop(pm, stores, runner, tmp_path)
+    session, chat_rec, _impl = await _seed_turn(store, pm)
+    # What every Stop path records before the turn task returns.
+    chat._cancel_results[chat_rec.delegation_id] = {"id": "stopped"}
+
+    await chat._backstop_uncovered_reviews(session.id, chat_rec.delegation_id)
+
+    assert runner.submits == []
+
+
 class _DeferringRuntime:
     """Stub runtime simulating an orchestrator turn that defers work.
 
