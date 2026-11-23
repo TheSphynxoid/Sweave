@@ -125,10 +125,18 @@ dogfooding resumes → A2b, A3b, A4 (built here, measured on live runs).
   dogfooding).** The engine's `HISTORY_MAX_CHARS` / `HISTORY_MAX_MESSAGES`
   become the fallback for an unknown model; for a known one the budget
   is a default fraction of the model's `limit.context` (registry),
-  overridable. Owners: the model registry (the number), the Python side
-  that already resolves the model per turn (passes it on the run body,
-  additive field, no protocol bump), `capHistory` in `sessions.js` (the
-  one consumer). Gate: engine test (a large-context budget keeps a
+  overridable. Owners (verified 2026-11-23 at `479f3bb`): the number is
+  the registry's, read through `ConfigManager.get_model_meta`
+  (`sweave/config/manager.py:230`, `limit.context`; `stats/session_usage.py`
+  already reads it the same way); `SpecialistRuntime` resolves it per
+  turn into message metadata (as it does `max_retries`,
+  `specialist_runtime.py:1208`) through an injected lookup wired in
+  `server.lifespan`, pinned by a real-lifespan test (the A3 lesson);
+  `EngineHarness` forwards it on the `/run` body (additive field, no
+  protocol bump; `validateRun` accepts it); `capHistory` in
+  `sessions.js` is the one consumer (called from `loop.js`,
+  `messages.js`, `responses.js`, `serve.js`). Unknown model or no
+  registry = today's constants. Gate: engine test (a large-context budget keeps a
   Step-3-sized history whole; no limit given = today's constants);
   Python test (the run body carries the model's limit from the
   registry). The cache-share criterion is confirmed by the first
