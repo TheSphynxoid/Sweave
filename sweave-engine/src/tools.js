@@ -325,6 +325,13 @@ async function editPath(cwd, filePath, oldString, newString, replaceAll) {
     return fsFail("edit", filePath, e);
   }
   if (typeof oldString !== "string" || !oldString) return fail("edit: oldString must be non-empty");
+  // The file owns its line endings (dogfood 2026-11-23): on a pure
+  // CRLF file a model's `\n` text can never match byte-for-byte, so
+  // both sides are spoken in the file's EOL. Mixed files stay exact.
+  if (isPureCrlf(raw)) {
+    oldString = toCrlf(oldString);
+    newString = toCrlf(String(newString ?? ""));
+  }
   const count = raw.split(oldString).length - 1;
   if (count === 0) {
     // Close-match hint (EDIT_HINT_PLAN, 2026-09-16): a near-miss
@@ -440,6 +447,16 @@ async function captureOldWrite(abs) {
   }
 }
 
+/** True when every line break in *text* is CRLF (and there is one). */
+function isPureCrlf(text) {
+  return text.includes("\r\n") && !/(^|[^\r])\n/.test(text);
+}
+
+/** Every bare `\n` (and existing `\r\n`) becomes `\r\n`. */
+function toCrlf(text) {
+  return String(text).replace(/\r?\n/g, "\r\n");
+}
+
 async function writePath(cwd, filePath, content) {
   // Missing content writes nothing (hygiene 2026-09-20: the old
   // coerce-to-empty silently created empty files on arg drops).
@@ -449,9 +466,17 @@ async function writePath(cwd, filePath, content) {
   const abs = resolve(cwd, filePath);
   // Pre-write old-capture BEFORE the bytes change (never after).
   const old = await captureOldWrite(abs);
+  // Overwriting a pure-CRLF file keeps CRLF (the file owns its EOL);
+  // a new file is written exactly as given.
+  let text = String(content);
+  let pre = null;
+  try {
+    pre = await fsp.readFile(abs, "utf8");
+  } catch {}
+  if (pre && isPureCrlf(pre)) text = toCrlf(text);
   try {
     await fsp.mkdir(join(abs, ".."), { recursive: true });
-    await fsp.writeFile(abs, content === undefined ? "" : String(content), "utf8");
+    await fsp.writeFile(abs, text, "utf8");
   } catch (e) {
     // The "used a directory as a file" case lands here as EISDIR —
     // a normal tool failure, never a turn kill.
