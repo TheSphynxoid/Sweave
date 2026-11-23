@@ -41,6 +41,12 @@ Most of these were already specified and never built (see Spec debt).
 6. **"Always allow" outside the project scopes to the folder**, with
    the secret-store guard (ruled earlier the same day; see
    `CONCURRENT_TOOLS_PLAN.md` follow-ups and `SECURITY_PLAN.md` D2).
+   **Clarified 2026-11-23 (B2 run):** the guard itself is an invariant,
+   always on, with no off switch. What a project configures is where a
+   folder becomes too significant to grant: a folder with more than N
+   subfolders (the user folder is the example) stays exact-path, and N
+   is a per-project setting with an evidenced default. Folders *inside*
+   a secret store stay exact-path too (operator review finding).
 7. **How work is done** (resliced 2026-11-23): Phase A is built
    directly in the operator session, tests first: A1 and the A3 bypass
    (done), then Step R, then A2b, A3b and A4. Dogfooding resumes after
@@ -238,6 +244,13 @@ the new watcher.
   - the ceiling keep/stop question (A3) gains a third answer, "wrap up",
     using the same path; opencode, which has no such hook, falls back
     to a hard stop and says so.
+  Evidence (B2 run, 2026-11-23): a wrong human answer reached the
+  orchestrator, which re-delegated on it at once; the only remedy was
+  a hard cancel of the whole turn. The cancelled specialist left 9
+  uncommitted files in the worktree (the operator saved them as a patch
+  and reset them), and the review backstop it had triggered kept
+  running. A soft interrupt would have stopped the child with a report
+  and left the tree in a known state.
   Open (ask-user): whether this needs an engine protocol bump
   (user-locked) or fits as an additive route; whether the orchestrator
   may soft-stop its own children, or only the human.
@@ -312,6 +325,20 @@ package data for `sweave/skills/**`.
 - **Resume gate:** items 1-4 hold. Dogfooding may resume; item 5 is the
   first resumed run, watched with `scripts/watch_run.py`, and needs a
   dogfood server rebuilt from master (the current one runs `7e62464`).
+
+- **B2 run (2026-11-23), in progress.** First resumed run: 5 commits
+  on `dogfood/stepB2` (folder-scoped always-allow with the guard,
+  per-delegation scratch folder, per-project knob, ask-card wording,
+  docs); the specialist ran 322 steps over one ceiling keep at 99%
+  cache reads (95% in the resumed window after a cold first step); no
+  permission asks. The orchestrator then asked for a ruling on a no-op
+  `guard_secret_stores` knob; the operator relayed a wrong reading,
+  cancelled the turn when the user corrected it, and sent the clarified
+  ruling 6 above plus the inside-a-store gap as the next message.
+  Follow-ups found: em dashes in a batched `ask_human` arrive
+  mojibaked (`â€”`, UTF-8 read as cp1252 somewhere on that path); a
+  turn cancel leaves the cancelled child's edits uncommitted in the
+  worktree.
 
 ## Non-goals
 
