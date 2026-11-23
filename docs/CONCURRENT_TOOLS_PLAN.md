@@ -524,5 +524,27 @@ Items found so far; not yet ordered into steps.
   compact once when near the budget (a summary that keeps files read
   and key facts), producing a new stable prefix, instead of sliding
   the window every step.
+* **The history budget ignores the model** (user ruling 2026-11-23: an
+  engine cap that is neither configurable nor model-aware is wrong).
+  `HISTORY_MAX_MESSAGES = 400` / `HISTORY_MAX_CHARS = 500000` are
+  constants, while the registry already knows each model's window
+  (`models.meta.json` `limit.context`; glm-5.3-flash: ~1M tokens vs a
+  ~125k-token engine budget). The budget derives from the model's
+  context limit (a default fraction, overridable), and compaction
+  (above) replaces the per-step slide.
+* **The bash tool hides pipeline failures.** In the Step 3 run all 174
+  test runs were piped or redirected (`| grep`, `| tail`, `> log`), and
+  the tool reported 170 of them as successes: a pipeline's status is
+  its last command's, so `timeout` (124) and test failures vanished,
+  and the model's own filters cut the cause out of the output it got
+  back. The tool already keeps the output tail itself, so the pipes
+  bought nothing. Direction: report every pipeline stage's status
+  (`PIPESTATUS`) in the result, and say in the tool description that
+  filtering test output is unnecessary.
+* **Spec debt.** The ceiling soft cap, the loop detector, history
+  compaction and isolation previews were all specified before tonight
+  and are unbuilt or broken. A "specified, not built" list (owner,
+  ruling date, status) belongs in PROJECT_STATE so the gap stays
+  visible instead of being rediscovered by incident.
 * **Step order:** consider moving Step 6 (`sweave-harness` skill) before
   Step 3; the gitignored-config failure is its first real entry.
