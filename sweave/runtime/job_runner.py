@@ -1584,7 +1584,17 @@ class JobRunner:
             _existing = await self._soft_record(delegation)
         except Exception:  # noqa: BLE001
             _existing = None
-        if _existing is not None and _existing.get("status") == "pending":
+        from sweave.runtime.escalation import is_pending_notice
+
+        if (
+            _existing is not None
+            and _existing.get("status") == "pending"
+            and not is_pending_notice(_existing)
+        ):
+            # A pending NOTICE (for the orchestrator) owns nothing
+            # against a human ask: the store carries it into this
+            # record as ``superseded_notice`` (A3b, same rule as the
+            # ceiling's ce40462).
             return False
         try:
             await store.create(
@@ -2280,9 +2290,21 @@ class JobRunner:
                         existing = await self._soft_record(delegation)
                     except Exception:  # noqa: BLE001
                         existing = None
-                    if existing is not None and (
-                        existing.get("status") == "pending"
-                        or _is_soft_limit_record(existing)
+                    # Slot rule (A3b, ruling 4 "any trip resumes the
+                    # same session"): only a LIVE human ask blocks.
+                    # A pending notice for the orchestrator does not
+                    # (it rides the new record), and an ANSWERED
+                    # earlier question (a soft-limit keep, a ceiling
+                    # keep) is history, not a slot: reading it as
+                    # "already asked" made every later trip fail with
+                    # nobody asked. One re-run per attempt loop is
+                    # still bounded by ``rerun_used`` below.
+                    from sweave.runtime.escalation import is_pending_notice
+
+                    if (
+                        existing is not None
+                        and existing.get("status") == "pending"
+                        and not is_pending_notice(existing)
                     ):
                         return None
                     pulsed = self._last_pulse(trace)
@@ -2317,7 +2339,13 @@ class JobRunner:
                             f"{self._turn_budget_label_for(delegation)}s"
                         )
                         if not stopped:
-                            rerun_verdict = await _pulsed_rerun_gate(timeout_text)
+                            # One pulsed re-run per attempt loop: once
+                            # used, ask nothing (never a second question).
+                            rerun_verdict = (
+                                None
+                                if rerun_used
+                                else await _pulsed_rerun_gate(timeout_text)
+                            )
                             if rerun_verdict == "keep" and not rerun_used:
                                 # Keep = ONE fresh attempt on the same
                                 # tree + resumed session (fail loud
@@ -2403,7 +2431,11 @@ class JobRunner:
                                 {"error": "turn_stopped_by_user"},
                             )
                             break
-                        rerun_verdict = await _pulsed_rerun_gate(wire_error)
+                        rerun_verdict = (
+                            None
+                            if rerun_used
+                            else await _pulsed_rerun_gate(wire_error)
+                        )
                         if rerun_verdict == "keep" and not rerun_used:
                             rerun_used = True
                             trace.append(
