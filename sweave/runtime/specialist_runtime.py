@@ -445,6 +445,36 @@ class SpecialistRuntime:
         # answer back to the serve. Wire-only (no sqlite).
         self.escalation_store = escalation_store
         self.harness_default = harness_default
+        # Model registry reader (HARNESS_HARDENING_PLAN Step R): wired
+        # to ``ConfigManager.get_model_meta`` in the lifespan; None =
+        # no limit on the wire (engine constants). The registry owns
+        # the number; this runtime only carries it per turn.
+        self.model_meta: Any = None
+
+    def _context_limit_metadata(self, ref: Any) -> dict[str, Any]:
+        """``{"context_limit": N}`` for the turn's model, or ``{}``.
+
+        Step R: the registry's ``limit.context`` (read through
+        :attr:`model_meta`) rides to the engine so the history budget
+        is model-sized. Best-effort: no reader, no ref, an unknown
+        model or a bad entry all mean "send nothing" (the engine keeps
+        its constants). The variant never changes the window, so the
+        lookup key is ``provider/model_id``.
+        """
+        reader = self.model_meta
+        if reader is None or not isinstance(ref, dict):
+            return {}
+        provider, model_id = ref.get("provider"), ref.get("model_id")
+        if not provider or not model_id:
+            return {}
+        try:
+            entry = reader(f"{provider}/{model_id}")
+            limit = (entry.get("limit") or {}).get("context") if isinstance(entry, dict) else None
+        except Exception:  # noqa: BLE001 — metadata is never load-bearing
+            return {}
+        if isinstance(limit, bool) or not isinstance(limit, int | float) or limit <= 0:
+            return {}
+        return {"context_limit": int(limit)}
 
     async def _emit(self, event: str, data: dict[str, Any]) -> None:
         if self.event_bus is not None:
@@ -1211,6 +1241,7 @@ class SpecialistRuntime:
                         and max_retries >= 0
                         else {}
                     ),
+                    **self._context_limit_metadata(used_ref),
                     # One clock owner (supervisor step 1): the outer
                     # budget rides down so harness + sidecar enforce
                     # it, never a second independent clock. Absent

@@ -615,6 +615,9 @@ async def lifespan(app: FastAPI):
     # (Step 3 dogfood 2026-11-23: a specialist killed at 300 steps
     # with no question filed). One store, two projections.
     specialist_runtime.escalation_store = state.escalation_store
+    # Step R: per-turn model context limit from the one registry
+    # reader (pinned by tests/test_soft_store_wiring.py).
+    specialist_runtime.model_meta = config_manager.get_model_meta
 
     # Session handoff: built once the loop and escalation store exist.
     # The first turn of a handoff target runs through the normal chat path.

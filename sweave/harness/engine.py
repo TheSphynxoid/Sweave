@@ -596,6 +596,24 @@ class SweaveEngineProcess:
                 pass
             elif isinstance(_retries, int) and _retries >= 0:
                 body["max_retries"] = _retries
+            # Model-sized history budget (HARNESS_HARDENING_PLAN Step
+            # R): the model's context window (tokens, registry
+            # ``limit.context``) and an optional share override. Absent
+            # or invalid = the engine's fixed history constants.
+            _limit = message.metadata.get("context_limit")
+            if (
+                isinstance(_limit, int | float)
+                and not isinstance(_limit, bool)
+                and _limit > 0
+            ):
+                body["context_limit"] = _limit
+            _frac = message.metadata.get("history_fraction")
+            if (
+                isinstance(_frac, int | float)
+                and not isinstance(_frac, bool)
+                and 0 < _frac <= 1
+            ):
+                body["history_fraction"] = _frac
             # Step-2 additive passthrough (runtime-owned; absent keeps
             # step-1 behavior): delegation_id links sweave-tool calls,
             # role gates which sweave tools the loop offers.

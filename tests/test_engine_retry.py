@@ -567,3 +567,107 @@ def test_run_request_accepts_the_model_sized_history_fields():
     for bad in (0, 1.5, "half"):
         with pytest.raises(ValueError, match="bad:history_fraction"):
             validate_run_request({**body, "history_fraction": bad})
+
+
+@pytest.mark.asyncio
+async def test_harness_forwards_context_limit_when_set(tmp_path: Path):
+    """Step R: ``context_limit`` / ``history_fraction`` metadata land
+    on the /run body; absent or invalid values are omitted."""
+    from sweave.engine.protocol import PROTOCOL_VERSION
+    from sweave.harness.base import AgentSpec, Message
+    from sweave.harness.engine import SweaveEngineProcess
+
+    seen: list[dict] = []
+
+    class _FakeResp:
+        status_code = 200
+        headers = {"X-Sweave-Engine-Protocol": PROTOCOL_VERSION}
+
+        def raise_for_status(self) -> None:
+            pass
+
+        async def aread(self) -> bytes:
+            return b""
+
+        async def aiter_lines(self):
+            yield 'data: {"event": "done", "output": "ok"}'
+
+    class _FakeCM:
+        async def __aenter__(self):
+            return _FakeResp()
+
+        async def __aexit__(self, *a: object) -> bool:
+            return False
+
+    class _FakeClient:
+        def stream(self, method: str, url: str, json=None, **kw):
+            seen.append(json)
+            return _FakeCM()
+
+    spec = AgentSpec(
+        name="o", role="o", model="", system_prompt="",
+        worktree_path=tmp_path, memory_bank="", tools=[],
+        env={}, harness="sweave-engine",
+    )
+    proc = SweaveEngineProcess(spec, "http://127.0.0.1:9", "eng_wire_2")
+    proc._client = _FakeClient()  # type: ignore[assignment]
+    await proc.send(Message(type="user", content="hi",
+                            metadata={"context_limit": 1_000_000, "history_fraction": 0.4}))
+    assert seen[0]["context_limit"] == 1_000_000
+    assert seen[0]["history_fraction"] == 0.4
+    await proc.send(Message(type="user", content="hi",
+                            metadata={"context_limit": 0, "history_fraction": 3}))
+    assert "context_limit" not in seen[1] and "history_fraction" not in seen[1]
+
+
+@pytest.mark.asyncio
+async def test_runtime_resolves_the_models_context_limit(tmp_path: Path):
+    """Step R: the runtime looks the turn's model up in the registry
+    (``model_meta``, wired to ``ConfigManager.get_model_meta``) and puts
+    ``limit.context`` on the engine message; unknown model = absent."""
+    from sweave.harness.base import AgentResult, harness_registry
+    from sweave.harness.engine import ENGINE_HARNESS_NAME, SweaveEngineHarness
+    from sweave.runtime.delegation_store import Delegation
+    from sweave.runtime.serve_runner import ServeRunnerRegistry
+    from sweave.runtime.specialist_runtime import SpecialistRuntime
+    from sweave.runtime.specialist_store import Specialist
+    from sweave.runtime.trace_log import TraceLog
+
+    captured: list[dict] = []
+
+    class _FakeProcess:
+        _session_id = "eng_ctx_1"
+
+        async def send(self, msg, on_chunk=None, trace=None, on_reasoning=None, on_tool=None):
+            captured.append(dict(msg.metadata))
+            return AgentResult(success=True, output="done")
+
+    class _FakeHarness:
+        name = ENGINE_HARNESS_NAME
+
+        async def spawn(self, spec):
+            return _FakeProcess()
+
+        async def attach(self, session_id, spec):
+            return _FakeProcess()
+
+        def get_default_tools(self):
+            return []
+
+    meta = {"opencode-go/glm-5.3-flash": {"limit": {"context": 1_000_000}}}
+    harness_registry._harnesses[ENGINE_HARNESS_NAME] = _FakeHarness()
+    try:
+        rt = SpecialistRuntime(runners=ServeRunnerRegistry())
+        rt.model_meta = lambda q=None: meta.get(q, {}) if q else meta
+        spec = Specialist(name="eng", harness="sweave-engine")
+        spec.set_model_ref({"provider": "opencode-go", "model_id": "glm-5.3-flash",
+                            "variant": "max"})
+        for i, ref in enumerate((None, {"provider": "x", "model_id": "unknown"})):
+            d = Delegation(agent="eng", task="hi", project_name="p")
+            await rt.run(specialist=spec, delegation=d, worktree_path=tmp_path,
+                         message="hi", trace=TraceLog(f"d-ctx{i}", base_dir=tmp_path),
+                         model_ref=ref)
+        assert captured[0].get("context_limit") == 1_000_000
+        assert "context_limit" not in captured[1]
+    finally:
+        harness_registry._harnesses[ENGINE_HARNESS_NAME] = SweaveEngineHarness()
