@@ -473,8 +473,11 @@ export interface EscalationRecord {
   response: string | null;
   /** M1.12: structured detail for permission questions (requestID,
    *  patterns, command, scope_folder — the folder a grant covers,
-   *  null/absent = exact-path grant; scope_once — how long an
-   *  "allow once" keeps the folder, e.g. "this turn"). */
+   *  null/absent = exact-path grant; scope_guard — WHY the grant
+   *  stayed exact-path (drive root / home folder / inside or contains
+   *  a secret store / the breadth limit), present only when refused;
+   *  scope_once — how long an "allow once" keeps the folder, e.g.
+   *  "this turn"). */
   metadata?: Record<string, unknown> | null;
   /**
    * TOOL_CARDS Step 3 (additive): batched questions on ONE record

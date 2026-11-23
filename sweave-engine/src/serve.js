@@ -155,12 +155,19 @@ function validateRun(body) {
   if (body.role !== undefined && body.role !== "orchestrator" && body.role !== "specialist") {
     return "bad:role (must be orchestrator|specialist when present)";
   }
-  // B2 (HARNESS_HARDENING_PLAN): the per-project folder-scope knob,
-  // additive + optional. The engine is a policy consumer; the secret
-  // store guard has NO wire knob (always on engine-side when folder
-  // scope is on) — see sweave/engine/protocol.py for the owner split.
+  // B2 (HARNESS_HARDENING_PLAN + the round-2 ruling 2026-11-23): the
+  // per-project knobs, additive + optional. The engine is a policy
+  // consumer; the guard CHECK has NO wire knob (always on engine-side;
+  // a project tunes the breadth limit, not the guard's existence) —
+  // see sweave/engine/protocol.py for the owner split.
   if (body.folder_scope !== undefined && typeof body.folder_scope !== "boolean") {
     return "bad:folder_scope (must be a bool when present)";
+  }
+  if (body.max_subfolders !== undefined) {
+    const n = body.max_subfolders;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 0) {
+      return "bad:max_subfolders (must be an integer >= 0 when present)";
+    }
   }
   return null;
 }

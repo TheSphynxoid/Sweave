@@ -64,7 +64,9 @@ def test_lifespan_wires_the_permissions_reader_into_the_runtime(tmp_home):
         # for a directory (defaults when the dir has no overlay).
         resolved = rt.permissions_config(None)
         assert resolved.folder_scope is True
-        assert resolved.guard_secret_stores is True
+        # The breadth limit defaults to 64 (the guard itself is an
+        # invariant — no knob; the limit is the per-project knob).
+        assert resolved.max_subfolders_for_folder_grant == 64
         # It is the live reader, not a copy: a project overlay written
         # after wiring is visible on the next call (fresh overlay read
         # per resolution, two-file ruling).
@@ -75,8 +77,17 @@ def test_lifespan_wires_the_permissions_reader_into_the_runtime(tmp_home):
         proj = Path(tmp_home) / "wired-proj"
         (proj / ".sweave").mkdir(parents=True)
         (proj / ".sweave" / "config.yaml").write_text(
-            yaml.safe_dump({"permissions": {"folder_scope": False}}),
+            yaml.safe_dump(
+                {
+                    "permissions": {
+                        "folder_scope": False,
+                        "max_subfolders_for_folder_grant": 4,
+                    }
+                }
+            ),
             encoding="utf-8",
         )
-        assert rt.permissions_config(proj).folder_scope is False
+        wired = rt.permissions_config(proj)
+        assert wired.folder_scope is False
+        assert wired.max_subfolders_for_folder_grant == 4
         assert rt.permissions_config(None).folder_scope is True

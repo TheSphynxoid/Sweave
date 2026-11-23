@@ -25,7 +25,7 @@ import {
   join as joinPath,
   isAbsolute as isAbs,
 } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import {
   providerHttpError,
@@ -541,12 +541,46 @@ function folderCovers(folder, target) {
 // (SECURITY_PLAN E3), the rest are the standard credential paths.
 // Kept here, next to the grant store, so the list can never drift
 // from the only code that refuses folder grants. Plain names, joined
-// under the home dir by the guard.
+// under the home dir by the guard. The guard is an INVARIANT (B2
+// amendment round 2, 2026-11-23): always on, no on/off knob anywhere.
 const SECRET_STORE_MARKERS = [".sweave", ".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube"];
 
+// The breadth limit (the per-project "significance" knob, B2
+// amendment round 2): a folder with more direct subfolders than this
+// stays exact-path. Engine-side default mirrors
+// `PermissionsConfig.max_subfolders_for_folder_grant` (64); the
+// per-project value rides the run body (`max_subfolders`) and
+// replaces it. Evidence for 64 (measured 2026-11-23, direct
+// children): os.tmpdir() 6027, C:\Users\user 96 (the ruling's
+// example — refused), AppData\Local 180, a fresh mkdtemp 0, a repo
+// root ~10-30. Between the user folder and the project scale.
+const DEFAULT_MAX_SUBFOLDERS = 64;
+
+// The bounded subfolder counter: stop at limit+1 entries — a decision
+// never needs to know more than "over the limit or not", so a folder
+// with 100k children costs O(limit) not O(children). No caching: a
+// fresh count per ask (cheap; staleness here is a security value —
+// a folder that just grew past the limit must re-guard immediately).
+function countSubfoldersBounded(dir, limit) {
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true });
+    let n = 0;
+    for (const e of entries) {
+      if (!e.isDirectory()) continue;
+      n += 1;
+      if (n > limit) return n; // early exit at limit+1
+    }
+    return n;
+  } catch {
+    return null; // unreadable folder -> fail closed (callers decide)
+  }
+}
+
 /**
- * Guard for the B2 folder-scope rule (HARNESS_HARDENING_PLAN ruling 6:
- * "always allow" scopes to the folder everywhere, with a guard).
+ * Guard for the B2 folder-scope rule (HARNESS_HARDENING_PLAN ruling 6
+ * + the user ruling round 2, 2026-11-23: "always allow" scopes to the
+ * folder everywhere, with a guard; what is configurable is the LIMIT
+ * at which a folder is considered significant, not the guard).
  *
  * Given the containing folder an always-grant would cover, decide
  * whether folder scope is safe here. Returns
@@ -554,16 +588,30 @@ const SECRET_STORE_MARKERS = [".sweave", ".ssh", ".aws", ".gnupg", ".config/gclo
  * - `folderGrant` = folder (folder-scoped grant) when safe;
  * - `folderGrant` = null with a reason string when the folder is
  *   (a) a drive/filesystem root, (b) the user's home folder itself,
- *   or (c) a folder that IS or CONTAINS a secret store (contains =
- *   the store path is the folder itself or an ancestor of it, so
- *   e.g. the home folder is guarded by ~/.sweave inside it).
+ *   (c) a folder that IS a protected store, CONTAINS one, or IS
+ *   INSIDE one (all three directions — "always allow" on
+ *   ~/.ssh/keys/id must not grant ~/.ssh/keys), or (d) a folder with
+ *   MORE than `maxSubfolders` direct subfolders (the breadth rule —
+ *   the per-project significance knob; the count is bounded to
+ *   limit+1 entries so the cost is O(limit) on any folder size).
+ *
+ * INVARIANT: the guard itself can never be turned off (no config
+ * knob, no wire field). `maxSubfolders` (0 = never folder-grant) and
+ * the marker list are the only tunables, and they only ever NARROW
+ * what a folder grant may cover.
  *
  * Pure, fail-closed, injectable for tests (`home` defaults to
- * os.homedir()). The temp root is NOT a guard rule: a folder grant on
- * %TEMP% is the exact Step 3 acceptance case, and a pathological
- * temp==home still trips rule (b).
+ * os.homedir(); `countSubfolders` replaces the bounded readdir so
+ * unit cases need no real trees; `maxSubfolders` defaults to
+ * DEFAULT_MAX_SUBFOLDERS, null/undefined = that default, 0 = never
+ * folder-grant). The temp root is NOT a guard rule by itself: a
+ * folder grant on %TEMP% is the exact Step 3 acceptance case, and a
+ * pathological temp==home still trips rule (b).
  */
-export function grantFolderGuard(folder, { home } = {}) {
+export function grantFolderGuard(
+  folder,
+  { home, maxSubfolders, countSubfolders = countSubfoldersBounded } = {},
+) {
   // The raw string is checked BEFORE resolution: a bare drive letter
   // ("C:") resolves to the drive's CURRENT DIRECTORY on win32 (a
   // real folder, so the drive-root rule would miss it). A bare "/" is
@@ -594,23 +642,62 @@ export function grantFolderGuard(folder, { home } = {}) {
   if (homeDir && f === homeDir) {
     return { folderGrant: null, reason: "is the home folder" };
   }
-  // (c) IS or CONTAINS a secret store: the store path is the folder
-  // itself or an ancestor of it.
+  // (c) IS a store, CONTAINS one, or IS INSIDE one: the store path
+  // and the folder stand in any containment relation. Before the B2
+  // amendment only folder-contains-store and folder==store were
+  // checked; the inside direction (a folder under ~/.ssh) is the
+  // round-2 closure — "always allow" on ~/.ssh/keys/id must not
+  // grant ~/.ssh/keys.
   for (const marker of SECRET_STORE_MARKERS) {
     const store =
       homeDir && homeDir !== "/"
         ? safe(joinPath(homeDir, marker))
         : null;
     if (!store) continue;
-    const rel = relative(f, store);
-    // store === folder (rel "") or store descends from folder (a
-    // relative path that neither climbs nor switches drive). A
-    // relative result that still parses absolute means the two paths
-    // sit on different Windows drives — not contained.
-    if (rel === "" || !(rel.startsWith("..") || isAbs(rel))) {
+    const down = relative(f, store); // store under folder? (contains)
+    const up = relative(store, f); // folder under store? (inside)
+    // rel === "" (same path), or a relative result that neither
+    // climbs ("..") nor switches drive (still parses absolute) means
+    // contained in the checked direction.
+    const contained = (rel) => rel === "" || !(rel.startsWith("..") || isAbs(rel));
+    if (contained(down)) {
       return {
         folderGrant: null,
         reason: `contains a secret store (~/${marker})`,
+      };
+    }
+    if (contained(up)) {
+      return {
+        folderGrant: null,
+        reason: `is inside a secret store (~/${marker})`,
+      };
+    }
+  }
+  // (d) The breadth rule (round 2): a folder with more direct
+  // subfolders than the limit is "significant" — a grant would cover
+  // too much of the machine. maxSubfolders 0 = never folder-grant
+  // (the explicit stricter posture; even an empty folder refuses).
+  // Fail closed on an unreadable folder (null count -> exact-path).
+  const limit =
+    maxSubfolders == null ? DEFAULT_MAX_SUBFOLDERS : Number(maxSubfolders);
+  if (Number.isFinite(limit) && limit >= 0) {
+    if (limit === 0) {
+      return {
+        folderGrant: null,
+        reason: "has 0 subfolders (over the 0 folder-grant limit)",
+      };
+    }
+    const seen = countSubfolders(f, limit);
+    if (seen === null) {
+      return {
+        folderGrant: null,
+        reason: "could not count the folder's subfolders",
+      };
+    }
+    if (seen > limit) {
+      return {
+        folderGrant: null,
+        reason: `has ${seen} subfolders (over the ${limit} folder-grant limit)`,
       };
     }
   }
@@ -710,7 +797,9 @@ async function resolveAsk(execCtx, gate, toolName, callId, input) {
     // Fail closed: any path-computation error keeps the exact-path
     // grant (folderGrant null), never throws.
     try {
-      const guarded = grantFolderGuard(folder);
+      const guarded = grantFolderGuard(folder, {
+        maxSubfolders: sweaveCtx.maxSubfolders,
+      });
       folderGrant = guarded.folderGrant;
       scopeGuard = guarded.reason;
     } catch {
@@ -843,10 +932,15 @@ export async function runLoop(loopCtx) {
     // B2 (ruling 6): the per-project folder-scope knob arrives as an
     // additive run field (Python computes it from the overlay).
     // absent/true = folder scope everywhere; false = exact-path only.
-    // The secret-store guard is separate (`guard_secret_stores`,
-    // Python-side decision) and is NOT consulted here: the engine's
-    // guard is always on when folder scope is on.
+    // The guard CHECK has no knob (round-2 ruling: the guard is an
+    // invariant); what arrives is the BREADTH LIMIT below.
     folderScope: body.folder_scope === false ? false : true,
+    // The breadth limit — the "limit at which a folder is considered
+    // significant" (round-2 ruling): a folder with more direct
+    // subfolders than this stays exact-path. absent = the engine
+    // default (64); 0 = never folder-grant. serve.js validateRun
+    // already refused non-integer/negative shapes.
+    maxSubfolders: body.max_subfolders,
     approvalScope,
     isAborted,
     signal,

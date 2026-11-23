@@ -213,36 +213,62 @@ class ServerConfig(BaseModel):
 
 
 class PermissionsConfig(BaseModel):
-    """Permission-grant policy knobs (HARNESS_HARDENING_PLAN B2).
+    """Permission-grant policy knobs (HARNESS_HARDENING_PLAN B2,
+    amended by the user ruling round 2, 2026-11-23).
 
-    Evidenced defaults (AGENTS.md B2 — policies ship with the evidence
-    that picked them and the knob to change them), per-project
-    overridable via the ``{project}/.sweave/config.yaml`` overlay:
+    The secret-store GUARD is an invariant — always on, no on/off knob
+    (AGENTS.md B2: mechanisms carry invariants). What a project
+    configures is the LIMIT at which a folder is considered
+    significant: the breadth rule. Evidenced defaults (AGENTS.md B2 —
+    policies ship with the evidence that picked them and the knob to
+    change them), per-project overridable via
+    ``{project}/.sweave/config.yaml``:
 
     ``folder_scope: true``
         "Always allow" on a path-keyed permission ask grants the
         containing folder and everything under it, everywhere (the
-        engine guard still refuses dangerous folders). Evidence for
-        the default: the 2026-11-23 dogfood Step 3 run stopped twice
-        for sibling ``%TEMP%`` commit-message files
+        engine guard still refuses insignificant folders). Evidence
+        for the default: the 2026-11-23 dogfood Step 3 run stopped
+        twice for sibling ``%TEMP%`` commit-message files
         (``sweave-step3-commit1.txt`` then ``...commit2.txt``) because
         the pre-B2 exact-path grant made "always" behave as "once".
         Would change to ``False`` if folder scope proves too broad in
         practice (an agent earning a folder grant it should not have).
-    ``guard_secret_stores: true``
-        A folder grant never covers a drive root, the home folder, or
-        any folder containing a secret store (``~/.sweave`` — where
-        credentials.json lives — ``~/.ssh``, ``~/.aws``, ``~/.gnupg``,
-        ``~/.config/gcloud``, ``~/.kube``); the ask card names the
-        folder and why it stays exact-path (SECURITY_PLAN D2).
-        Evidence: the same D2 ruling. Disabling is the project's
-        explicit choice: the Python side then also drops
-        ``folder_scope`` (the engine accepts no "folder scope without
-        the guard" shape), so the ask card names the exact path.
+    ``max_subfolders_for_folder_grant: 64``
+        The breadth rule: a folder with MORE direct subfolders than
+        this stays exact-path (reason on the card: "has N subfolders
+        (over the 64 folder-grant limit)"). DIRECT subfolders only —
+        a bounded, cheap one-level count; the ruling's threat model
+        ("a grant on the user folder would cover too much") is about
+        its direct children, and a bounded count is O(N) on any
+        folder size. ``0`` (or negative) = never folder-grant.
+        Measured evidence (Windows dev machine, 2026-11-23, direct
+        children): ``os.tmpdir()`` 6,027; ``C:\\Users\\user`` (the
+        ruling's motivating example) 96; ``AppData\\Local`` 180; a
+        fresh ``mkdtemp`` 0. 64 sits between the user folder (96 —
+        refused, per the ruling) and the scratch/project scale
+        (single digits to tens); a real tree grant (a repo root,
+        ~10-30 children) stays folder-scoped. REMOVED alongside:
+        ``guard_secret_stores`` — it shipped as a no-op (nothing
+        consumed it; the engine guard never had a wire knob), and a
+        knob that cannot change behavior is a control that lies.
     """
 
     folder_scope: bool = True
-    guard_secret_stores: bool = True
+    max_subfolders_for_folder_grant: int = 64
+
+    @field_validator("max_subfolders_for_folder_grant", mode="before")
+    @classmethod
+    def _validate_max_subfolders(cls, v: Any) -> Any:
+        # mode="before": pydantic would silently coerce True -> 1 (and
+        # 1.0 -> 1) — a bool is a typo, not a limit.
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise ValueError("max_subfolders_for_folder_grant must be an integer")
+        if v < 0:
+            # 0 = never folder-grant (an explicit, coherent posture);
+            # negative is a typo, not a posture.
+            raise ValueError("max_subfolders_for_folder_grant must be >= 0")
+        return v
 
 
 class SweaveConfig(BaseSettings):

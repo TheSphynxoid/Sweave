@@ -565,18 +565,21 @@ class SpecialistRuntime:
     def _permissions_run_fields(
         self, project_dir: Any
     ) -> dict[str, Any]:
-        """``{"folder_scope": bool}`` for the turn's engine message.
+        """The permission decisions for the turn's engine message.
 
-        B2 owner split (see ``sweave/engine/protocol.py``): the
-        Python side decides BOTH knobs from the per-project overlay;
-        the engine consumes ``folder_scope`` only and keeps its own
-        secret-store guard always on. ``guard_secret_stores=False``
-        therefore widens nothing over the wire — a project that
-        disables the guard keeps folder scope OFF here (the ask card
-        names the exact path), because "folder scope without the
-        guard" is not a shape the engine accepts. Absent (no config /
-        no reader / failure) = the ruled defaults (True/True): we send
-        NOTHING, and the engine defaults to folder-scope-on itself.
+        B2 owner split (see ``sweave/engine/protocol.py``, amended by
+        the user ruling round 2, 2026-11-23): the Python side computes
+        both knobs from the per-project overlay; the engine consumes
+        them and keeps the guard CHECK itself always on (an invariant —
+        no on/off knob exists anywhere; ``guard_secret_stores`` shipped
+        as a no-op and was removed). The knobs:
+        - ``folder_scope`` (False narrows always-grants to exact-path);
+        - ``max_subfolders`` (the BREADTH limit — the per-project
+          "limit at which a folder is considered significant"; a
+          folder with more direct subfolders stays exact-path;
+          0 = never folder-grant; absent = the engine default 64).
+        Absent (no config / no reader / failure / the ruled defaults)
+        sends NOTHING — the engine defaults are the schema defaults.
         Only a non-default decision rides the wire (same rule as
         ``context_limit``: absence = the engine constant).
         """
@@ -585,9 +588,14 @@ class SpecialistRuntime:
         perms = self._effective_permissions(project_dir)
         if not isinstance(perms, PermissionsConfig):
             return {}
+        fields: dict[str, Any] = {}
         if not perms.folder_scope:
-            return {"folder_scope": False}
-        return {}
+            fields["folder_scope"] = False
+        if perms.max_subfolders_for_folder_grant != (
+            PermissionsConfig().max_subfolders_for_folder_grant
+        ):
+            fields["max_subfolders"] = int(perms.max_subfolders_for_folder_grant)
+        return fields
 
     def _context_limit_metadata(self, ref: Any) -> dict[str, Any]:
         """``{"context_limit": N}`` for the turn's model, or ``{}``.

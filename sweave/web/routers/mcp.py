@@ -152,6 +152,10 @@ async def permission_hijack(
             payload if isinstance(payload, dict) else {},
             escalation_store=state.escalation_store,
             project_manager=project_manager,
+            # The one config reader (A3): the bridge reads the
+            # per-project permission knobs (the breadth limit) through
+            # the SAME ConfigManager the app serves, never a second.
+            config_manager=state.config_manager,
         )
     except Exception as e:  # noqa: BLE001
         logger.warning("permission_hijack: resolution failed: %s", e)

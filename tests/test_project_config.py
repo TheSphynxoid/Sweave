@@ -145,22 +145,47 @@ def test_overlay_invalid_section_falls_back_to_global(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# B2 permissions section (HARNESS_HARDENING_PLAN B2, AGENTS.md B2):
-# evidenced defaults, per-project overridable, global default when absent
+# B2 permissions section (HARNESS_HARDENING_PLAN B2 + the round-2
+# ruling 2026-11-23, AGENTS.md B2): evidenced defaults, per-project
+# overridable, global default when absent. The guard is an invariant —
+# there is no guard_secret_stores knob (it shipped as a no-op and was
+# removed before any release); the per-project knob is the breadth
+# limit.
 # ---------------------------------------------------------------------------
 
 
 def test_permissions_defaults_are_the_ruled_ones(tmp_path: Path):
     """Evidenced defaults (AGENTS.md B2): folder scope ON (the Step 3
     dogfood run stopped twice for sibling %TEMP% files) and the
-    secret-store guard ON (the D2 ruling)."""
+    breadth limit 64 (measured evidence in the docstring). The guard
+    has NO knob — the removed guard_secret_stores field must stay
+    gone."""
     from sweave.config.schemas import PermissionsConfig, SweaveConfig
 
     defaults = PermissionsConfig()
     assert defaults.folder_scope is True
-    assert defaults.guard_secret_stores is True
+    assert defaults.max_subfolders_for_folder_grant == 64
+    assert not hasattr(defaults, "guard_secret_stores"), (
+        "guard_secret_stores shipped as a no-op (round-2 ruling: the "
+        "guard is an invariant) — it must not come back"
+    )
     # The main config carries them without any file.
     assert SweaveConfig().permissions == defaults
+
+
+def test_max_subfolders_validator_bounds():
+    """0 = never folder-grant (a coherent stricter posture); negative
+    is a typo, not a posture."""
+    from pydantic import ValidationError
+
+    from sweave.config.schemas import PermissionsConfig
+
+    assert PermissionsConfig(max_subfolders_for_folder_grant=0).max_subfolders_for_folder_grant == 0
+    assert PermissionsConfig(max_subfolders_for_folder_grant=5000).max_subfolders_for_folder_grant == 5000
+    with pytest.raises(ValidationError):
+        PermissionsConfig(max_subfolders_for_folder_grant=-1)
+    with pytest.raises(ValidationError):
+        PermissionsConfig(max_subfolders_for_folder_grant=True)
 
 
 def test_overlay_merges_a_project_permissions_section(tmp_path: Path):
@@ -168,14 +193,15 @@ def test_overlay_merges_a_project_permissions_section(tmp_path: Path):
     proj = tmp_path / "proj"
     _overlay(
         proj,
-        {"permissions": {"folder_scope": False, "guard_secret_stores": False}},
+        {"permissions": {"folder_scope": False, "max_subfolders_for_folder_grant": 4}},
     )
     effective = cm.get_for_project(proj)
     assert effective.permissions.folder_scope is False
-    assert effective.permissions.guard_secret_stores is False
+    assert effective.permissions.max_subfolders_for_folder_grant == 4
     assert cm.overlay_sections_for(proj) == ["permissions"]
     # Global config keeps the defaults (overlay is per project).
     assert cm.get_for_project(None).permissions.folder_scope is True
+    assert cm.get_for_project(None).permissions.max_subfolders_for_folder_grant == 64
 
 
 def test_permissions_overlay_field_level_merge(tmp_path: Path):
@@ -185,7 +211,7 @@ def test_permissions_overlay_field_level_merge(tmp_path: Path):
     _overlay(proj, {"permissions": {"folder_scope": False}})
     effective = cm.get_for_project(proj)
     assert effective.permissions.folder_scope is False
-    assert effective.permissions.guard_secret_stores is True
+    assert effective.permissions.max_subfolders_for_folder_grant == 64
 
 
 def test_permissions_overlay_invalid_falls_back_to_global(tmp_path: Path):
@@ -196,7 +222,7 @@ def test_permissions_overlay_invalid_falls_back_to_global(tmp_path: Path):
     # The invalid section falls back to the global values loudly
     # (warning), never failing the caller.
     assert effective.permissions.folder_scope is True
-    assert effective.permissions.guard_secret_stores is True
+    assert effective.permissions.max_subfolders_for_folder_grant == 64
 
 
 def test_no_overlay_permissions_are_the_global_defaults(tmp_path: Path):
@@ -205,7 +231,23 @@ def test_no_overlay_permissions_are_the_global_defaults(tmp_path: Path):
     proj.mkdir()
     effective = cm.get_for_project(proj)
     assert effective.permissions.folder_scope is True
-    assert effective.permissions.guard_secret_stores is True
+    assert effective.permissions.max_subfolders_for_folder_grant == 64
+
+
+def test_permissions_overlay_stricter_and_wider_limits(tmp_path: Path):
+    """A project RAISES the limit for wider folder grants (a big
+    monorepo tree it owns) or LOWERS it for stricter ones; 0 = never
+    folder-grant."""
+    cm = _manager(tmp_path)
+    strict = tmp_path / "strict"
+    wide = tmp_path / "wide"
+    zero = tmp_path / "zero"
+    _overlay(strict, {"permissions": {"max_subfolders_for_folder_grant": 2}})
+    _overlay(wide, {"permissions": {"max_subfolders_for_folder_grant": 500}})
+    _overlay(zero, {"permissions": {"max_subfolders_for_folder_grant": 0}})
+    assert cm.get_for_project(strict).permissions.max_subfolders_for_folder_grant == 2
+    assert cm.get_for_project(wide).permissions.max_subfolders_for_folder_grant == 500
+    assert cm.get_for_project(zero).permissions.max_subfolders_for_folder_grant == 0
 
 
 def test_overlay_bad_yaml_falls_back_to_global(tmp_path: Path):

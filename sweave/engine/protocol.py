@@ -123,9 +123,10 @@ RUN_REQUEST_REQUIRED: tuple[str, ...] = (
 #: (registry ``limit.context``) and an optional override of the share of
 #: it history may use; absent = the engine's fixed history constants.
 #:
-#: Permission scope (HARNESS_HARDENING_PLAN B2, additive, no bump).
-#: The engine is a POLICY CONSUMER: it enforces what these run fields
-#: tell it; the numbers/booleans belong to the per-project config
+#: Permission scope (HARNESS_HARDENING_PLAN B2 + the user ruling
+#: round 2, 2026-11-23, additive, no bump). The engine is a POLICY
+#: CONSUMER: it enforces what these run fields tell it; the values
+#: belong to the per-project config
 #: (``PermissionsConfig``, ``sweave/config/schemas.py``) which the
 #: runtime resolves per turn and sends here. Owner split (one writer
 #: per knob):
@@ -134,16 +135,19 @@ RUN_REQUEST_REQUIRED: tuple[str, ...] = (
 #:   The Python side computes it from the project overlay
 #:   (``permissions.folder_scope``); ``absent = true`` = today's
 #:   default. ``false`` narrows always-grants back to exact-path.
-#: - ``guard_secret_stores`` (bool, default true): the Python side
-#:   decides the guard by the same overlay key and DOES NOT SEND
-#:   ``folder_scope`` when it would send folder scope WITH the guard
-#:   disabled — the split keeps the engine's own secret-store guard
-#:   ALWAYS ON whenever folder scope is on (the engine never accepts
-#:   "folder scope without the guard" over the wire, so a stale or
-#:   malicious orchestrator cannot widen grants past the guard).
-#:   Disabling the guard is therefore a Python-side project choice
-#:   that turns folder scope OFF (the ask card then names the exact
-#:   path); the guard itself has no engine wire knob.
+#: - ``max_subfolders`` (int >= 0, default absent = the engine's 64):
+#:   the BREADTH limit — the per-project "limit at which a folder is
+#:   considered significant" (round-2 ruling). A folder with more
+#:   DIRECT subfolders than this stays exact-path ("has N subfolders
+#:   (over the M folder-grant limit)" on the card). 0 = never
+#:   folder-grant. The guard CHECK itself is an INVARIANT: always on,
+#:   no on/off boolean exists over the wire (round-2 ruling: the
+#:   guard_secret_stores knob shipped as a no-op and was removed
+#:   before any release), and the drive-root / home-folder /
+#:   protected-store rules hold regardless. A stale or hostile
+#:   orchestrator can only RAISE the breadth limit (a config choice,
+#:   logged nowhere secretly — it is in the run body) — never disable
+#:   the guard.
 RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "delegation_id",
     "role",
@@ -156,6 +160,7 @@ RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "context_limit",
     "history_fraction",
     "folder_scope",
+    "max_subfolders",
 )
 ROLE_ORCHESTRATOR = "orchestrator"
 ROLE_SPECIALIST = "specialist"
@@ -243,6 +248,15 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("bad:history_fraction (must be in (0, 1] when present)")
     if "folder_scope" in body and not isinstance(body["folder_scope"], bool):
         raise ValueError("bad:folder_scope (must be a bool when present)")
+    if "max_subfolders" in body:
+        limit = body["max_subfolders"]
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int | float)
+            or not float(limit).is_integer()
+            or limit < 0
+        ):
+            raise ValueError("bad:max_subfolders (must be an integer >= 0 when present)")
     return body
 
 

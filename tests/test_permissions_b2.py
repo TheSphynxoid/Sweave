@@ -366,9 +366,7 @@ async def test_overlay_folder_scope_false_reaches_the_message(fake_engine, tmp_p
     from sweave.config.schemas import PermissionsConfig
 
     runtime.permissions_config = lambda _project_dir: PermissionsConfig(folder_scope=False)
-    msg_seen = seen
-    runtime_2 = runtime_2 = runtime
-    out, fallback = await runtime_2._run_engine_attempt(
+    out, fallback = await runtime._run_engine_attempt(
         specialist=_specialist(),
         delegation=_delegation(),
         worktree_path=tmp_path,
@@ -378,14 +376,42 @@ async def test_overlay_folder_scope_false_reaches_the_message(fake_engine, tmp_p
         permission_roots=[],
     )
     assert fallback is None and out == "ok"
-    assert msg_seen[0].metadata["folder_scope"] is False
+    assert seen[0].metadata["folder_scope"] is False
+
+
+@pytest.mark.asyncio
+async def test_overlay_breadth_limit_reaches_the_message(fake_engine, tmp_path):
+    """The round-2 knob: a project's max_subfolders_for_folder_grant
+    rides the message (only when non-default — the engine then guards
+    with it)."""
+    seen = fake_engine()
+    runtime = _runtime()
+
+    from sweave.config.schemas import PermissionsConfig
+
+    runtime.permissions_config = lambda _p: PermissionsConfig(
+        max_subfolders_for_folder_grant=2
+    )
+    out, fallback = await runtime._run_engine_attempt(
+        specialist=_specialist(),
+        delegation=_delegation(),
+        worktree_path=tmp_path,
+        message="do the thing",
+        trace=_Trace(),  # type: ignore[arg-type]
+        project_dir=tmp_path,
+        permission_roots=[],
+    )
+    assert fallback is None and out == "ok"
+    assert seen[0].metadata["max_subfolders"] == 2
+    # folder_scope untouched (still the default -> absent).
+    assert "folder_scope" not in seen[0].metadata
 
 
 @pytest.mark.asyncio
 async def test_default_permissions_send_nothing_on_the_wire(
     fake_engine, tmp_path
 ):
-    """Absent/True = the engine's own default: the runtime sends
+    """Absent/defaults = the engine's own defaults: the runtime sends
     NOTHING (only a non-default decision rides the wire)."""
     seen = fake_engine()
     runtime = _runtime()
@@ -401,6 +427,7 @@ async def test_default_permissions_send_nothing_on_the_wire(
     )
     assert fallback is None and out == "ok"
     assert "folder_scope" not in seen[0].metadata
+    assert "max_subfolders" not in seen[0].metadata
 
 
 @pytest.mark.asyncio
@@ -424,8 +451,34 @@ async def test_broken_permissions_reader_degrades_to_defaults(
         permission_roots=[],
     )
     assert fallback is None and out == "ok"
-    # Defaults = True -> nothing rides the wire.
+    # Defaults = the engine defaults -> nothing rides the wire.
     assert "folder_scope" not in seen[0].metadata
+    assert "max_subfolders" not in seen[0].metadata
+
+
+@pytest.mark.asyncio
+async def test_zero_breadth_limit_rides_the_wire(fake_engine, tmp_path):
+    """max_subfolders 0 = never folder-grant — a non-default decision,
+    so it rides (the engine refuses every folder grant)."""
+    seen = fake_engine()
+    runtime = _runtime()
+
+    from sweave.config.schemas import PermissionsConfig
+
+    runtime.permissions_config = lambda _p: PermissionsConfig(
+        max_subfolders_for_folder_grant=0
+    )
+    out, fallback = await runtime._run_engine_attempt(
+        specialist=_specialist(),
+        delegation=_delegation(),
+        worktree_path=tmp_path,
+        message="do the thing",
+        trace=_Trace(),  # type: ignore[arg-type]
+        project_dir=tmp_path,
+        permission_roots=[],
+    )
+    assert fallback is None and out == "ok"
+    assert seen[0].metadata["max_subfolders"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -433,8 +486,9 @@ async def test_broken_permissions_reader_degrades_to_defaults(
 # ---------------------------------------------------------------------------
 
 
-def test_folder_scope_is_an_additive_run_field():
+def test_permission_fields_are_additive_run_fields():
     assert "folder_scope" in RUN_REQUEST_OPTIONAL
+    assert "max_subfolders" in RUN_REQUEST_OPTIONAL
     # No protocol bump: required fields unchanged, version still 4.
     from sweave.engine.protocol import PROTOCOL_VERSION, RUN_REQUEST_REQUIRED
 
@@ -460,6 +514,27 @@ def test_validate_run_request_checks_folder_scope_is_bool():
             validate_run_request(bad_body)
 
 
+def test_validate_run_request_checks_max_subfolders():
+    """The breadth limit: an integer >= 0 when present (0 = never
+    folder-grant); anything else is refused at the gate."""
+    body = {
+        "session_id": "eng_x",
+        "composed_prompt": "p",
+        "tools": ["read"],
+        "permission_map": {},
+        "model": {"provider": "prov", "model_id": "mid"},
+        "turn_timeout": 10,
+        "cwd": "C:/p",
+    }
+    ok = validate_run_request({**body, "max_subfolders": 0})
+    assert ok["max_subfolders"] == 0
+    assert validate_run_request({**body, "max_subfolders": 500})["max_subfolders"] == 500
+    for bad in ("many", True, -1, 1.5, None, [], {}):
+        bad_body = dict(body, max_subfolders=bad)
+        with pytest.raises(ValueError, match="max_subfolders"):
+            validate_run_request(bad_body)
+
+
 def test_validate_run_request_tolerates_absent_folder_scope():
     body = {
         "session_id": "eng_x",
@@ -471,3 +546,56 @@ def test_validate_run_request_tolerates_absent_folder_scope():
         "cwd": "C:/p",
     }
     assert "folder_scope" not in validate_run_request(body)
+    assert "max_subfolders" not in validate_run_request(body)
+
+
+# ---------------------------------------------------------------------------
+# Engine/Python marker drift guard (A3: the co-ownership agreement,
+# made testable). The protected-store list is stated twice — the
+# engine's SECRET_STORE_MARKERS literal (JS) and the bridge's
+# _SECRET_STORE_MARKERS (Python). One rule, two runtimes: if they
+# drift, a folder guarded on one harness is grantable on the other.
+# File read only — no subprocess (unit-safe).
+# ---------------------------------------------------------------------------
+
+
+def _js_secret_store_markers() -> list[str]:
+    import re
+    from pathlib import Path
+
+    src = (
+        Path(__file__).resolve().parents[1]
+        / "sweave-engine"
+        / "src"
+        / "loop.js"
+    )
+    text = src.read_text(encoding="utf-8")
+    match = re.search(r"const SECRET_STORE_MARKERS = \[([^\]]*)\];", text)
+    assert match, "SECRET_STORE_MARKERS literal not found in loop.js"
+    return re.findall(r'"([^"]+)"', match.group(1))
+
+
+def test_python_bridge_markers_match_the_engine_literal():
+    from sweave.runtime.permission_bridge import _SECRET_STORE_MARKERS
+
+    assert list(_SECRET_STORE_MARKERS) == _js_secret_store_markers()
+
+
+def test_python_bridge_default_limit_matches_the_engine_literal():
+    """The breadth defaults agree too (both 64): a folder refused on
+    one harness must be refused on the other at the same setting."""
+    import re
+    from pathlib import Path
+
+    from sweave.runtime.permission_bridge import _DEFAULT_MAX_SUBFOLDERS
+
+    src = (
+        Path(__file__).resolve().parents[1]
+        / "sweave-engine"
+        / "src"
+        / "loop.js"
+    )
+    text = src.read_text(encoding="utf-8")
+    match = re.search(r"const DEFAULT_MAX_SUBFOLDERS = (\d+);", text)
+    assert match, "DEFAULT_MAX_SUBFOLDERS literal not found in loop.js"
+    assert _DEFAULT_MAX_SUBFOLDERS == int(match.group(1))

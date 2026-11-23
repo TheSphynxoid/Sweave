@@ -414,6 +414,137 @@ def test_scope_folder_for_non_path_permission_is_none(tmp_path):
     assert scope_folder_for([str(proj / "*")], None, "external_directory") is None
 
 
+# ---------------------------------------------------------------------------
+# The shared folder-grant guard (B2 round-2 ruling): the opencode path
+# enforces the SAME rule the engine's grantFolderGuard does — drive
+# root, the home folder, a protected store in ALL THREE directions
+# (IS / CONTAINS / IS INSIDE), and the per-project breadth limit. One
+# rule, two harnesses (A3); the marker + default literals are pinned
+# equal to the engine's by the drift guard in
+# tests/test_permissions_b2.py.
+# ---------------------------------------------------------------------------
+
+
+def test_guard_folder_grant_three_store_directions(tmp_path, monkeypatch):
+    from sweave.runtime.permission_bridge import guard_folder_grant
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    counter = lambda folder, _limit: 0  # noqa: E731 (seam; breadth has its own case)
+    # IS a store
+    assert guard_folder_grant(home / ".ssh", count_subfolders=counter) is not None
+    # CONTAINS a store
+    assert guard_folder_grant(home, count_subfolders=counter) is not None
+    # IS INSIDE a store (the round-2 closure)
+    inside = guard_folder_grant(home / ".ssh" / "keys", count_subfolders=counter)
+    assert inside is not None and "inside" in inside
+    # A normal subfolder passes
+    assert guard_folder_grant(home / "proj", count_subfolders=counter) is None
+
+
+def test_guard_folder_grant_drive_root_and_home(tmp_path, monkeypatch):
+    from sweave.runtime.permission_bridge import guard_folder_grant
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    counter = lambda folder, _limit: 0  # noqa: E731
+    # Drive/filesystem root: the top-most existing ancestor of the
+    # temp root. (home.parent trips the store rule first — the home
+    # contains ~/.sweave — so use the true filesystem root.)
+    root = home
+    while root.parent != root:
+        root = root.parent
+    reason = guard_folder_grant(root, count_subfolders=counter)
+    assert reason is not None and "drive root" in reason
+    # The home folder itself (also the "contains a store" case, but
+    # the home rule is what the reason names).
+    assert "home folder" in guard_folder_grant(home, count_subfolders=counter)
+
+
+def test_guard_folder_grant_breadth_limit(tmp_path, monkeypatch):
+    from sweave.runtime.permission_bridge import guard_folder_grant
+
+    home = tmp_path / "home"
+    (home / "big").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    folder = home / "big"
+    # Over the limit: refused, the reason names both numbers.
+    reason = guard_folder_grant(folder, max_subfolders=2, count_subfolders=lambda f, _lim: 3)
+    assert reason == "has 3 subfolders (over the 2 folder-grant limit)"
+    # At the limit: a grant stands (MORE THAN N trips).
+    assert guard_folder_grant(folder, max_subfolders=3, count_subfolders=lambda f, _lim: 3) is None
+    # 0 = never folder-grant.
+    reason0 = guard_folder_grant(folder, max_subfolders=0, count_subfolders=lambda f, _lim: 0)
+    assert reason0 == "has 0 subfolders (over the 0 folder-grant limit)"
+
+
+def test_guard_folder_grant_unreadable_fails_closed(tmp_path, monkeypatch):
+    from sweave.runtime.permission_bridge import guard_folder_grant
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    missing = home / "nope"
+    reason = guard_folder_grant(missing)  # real bounded counter: ENOENT
+    assert reason == "could not count the folder's subfolders"
+
+
+def test_scope_folder_for_guards_inside_a_store(tmp_path, monkeypatch):
+    """The opencode hole closed: a project at the user's home makes
+    ~/.ssh a subtree member — the folder grant must still refuse it
+    (all three directions), not auto-grant because it is in-project."""
+    from sweave.runtime.permission_bridge import scope_folder_for
+
+    home = tmp_path / "home"
+    (home / ".ssh" / "keys").mkdir(parents=True)
+    (home / "proj").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    counter = lambda folder, _limit: 0  # noqa: E731
+    # project == home: the whole home tree is "in scope", so the guard
+    # is what stands between a grant and ~/.ssh/keys.
+    assert scope_folder_for(
+        [str(home / ".ssh" / "keys" / "*")], home, "external_directory",
+        count_subfolders=counter,
+    ) is None
+    # The store itself, same reason.
+    assert scope_folder_for(
+        [str(home / ".ssh" / "*")], home, "external_directory",
+        count_subfolders=counter,
+    ) is None
+    # A normal project folder still gets its grant.
+    assert scope_folder_for(
+        [str(home / "proj" / "*")], home, "external_directory",
+        count_subfolders=counter,
+    ) == str((home / "proj").resolve())
+
+
+def test_scope_folder_for_guards_on_breadth(tmp_path, monkeypatch):
+    """The breadth limit reaches the opencode path too: a project
+    subtree folder over the limit stays exact-path; under it, granted."""
+    from sweave.runtime.permission_bridge import scope_folder_for
+
+    proj = tmp_path / "proj"
+    (proj / "shared").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path / "home"))
+    counter = lambda folder, _limit: 99  # noqa: E731 (over any limit)
+    assert (
+        scope_folder_for(
+            [str(proj / "shared" / "*")], proj, "external_directory",
+            max_subfolders=4, count_subfolders=counter,
+        )
+        is None
+    )
+    assert (
+        scope_folder_for(
+            [str(proj / "shared" / "*")], proj, "external_directory",
+            max_subfolders=100, count_subfolders=counter,
+        )
+        == str((proj / "shared").resolve())
+    )
+
+
 def test_resolve_mixed_scope_carries_folder_and_names_it(monkeypatch, tmp_path):
     """Mixed-scope ask (one pattern in-project, one out): escalation is
     created, carries ``scope_folder`` for the in-project side, and the

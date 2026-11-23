@@ -206,6 +206,112 @@ def ensure_permission_bridge() -> dict[str, str]:
 
 # ---- scope evaluation ------------------------------------------------
 
+# The protected stores (D2): plain names joined under the home folder
+# by :func:`guard_folder_grant`. The guard is an INVARIANT (user
+# ruling round 2, 2026-11-23) — always on, no on/off knob; the
+# breadth limit below is the per-project knob.
+_SECRET_STORE_MARKERS = (".sweave", ".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube")
+
+# Engine parity default (``DEFAULT_MAX_SUBFOLDERS`` in
+# sweave-engine/src/loop.js); the per-project value arrives as a
+# parameter. Measured evidence sits in PermissionsConfig's docstring.
+_DEFAULT_MAX_SUBFOLDERS = 64
+
+
+def _contained(rel: str | None) -> bool:
+    """True when ``rel`` names containment (same path, or a descent
+    that neither climbs nor switches drive) — the pure core shared by
+    the two containment directions. ``None`` means resolution failed
+    (never contained)."""
+    if rel is None:
+        return False
+    return rel == "" or not (rel.startswith("..") or os.path.isabs(rel))
+
+
+def count_subfolders_bounded(folder: Path, limit: int) -> int | None:
+    """Count DIRECT subfolders, bounded: stop at limit+1 entries (a
+    decision never needs to know more than "over the limit or not"),
+    so a folder with 100k children costs O(limit), never O(children).
+    None = unreadable (the caller fails closed). No caching: a fresh
+    count per ask — a folder that just grew past the limit must
+    re-guard immediately (staleness here is a security value).
+    """
+    try:
+        seen = 0
+        for entry in os.scandir(folder):
+            if entry.is_dir():
+                seen += 1
+                if seen > limit:
+                    return seen
+        return seen
+    except OSError:
+        return None
+
+
+def guard_folder_grant(
+    folder: Path,
+    *,
+    max_subfolders: int | None = None,
+    count_subfolders: Any = None,
+) -> str | None:
+    """The folder-grant guard, opencode-path parity with the engine's
+    ``grantFolderGuard`` (sweave-engine/src/loop.js) — ONE rule, two
+    consumers (A3): drive root, the home folder itself, a store in any
+    containment direction (IS / CONTAINS / IS INSIDE), or a folder
+    with more than ``max_subfolders`` direct subfolders. Returns the
+    REFUSAL REASON (a string) or None when folder scope is safe.
+
+    ``max_subfolders`` None = the shared default (64); 0 = never
+    folder-grant. ``count_subfolders`` is the injectable counter seam
+    (tests; production uses a bounded readdir). Fail closed: an
+    unreadable folder refuses the grant.
+    """
+    counter = count_subfolders or count_subfolders_bounded
+    try:
+        f = folder.resolve()
+    except OSError:
+        return "could not resolve the folder"
+    if f.parent == f:
+        return "is a drive root"
+    home = Path.home()
+    if f == home:
+        return "is the home folder"
+    for marker in _SECRET_STORE_MARKERS:
+        try:
+            store = (home / marker).resolve()
+        except OSError:
+            continue
+        try:
+            down = store.relative_to(f)  # store inside folder (contains)
+            up = None  # store is not an ancestor of folder here
+        except ValueError:
+            try:
+                up = f.relative_to(store)  # folder inside store (inside)
+                down = None
+            except ValueError:
+                down = up = None  # unrelated branches
+        if _contained(str(down) if down is not None else None):
+            return f"contains a secret store (~/{marker})"
+        if _contained(str(up) if up is not None else None):
+            return f"is inside a secret store (~/{marker})"
+    limit = _DEFAULT_MAX_SUBFOLDERS if max_subfolders is None else int(max_subfolders)
+    if limit < 0:
+        limit = 0
+    if limit == 0:
+        # 0 = never folder-grant (the explicit stricter posture, engine
+        # parity); even an empty folder refuses.
+        return "has 0 subfolders (over the 0 folder-grant limit)"
+    try:
+        seen = counter(f, limit)
+    except Exception:  # noqa: BLE001 — fail closed
+        return "could not count the folder's subfolders"
+    if seen is None:
+        return "could not count the folder's subfolders"
+    if seen > limit:
+        return f"has {seen} subfolders (over the {limit} folder-grant limit)"
+    return None
+
+
 def pattern_in_root(pattern: str, roots: list[Path]) -> bool:
     """True when a checked permission pattern lives under any root.
 
@@ -275,20 +381,34 @@ def scope_folder_for(
     patterns: list[str] | None,
     project_dir: Path | None,
     permission: str,
+    *,
+    max_subfolders: int | None = None,
+    count_subfolders: Any = None,
 ) -> str | None:
     """Containing folder an always/once grant would cover, if any.
 
-    Folder-granularity ruling (2026-09-15, extended to "allow once"):
-    per-file grants are too trashy, so a grant on a path-keyed
-    ``external_directory`` ask covers the asked path's containing
-    folder and everything under it — bounded by the project subtree
-    (outside-project targets stay exact-path, fail closed). Opencode's
-    checked ids arrive dirname-star shaped (``<dir>\\*``), so the
-    stripped id already IS the folder; exact file paths fall back to
-    their parent. Only ``external_directory`` is path-keyed — every
-    other permission returns None (exact grant). The ask card renders
-    this value (``scope_folder`` metadata) so the grant scope is
-    stated honestly instead of per-file.
+    Folder-granularity ruling (2026-09-15, extended to "allow once"),
+    widened by B2 ruling 6 and guarded by the round-2 ruling: the
+    containing folder is granted ONLY when the shared guard
+    (:func:`guard_folder_grant` — the same rule the engine's
+    ``grantFolderGuard`` enforces) passes it. Two bounds stack:
+
+    * the PROJECT SUBTREE (this path's own bound — outside-project
+      targets stay exact-path, fail closed; stricter than the engine,
+      which scopes everywhere);
+    * the GUARD — drive root, the home folder, a protected store in
+      any containment direction (IS / CONTAINS / IS INSIDE), and the
+      per-project breadth limit (a folder with more direct subfolders
+      stays exact-path). The guard is an invariant; ``max_subfolders``
+      is the only tunable (None = the shared default; 0 = never
+      folder-grant).
+
+    Opencode's checked ids arrive dirname-star shaped (``<dir>\\*``),
+    so the stripped id already IS the folder; exact file paths fall
+    back to their parent. Only ``external_directory`` is path-keyed —
+    every other permission returns None (exact grant). The ask card
+    renders this value (``scope_folder`` metadata) so the grant scope
+    is stated honestly instead of per-file.
     """
     if permission != "external_directory" or not patterns:
         return None
@@ -305,11 +425,20 @@ def scope_folder_for(
     except OSError:
         return None
     try:
-        if resolved.is_relative_to(root):
-            return str(resolved)
+        if not resolved.is_relative_to(root):
+            return None
     except (OSError, ValueError):
         return None
-    return None
+    reason = guard_folder_grant(
+        resolved,
+        max_subfolders=max_subfolders,
+        count_subfolders=count_subfolders,
+    )
+    if reason is not None:
+        # Guarded: exact-path (fail closed), same refusal rules the
+        # engine applies — one grant rule, two harnesses.
+        return None
+    return str(resolved)
 
 
 # ---- endpoint-side resolution (wired in server.py) --------------------
@@ -382,6 +511,7 @@ async def resolve_hijack_request(
     *,
     escalation_store: Any,
     project_manager: Any,
+    config_manager: Any = None,
 ) -> dict[str, Any]:
     """Decide + execute the bridge answer for one ``permission.asked``.
 
@@ -450,6 +580,26 @@ async def resolve_hijack_request(
         project_dir=Path(state["project_dir"]) if state.get("project_dir") else None,
         permission_roots=state["roots"],
     )
+    # The breadth limit for the guard (round-2 ruling): the project's
+    # own effective config when a project was resolved AND a config
+    # manager was wired; the shared default otherwise (tests, legacy
+    # callers). Read per ask (fresh overlay read, two-file ruling);
+    # any failure degrades to the default (fail closed, never a dead
+    # ask).
+    max_subfolders = None
+    if config_manager is not None and state.get("project_dir"):
+        try:
+            max_subfolders = (
+                config_manager.get_for_project(Path(state["project_dir"]))
+                .permissions.max_subfolders_for_folder_grant
+            )
+        except Exception as e:  # noqa: BLE001 — default, never a dead ask
+            logger.warning(
+                "permission_bridge: breadth limit resolve failed (%s); "
+                "using the shared default",
+                e,
+            )
+            max_subfolders = None
     # The stall branch owns the reply when IT recorded first
     # (``created`` False below): only the creator posts. Defaults
     # True for the in-scope path, which creates no record but must
@@ -463,6 +613,7 @@ async def resolve_hijack_request(
             patterns,
             Path(state["project_dir"]) if state.get("project_dir") else None,
             permission,
+            max_subfolders=max_subfolders,
         )
         summary = (
             f"opencode asks {permission} for {patterns}"
