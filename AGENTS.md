@@ -318,6 +318,15 @@ UI regression pattern: headless Edge via `playwright-core` (`channel: 'msedge'`)
 `offsetParent` visibility (not just classList), capture console + pageerror. Write the
 test before the fix; watch it fail; then fix.
 
+## When you change the delegation contract
+The shipped skill `sweave/skills/sweave-harness/SKILL.md` is what agents
+read to use Sweave's tools. Any change to what `defer`, `ask_human`,
+`escalate`, `hand_off`, `report_back` or `list_specialists` return or
+mean (result prefixes, error strings and remedies, statuses, blocking
+semantics) updates the skill **in the same commit**. The drift guard in
+`tests/test_engine_context.py` checks the prefixes; extend it with any
+new one.
+
 ## When you change the design
 Update DESIGN.md roadmap/status table in the same change. Update PROJECT_STATE.md's
 "Current State" when behavior (not just code) changes. Keep the component status table

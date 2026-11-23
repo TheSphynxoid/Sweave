@@ -428,6 +428,11 @@ Items found so far; not yet ordered into steps.
 * **Agent test runs saturate the CPU.** `pytest -n auto` from a
   specialist uses every core for ~5 min; consider a worker-count default
   for agent-run suites and showing the long-running command in the UI.
+* **FIXED 2026-11-23, before Step 3 (user-ruled, outside the plan's
+  steps):** `edit`/`write` keep a pure-CRLF file's line endings
+  (`isPureCrlf`/`toCrlf` in `sweave-engine/src/tools.js`, tests in
+  `sweave-engine/test/crlf-edit.test.mjs`); mixed-EOL files stay
+  exact-match. The Step 3 run measures the effect on step count.
 * **Engine `edit` rejects CRLF regions.** Every repo file is CRLF, so
   the specialist did every edit through a `%TEMP%` patch script (the
   source of the temp-file asks and many of its 172 `bash` calls).
