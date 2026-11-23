@@ -165,3 +165,11 @@ def test_an_open_tool_call_is_named():
     ev.append({"ts": _ts(5), "event": "tool.completed", "tool": "defer", "callID": "c1",
                "state": {"status": "completed", "output": "done: x"}})
     assert fold_run(ev)["open_tool"] is None
+
+
+def test_a_batched_question_is_named_by_its_first_entry():
+    pend = {"status": "pending", "kind": "question", "question": "",
+            "questions": [{"question": "Which way?", "options": ["a", "b"]},
+                          {"question": "And this?"}]}
+    out = fold_run([], pending=pend)
+    assert out["pending"]["question"] == "Which way? (+1 more)"

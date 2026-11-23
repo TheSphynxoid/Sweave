@@ -168,7 +168,13 @@ def fold_run(
     reference = now or datetime.now()
     pend = None
     if isinstance(pending, dict) and pending.get("status") == "pending":
-        pend = {"kind": pending.get("kind"), "question": pending.get("question")}
+        question = pending.get("question")
+        batch = pending.get("questions")
+        if not question and isinstance(batch, list) and batch:
+            # Batched ask (ask_human questions[]): name the first and the count.
+            first = batch[0].get("question") if isinstance(batch[0], dict) else None
+            question = f"{first} (+{len(batch) - 1} more)" if len(batch) > 1 else first
+        pend = {"kind": pending.get("kind"), "question": question}
 
     return {
         "delegation_id": getattr(record, "delegation_id", None) if record is not None else None,
