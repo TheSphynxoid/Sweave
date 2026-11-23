@@ -395,6 +395,14 @@ OpenCodeHarness.spawn (`opencode serve`, cwd=worktree) → HTTP message → resu
    the specialist drill-down is read-only record-keeping — follow-ups go via
    the orchestrator, never a second input funnel. [2026-09-16: engine-first transcript readout (additive key), tabbed DetailView, cards with tail preview, child live-forwarding + poll fallback; tabs built dock-ready for deferred UX-5.]
 7. **Session-scoped orchestrator mode** (user-locked 2026-09-24): the user toggles `Orchestrate` (default; implementation is delegated) or `Direct` (the orchestrator may edit/write inside one dedicated session worktree). The model cannot change the mode; `bash`, merge, and push remain denied. This is a deliberate, visible exception to the default orchestrator write boundary for bounded one-shot sessions.
+8. **Facilitation, not constraints, for how work runs** (user-locked
+   2026-11-24): whether independent tasks run in parallel or in
+   sequence is the orchestrator's question to the human (`ask_human`,
+   every time; a standing preference lives in memory, never a config
+   knob). Sweave states true facts (each turn's real workspace, other
+   live delegations in the same tree) and does not queue writers or
+   deny commands to prevent clashes. `docs/HARNESS_HARDENING_PLAN.md`
+   ruling 8.
 
 ## 6. Roadmap
 

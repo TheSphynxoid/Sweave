@@ -52,6 +52,17 @@ Most of these were already specified and never built (see Spec debt).
    (done), then Step R, then A2b, A3b and A4. Dogfooding resumes after
    Step R on other plan steps, so the remaining Phase A items are
    measured against live runs as they land.
+8. **Parallel or sequential is the model's question to the human, and
+   the system facilitates rather than constrains** (user-locked
+   2026-11-24, from the cmds1 run). When the orchestrator has two or
+   more independent tasks it asks, every time, through `ask_human`,
+   whether to run them in parallel (faster) or one after the other
+   (slower, cheaper), naming the trade-off. No config knob: a standing
+   preference lives in memory, because this is a question for the LLM,
+   not the system. Sweave supplies true facts (where each turn runs,
+   who else is working in the same tree) and does not queue writers or
+   deny git commands to prevent clashes. See "Facilitation for parallel
+   work" under Small fixes.
 
 ## Starting point (verified 2026-11-23 at `ed2b5ea`) and owners
 
@@ -332,6 +343,36 @@ security sweep (`docs/SECURITY_PLAN.md`), required before the
 web-search tool.
 
 ### Small fixes (anytime)
+
+**Facilitation for parallel work (ruling 8; found in the cmds1 run,
+2026-11-23).** The orchestrator ran two independent tasks in parallel;
+both specialists had `worktree_policy: none` (the dogfood home's
+`agents.yaml`), so they shared the project root. The Task 1
+specialist's custom prompt hard-codes "You run in an isolated git
+worktree", so "a parallel specialist owns those files" read as work
+happening elsewhere, and it ran `git stash` / `git stash pop` about 34
+times on the shared tree to compare against HEAD. The Task 2 specialist
+got the seed's honest `{{workspace}}` sentence ("the live tree; be
+careful"), saw the other's files, left them alone and escalated. Owner
+of "where does this turn run": `build_workspace_line`
+(`sweave/runtime/prompt_template.py`); a prompt that omits
+`{{workspace}}` bypasses it today. To build (one dogfood step, after
+the slash-command runs):
+1. The runtime adds the workspace sentence to every specialist turn,
+   whether or not the prompt uses `{{workspace}}`, so no prompt can
+   contradict it.
+2. For a shared tree, the sentence names the live delegations working
+   in the same tree at dispatch (the job runner knows them) and says
+   plainly that a stash or reset there touches their work.
+3. `list_specialists` returns each specialist's workspace policy, so
+   the orchestrator can say what parallel means ("both share the
+   project root"). A contract change: the `sweave-harness` skill and
+   the drift guard update in the same commit.
+4. The orchestrator's prompt: with two or more independent tasks, ask
+   parallel or sequential before dispatching, with the trade-off;
+   honour a preference recalled from memory instead of asking.
+Not built, by the ruling: queuing writers, denying `git stash` or
+branch switches, a config default.
 
 Found in the A4 run (2026-11-23): the soft-limit question says
 "running 14400s with no new defer activity" for a reviewer that had
