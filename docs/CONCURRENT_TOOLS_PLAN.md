@@ -236,7 +236,7 @@ unknown), idempotency; a turn whose only joined child was delivered
 in-turn runs no synthesis round; a mixed turn synthesizes only the
 undelivered child.
 
-### Step 3 — Blocking defer on the engine path · ~1 day
+### Step 3 — Blocking defer on the engine path · ~1 day · DONE 2026-11-23
 
 * `callDefer`: when the submit response says the child joins, poll
   `GET /api/delegations/{id}` every 2 s (the `ask_human` pattern,
@@ -262,6 +262,55 @@ undelivered child.
 child's output; fire-and-forget still `queued:`; abort mid-wait;
 timeout path; two joined defers in one step overlap (Step 1). pytest for
 the prompt/schema wording parity.
+
+**Execution notes (2026-11-23).**
+* Shipped: `waitDeferJoin` in `sweave-engine/src/sweave.js` (2 s poll
+  of `GET /api/delegations/{id}`, abort-aware via `isAborted()` +
+  `runCtx.signal`, GET 404 rethrows — child vanished, do not spin —
+  deadline slides +2000 ms while the child holds a pending escalation,
+  the `_wait_for_children` mirror); `callDefer` joins when the SUBMIT
+  response's resolved `blocking` is truthy and returns
+  `done: <id> (target=<n>, status=<s>)\n<output>` /
+  `failed: <id> (target=<n>)\n<error>` / `timeout: <id> still running
+  — it lands in the Children lane; do not re-defer` (all ok:true);
+  best-effort `POST .../joined` `{caller_task_id}` before returning
+  the settled result (never on timeout, so the ChatLoop's join still
+  delivers).
+* `turnDeadlineMs` wiring: `loop.js` computes it once at runLoop
+  entry (`Date.now() + body.turn_timeout*1000` when positive, else
+  null) and hands it through `sweaveCtx`. Timeout-vs-sidecar-timer:
+  the httpx read timeout (`harness/engine.py:649`,
+  `turn_timeout + 30`) is PER-OPERATION (the max silent gap, not a
+  total), so a joined-defer wait bounded by the turn's own
+  `turn_timeout` survives the stream the same way a long `ask_human`
+  wait does; the sidecar's TOTAL turn timer (`serve.js:313`) is the
+  hard backstop on the same number and aborts the wait from outside.
+* The reviewer-item fix chosen: `delivered_in_turn_note`
+  (sweave/chat/synthesis.py, beside `fire_and_forget_skip_note`) +
+  wiring in `loop.py` after `_wait_for_children` — the "name
+  delivered children in the note" option, NOT a fast-path
+  restructure. Test is deterministic (no mid-wait race): two
+  children seeded after the turn delegation registers — one
+  delivered join child + one running fire-and-forget sibling — and
+  the synthesis body must carry BOTH the delivered-in-turn note and
+  the skip note.
+* Skill + prompt moved in the SAME commit as the engine change
+  (AGENTS.md): SKILL.md's contract section keyed on the result,
+  config.yaml spans (dispatch guidance, `blocking` bullet, follow-up
+  rules, outcomes list, Workflow step 4) reworded, the drift guard
+  extended with `done:`/`failed:`/`timeout:`, and two wording-parity
+  tests pin the skill/prompt/sweave.js descriptions together.
+* Inherited-work note: the first executor for this step died at its
+  loop ceiling with the engine work (sweave.js join + loop.js
+  turnDeadlineMs + the test file) uncommitted; this run completed
+  the work from that tree. Two inherited-test fixes were needed: the
+  submit-rejection stub re-drained an already-consumed request body
+  (the response never fired; the test hung — the keep-alive trap in
+  GOTCHAS, in test form) and pinned a `rejected:` prefix the engine
+  never produces (specialist-busy maps to `error:`; only
+  loop/depth/budget rejections keep `rejected:`); the overlap test
+  now records when its 3 s fail-safe released the gate and fails a
+  serial scheduler (`safetyFired`).
 
 ### Step 4 — Error strings that carry their remedy · ~0.5 day
 
@@ -473,6 +522,12 @@ Items found so far; not yet ordered into steps.
   returning `[]`, and synthesis runs with an empty Child Results section
   and no skip note. Unreachable until Step 3 wires the caller; Step 3
   must fast-path that case or name delivered children in the note.
+  **FIXED 2026-11-23 (Step 3):** the "name delivered children in the
+  note" option — `delivered_in_turn_note` (sweave/chat/synthesis.py)
+  is appended to `extra_sections` when the wait returns no children
+  and delivered-in-turn siblings exist; deterministic two-child test
+  in `tests/test_concurrent_tools_joined.py`. The fast path at the
+  round-0 scan is untouched.
 * **Run cost (before measurement).** Orchestrator 41 steps / 2.36M input
   tokens (92% cached); specialist 277 steps / 24.7M (73% cached), 51 min;
   reviewer 19 min. The cost driver is steps x context, not single reads;

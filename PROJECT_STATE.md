@@ -2513,15 +2513,24 @@ files the uncommitted security pass touched:
   one's `defer` / `ask_human` / escalations / permission asks go to the
   first server (seen live: `defer` -> 404 "parent delegation not found").
   A running server picks the fix up on restart. Pytest 1916.
-- 📐 **Concurrent tool calls + blocking defer: planned 2026-11-22**
-  (`docs/CONCURRENT_TOOLS_PLAN.md`). Live finding: an engine orchestrator
-  polled `delegations.json` because `blocking` meant two things. Rulings:
+- 🔧 **Concurrent tool calls + blocking defer: Steps 1-3 shipped
+  (2026-11-23)** (`docs/CONCURRENT_TOOLS_PLAN.md`). Live finding: an engine
+  orchestrator polled `delegations.json` because `blocking` meant two things. Rulings:
   a joined `defer` returns the child's result in-turn; no defer-specific
   output cap; parallelism via concurrent execution of a step's calls (the
   batched-tool-calls feature); then remedy-carrying error strings and a
   shipped `sweave-harness` skill; question tool v2 (multi-select, option
   descriptions, card rebuilt on `QuestionPrompt`). Forks ruled 2026-11-22;
-  writes ordered per worktree, not per tool.
+  writes ordered per worktree, not per tool. **Step 3 behavior change:** on
+  the engine path a joined `defer` (`blocking` true resolved at submit)
+  waits inside its call (bounded by the turn's own `turn_timeout`,
+  sliding while the child holds a pending escalation) and returns
+  `done:`/`failed:` with the child's result as the tool result;
+  `timeout:` at the deadline; fire-and-forget and the opencode/MCP path
+  keep `queued:` + the follow-up synthesis turn, which now names
+  delivered-in-turn children (`delivered_in_turn_note`) instead of
+  reading an empty Child Results section as a stall. Contract text is
+  keyed on the result everywhere (skill, prompt, tool descriptions).
 - ⏸ **Review feature: open, owed a re-plan** (`docs/REVIEW_FEATURE_PLAN.md`,
   stalled 2026-09-18/19). Built for real gaps: verdicts are recorded and
   rendered nowhere, there is no human request-review flow, and the diff is

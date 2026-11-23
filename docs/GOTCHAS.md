@@ -355,6 +355,32 @@ in sync.
   decision to make inside a bug fix.
 - Same trap applies to any "the generated file is in sync" pin.
 
+## The same drain trap in TEST form: a stub helper that re-drains hangs instead of 501ing (2026-11-23)
+
+*(Concurrent tools Step 3 — cost most of a debugging session before it was
+seen; the symptom is the opposite of the keep-alive trap above.)*
+
+`tests/test_engine_*.py`'s rule is "read the body once, unconditionally".
+The test-file variant bites differently: a **stub HELPER** that drains the
+body in a `createServer` wrapper and hands `(req, res)` to a per-test
+handler, where the handler **attaches a second `data`/`end` pair** to the
+same request "to read its own body". The second `'end'` never fires (the
+stream is already consumed), so the response is never written and the
+`fetch` inside the code under test hangs forever — the test file neither
+passes nor fails; the suite dies at its timeout with `tests 1, fail 1` and
+no error text.
+
+- **Rule**: a per-test handler handed `(req, res)` from a draining wrapper
+  answers the response directly; it must NOT re-read the request. If a
+  handler needs the body, the wrapper parses it and hands it over (the
+  wrapper's `seen` array) — or the test goes back to one flat handler that
+  drains once (the `handoff-tools.test.mjs` shape).
+- **Recognise it**: the whole file times out with every test's duration at
+  the ceiling and zero assertions reported. Bisect with a `setTimeout(() =>
+  process.exit(1), N)` guard inside `fn` — it converts the hang into a
+  one-line print of exactly which call hung, and (via a stub-side log of
+  what was SEEN) tells you whether the request even arrived.
+
 ## Vitest: a green suite that exits 1
 
 *(2026-09-27 — `@pierre/diffs` + jsdom.)*
