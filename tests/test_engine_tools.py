@@ -223,7 +223,17 @@ def _engine_journal(session_id: str) -> dict:
     return json.loads(shard.read_text(encoding="utf-8"))
 
 
-async def _journal_settled(session_id: str, expect_msgs: int | None = None, timeout: float = 10.0) -> dict:
+def _msgs_at_least(n: int):
+    """`until` for :func:`_journal_settled`: the shard holds >= n messages."""
+    return lambda j: len(j.get("messages") or []) >= n
+
+
+def _has_compactions(n: int = 1):
+    """`until` for :func:`_journal_settled`: >= n compaction records."""
+    return lambda j: len(j.get("compactions") or []) >= n
+
+
+async def _journal_settled(session_id: str, until, timeout: float = 10.0) -> dict:
     """Read the journal shard after the sidecar's turn-end flush lands.
 
     The flush is a rename over the shard (writeShardAsync); on Windows
@@ -231,7 +241,10 @@ async def _journal_settled(session_id: str, expect_msgs: int | None = None, time
     naive poll can both lose the read and (worse) make the SIDECAR's
     write fail. Read gently: sleep first (the flush runs at turn end,
     off the hot path), tolerate transient read errors, and stop as soon
-    as the expected message count shows up (when given)."""
+    as ``until(journal)`` holds. Every caller names the state
+    it waits for: a wait with no condition can only time out, and a
+    negative check ("nothing recorded") must wait for a positive signal
+    that the flush landed (e.g. the message count) before asserting."""
     import time
 
     shard = SIDECAR["data_dir"] / "sessions" / f"{session_id}.json"
@@ -243,7 +256,7 @@ async def _journal_settled(session_id: str, expect_msgs: int | None = None, time
             last = json.loads(shard.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             last = {}  # mid-rename; the next tick rereads
-        if expect_msgs is not None and len(last.get("messages") or []) >= expect_msgs:
+        if last and until(last):
             return last
         if time.monotonic() > deadline:
             return last
@@ -1591,7 +1604,7 @@ async def _build_session(sidecar: str, worktree: Path, session_id: str, steps: i
     )
     assert _terminal(events, "done")
     # 1 (user) + 2*steps (each read step's assistant+tool) + 1 (final).
-    journal = await _journal_settled(session_id, expect_msgs=2 * steps + 2)
+    journal = await _journal_settled(session_id, _msgs_at_least(2 * steps + 2))
     assert journal["messages"], "the journal never flushed the setup turn"
     return len(journal["messages"])
 
@@ -1621,6 +1634,9 @@ async def test_compact_run_compacts_without_a_user_message(sidecar, worktree):
     assert comps[0]["id"]
     texts = [c for c in comps if c.get("phase") == "text"]
     assert texts, "the summary streamed as compaction text events"
+    # Every phase of one compaction carries its id (the plan's
+    # interface): a consumer pairs deltas with their block by id.
+    assert {c.get("id") for c in comps} == {comps[0]["id"]}
     done = [c for c in comps if c.get("phase") == "done"]
     assert len(done) == 1
     assert done[0]["coveredMessages"] > 0
@@ -1628,7 +1644,7 @@ async def test_compact_run_compacts_without_a_user_message(sidecar, worktree):
     assert done[0]["fallback"] is False
     # The journal gained NO user message: the compaction record only.
     # (The settled read waits out the writeShardAsync that persists it.)
-    after = await _journal_settled(sid, expect_msgs=n_before)
+    after = await _journal_settled(sid, _has_compactions(1))
     assert len(after["messages"]) == n_before
     assert not any(m["role"] == "user" for m in after["messages"][n_before:])
     assert len(after["compactions"]) == 1
@@ -1679,7 +1695,8 @@ async def test_compact_with_nothing_to_cover_is_skipped(sidecar, worktree):
     assert comps[0]["phase"] == "skipped"
     assert comps[0]["reason"] == "nothing to compact"
     # Ground truth: nothing was recorded on the engine session.
-    journal = await _journal_settled(sid2)
+    # Positive signal first: the setup turn's two messages flushed.
+    journal = await _journal_settled(sid2, _msgs_at_least(2))
     assert journal.get("compactions") in (None, [])
 
 
@@ -1704,10 +1721,7 @@ async def test_failed_manual_summary_falls_back(sidecar, worktree):
     assert "No model summary" in done[0]["summary"]
     # The record landed on the engine session (writeShardAsync persists
     # it; the settled read waits that out).
-    after = await _journal_settled(sid, expect_msgs=None)
-    deadline = asyncio.get_event_loop().time() + 10.0
-    while len(after.get("compactions") or []) < 1 and asyncio.get_event_loop().time() < deadline:
-        after = await _journal_settled(sid, expect_msgs=None)
+    after = await _journal_settled(sid, _has_compactions(1))
     assert len(after["compactions"]) == 1
 
 
@@ -1745,7 +1759,7 @@ async def test_abort_during_a_manual_compaction_records_nothing(sidecar, worktre
     # Ground truth: no compaction record on the engine session. The
     # abort path adds no journal entry of its own, so the settled read
     # (expect the pre-compact count) settles fast.
-    after = await _journal_settled(sid, expect_msgs=n_before)
+    after = await _journal_settled(sid, _msgs_at_least(n_before))
     assert after.get("compactions") in (None, []), (
         "an aborted compaction records nothing"
     )
@@ -1753,7 +1767,7 @@ async def test_abort_during_a_manual_compaction_records_nothing(sidecar, worktre
     STUB["script"] = [{"text": "BACK ON TRACK"}]
     follow = await _stream_run(sidecar, _run_body(sid, worktree, composed_prompt="carry on"))
     assert _terminal(follow, "done")
-    final = await _journal_settled(sid, expect_msgs=n_before + 3)
+    final = await _journal_settled(sid, _msgs_at_least(n_before + 3))
     assert final.get("compactions") in (None, [])
     assert len(final["messages"]) > n_before
 
