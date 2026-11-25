@@ -29,6 +29,17 @@ def tmp_home(monkeypatch) -> Iterator[Path]:
     original_home = Path.home
     tmp = Path(tempfile.mkdtemp(prefix="sweave-pytest-home-"))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp))
+    # Child processes (the engine sidecar the harness spawns, node's
+    # homedir()) read the ENV, not Path.home: point it at the same temp
+    # home so no subprocess can reach the user's real provider keys, and
+    # give the stub providers a stub key (tests/sidecars.py does the
+    # same for module-scoped sidecars, spawned before this runs).
+    from tests.sidecars import STUB_PROVIDER_KEY
+
+    monkeypatch.setenv("HOME", str(tmp))
+    monkeypatch.setenv("USERPROFILE", str(tmp))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setenv("SWEAVE_ENGINE_KEY_OPENROUTER", STUB_PROVIDER_KEY)
     try:
         yield tmp
     finally:

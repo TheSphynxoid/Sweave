@@ -720,6 +720,14 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        # The hot-reload watcher started above holds an OS watch handle
+        # (an inotify instance on Linux, 128 per user by default): every
+        # lifespan that never stopped it leaked one, and the first Linux
+        # test run hit the limit. Stopped first; best-effort.
+        try:
+            config_manager.disable_hot_reload()
+        except Exception as reload_err:  # noqa: BLE001
+            logger.warning("config watcher shutdown failed: %s", reload_err)
         _sweeper_task.cancel()
         try:
             await _sweeper_task

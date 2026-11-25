@@ -12,12 +12,57 @@ instead of wedging the suite with zero output.
 
 from __future__ import annotations
 
+import os
 import subprocess
+import tempfile
 import threading
 
 import pytest
 
 from sweave.platform import creationflags_no_window
+
+#: The real user home, captured at import (collection time, before any
+#: fixture redirects it). A sidecar whose env still points here would
+#: read the user's real provider keys (``~/.sweave/credentials.json``,
+#: opencode's ``auth.json``): the first Linux run showed the suite only
+#: passed on the dev laptop because it did. Never again.
+_REAL_HOMES = {
+    p for p in (os.environ.get("HOME"), os.environ.get("USERPROFILE"),
+                os.path.expanduser("~"))
+    if p
+}
+
+#: The stub key every test sidecar gets unless the test sets its own:
+#: the stub providers accept anything, and a real key must never be
+#: the thing that makes a test pass.
+STUB_PROVIDER_KEY = "test-stub-key"
+
+#: A key already in the developer's shell is real by definition; an
+#: env that merely inherited it gets the stub instead.
+_REAL_OPENROUTER_KEY = os.environ.get("SWEAVE_ENGINE_KEY_OPENROUTER")
+
+
+def hermetic_env(env: dict[str, str]) -> dict[str, str]:
+    """``env`` with the user's real home and keys out of reach.
+
+    A HOME/USERPROFILE still pointing at the real home becomes a fresh
+    temp dir (a test that set its own fake home keeps it); an inherited
+    XDG_DATA_HOME is dropped (it can point at the real opencode store);
+    the OpenRouter key defaults to :data:`STUB_PROVIDER_KEY`.
+    """
+    out = dict(env)
+    fake_home = None
+    for var in ("HOME", "USERPROFILE"):
+        if out.get(var) in _REAL_HOMES or var not in out:
+            fake_home = fake_home or tempfile.mkdtemp(prefix="sweave-sidecar-home-")
+            out[var] = fake_home
+    xdg = out.get("XDG_DATA_HOME")
+    if xdg and any(xdg.startswith(h) for h in _REAL_HOMES):
+        out.pop("XDG_DATA_HOME")
+    key = out.get("SWEAVE_ENGINE_KEY_OPENROUTER")
+    if key is None or (_REAL_OPENROUTER_KEY and key == _REAL_OPENROUTER_KEY):
+        out["SWEAVE_ENGINE_KEY_OPENROUTER"] = STUB_PROVIDER_KEY
+    return out
 
 #: How long the sidecar gets to print its ``SWEAVE_ENGINE_PORT=``
 #: line. Healthy spawns answer in <2s; production
@@ -31,13 +76,14 @@ STOP_TIMEOUT_SECONDS = 10.0
 
 
 def spawn_sidecar(argv: list[str], env: dict[str, str]) -> subprocess.Popen:
-    """Spawn the engine sidecar without flashing a console window."""
+    """Spawn the engine sidecar without flashing a console window, in a
+    hermetic env (:func:`hermetic_env`)."""
     return subprocess.Popen(
         argv,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
-        env=env,
+        env=hermetic_env(env),
         creationflags=creationflags_no_window(),
     )
 

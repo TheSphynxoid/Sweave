@@ -28,7 +28,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import http from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { promises as fs } from "node:fs";
 import { SessionStore } from "../src/sessions.js";
 import { runLoop, grantFolderGuard } from "../src/loop.js";
@@ -470,13 +470,15 @@ test("scratch map: a write inside the pre-granted scratch folder never asks", ()
   // The runtime appends scratch allow rules AFTER the catch-all ask
   // (last-match-wins). Pin the consumption: gateToolCall returns
   // allow for a write inside scratch, with NO external ask.
+  // Rules use os.sep, as the runtime renders them (a hard-coded "\\"
+  // never matched on Linux: the first non-Windows run, 2026-11-25).
   const scratch = join(tmpdir(), "sweave", "d-scratch-1");
   const map = {
     external_directory: {
       "*": "ask",
       [scratch]: "allow",
-      [`${scratch}\\*`]: "allow",
-      [`${scratch}\\**`]: "allow",
+      [scratch + sep + "*"]: "allow",
+      [scratch + sep + "**"]: "allow",
     },
     write: "allow",
   };
@@ -505,7 +507,6 @@ test("scratch map matches on the current platform's separator convention", () =>
   // The runtime renders scratch rules with os.sep (same convention as
   // render_external_directory), so the shape that reaches the engine
   // always matches: allow inside scratch, ask outside it.
-  const sep = process.platform === "win32" ? "\\" : "/";
   const scratch = join(tmpdir(), "sweave", "d-sep-1");
   const map = {
     external_directory: {
