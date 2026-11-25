@@ -124,9 +124,14 @@ def test_scope_project_and_declared_roots(monkeypatch, tmp_path):
 
     from sweave.runtime.permission_bridge import scope_decision
 
+    # Only "~" paths expand (as the real expanduser): the declared root
+    # below is absolute and must pass through untouched. The old stub
+    # chopped two chars off every path, which happened to round-trip a
+    # Windows "C:\\..." and broke on the first Linux run.
     monkeypatch.setattr(
         _os.path, "expanduser", staticmethod(
             lambda p: str(tmp_path / p[2:]).replace("/", _os.sep)
+            if p.startswith("~") else p
         )
     )
     proj = tmp_path / "proj"

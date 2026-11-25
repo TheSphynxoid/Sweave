@@ -187,9 +187,21 @@ def _mock_opencode_env_joined():
             os.environ["SWEAVE_MOCK_OPENCODE"] = old
 
 
-def _loop_with_children(tmp_path: Path, bodies: list[str], sends: list[str]):
+def _loop_with_children(
+    tmp_path: Path,
+    bodies: list[str],
+    sends: list[str],
+    during_first_send: list | None = None,
+):
     """A real run_turn harness: canned wire, the turn's project store
-    reachable via the resolver, one orchestrator specialist."""
+    reachable via the resolver, one orchestrator specialist.
+
+    ``during_first_send``: a one-item list the test fills with an async
+    callable after the loop exists; it runs inside the orchestrator's
+    first send, which is when a real orchestrator defers. Seeding
+    children there is deterministic. Seeding "after the turn registered"
+    raced the stubbed send: on a fast machine (the first Linux run) the
+    turn had already passed its scan and no synthesis ran."""
     from sweave.chat.loop import ChatLoop
     from sweave.projects import ProjectManager
     from sweave.runtime.delegation_store import PerProjectDelegationStores
@@ -208,6 +220,8 @@ def _loop_with_children(tmp_path: Path, bodies: list[str], sends: list[str]):
     async def fake_send(self, body=None, trace=None, on_chunk=None,
                         on_reasoning=None, **kwargs):
         bodies.append(str(body.get("parts", [{}])[0].get("text", "")))
+        if len(bodies) == 1 and during_first_send:
+            await during_first_send[0]()
         if sends:
             return sends.pop(0)
         return "ok"
@@ -328,26 +342,24 @@ async def test_mixed_turn_synthesizes_only_the_undelivered_child(tmp_path: Path)
     undelivered child."""
     bodies: list[str] = []
     sends = ["I deferred both.", "Synthesis of the undelivered one."]
-    loop, session, pm, stores = _loop_with_children(tmp_path, bodies, sends)
+    hook: list = []
+    loop, session, pm, stores = _loop_with_children(tmp_path, bodies, sends, hook)
 
-    main = asyncio.ensure_future(
-        loop.run_turn(session_id=session.id, user_content="do X and Y")
+    async def seed() -> None:
+        did = _turn_delegation_id(loop, session.id)
+        await _seed_join_child(
+            stores, tmp_path, did, "child-delivered-2", delivered=True,
+        )
+        await _seed_join_child(
+            stores, tmp_path, did, "child-undelivered-3", delivered=False,
+            output="Y result",
+        )
+
+    hook.append(seed)
+    result = await asyncio.wait_for(
+        loop.run_turn(session_id=session.id, user_content="do X and Y"),
+        timeout=30,
     )
-    did = None
-    for _ in range(500):
-        await asyncio.sleep(0.01)
-        did = loop._turn_delegations.get(session.id)
-        if did:
-            break
-    assert did, "turn delegation never registered"
-    await _seed_join_child(
-        stores, tmp_path, did, "child-delivered-2", delivered=True,
-    )
-    await _seed_join_child(
-        stores, tmp_path, did, "child-undelivered-3", delivered=False,
-        output="Y result",
-    )
-    result = await asyncio.wait_for(main, timeout=30)
     assert result["content"] == "Synthesis of the undelivered one."
     assert len(bodies) == 2, bodies
     synthesis_body = bodies[1]
@@ -487,31 +499,28 @@ async def test_delivered_after_scan_but_before_wait_gets_named_in_synthesis(
     turns."""
     bodies: list[str] = []
     sends = ["I deferred two.", "Synthesis turn."]
-    loop, session, pm, stores = _loop_with_children(tmp_path, bodies, sends)
+    hook: list = []
+    loop, session, pm, stores = _loop_with_children(tmp_path, bodies, sends, hook)
 
-    main = asyncio.ensure_future(
-        loop.run_turn(session_id=session.id, user_content="do X and Y")
+    async def seed() -> None:
+        # Both children land during the orchestrator's send: the scan
+        # excludes the delivered join child and the f-f sibling is not
+        # in the join set, so the join set is empty (the path above).
+        did = _turn_delegation_id(loop, session.id)
+        await _seed_join_child(
+            stores, tmp_path, did, "child-delivered-4", delivered=True,
+            status="done", output="delivered output",
+        )
+        await _seed_join_child(
+            stores, tmp_path, did, "child-running-5", delivered=False,
+            status="running", blocking=False,
+        )
+
+    hook.append(seed)
+    result = await asyncio.wait_for(
+        loop.run_turn(session_id=session.id, user_content="do X and Y"),
+        timeout=30,
     )
-    did = None
-    for _ in range(500):
-        await asyncio.sleep(0.01)
-        did = loop._turn_delegations.get(session.id)
-        if did:
-            break
-    assert did, "turn delegation never registered"
-    # Both children seeded right after the turn delegation registers
-    # (the same 10ms polling pattern as the existing tests): the
-    # delivered join child lands AFTER the round-0 scan (which saw
-    # neither), the running f-f sibling lands too.
-    await _seed_join_child(
-        stores, tmp_path, did, "child-delivered-4", delivered=True,
-        status="done", output="delivered output",
-    )
-    await _seed_join_child(
-        stores, tmp_path, did, "child-running-5", delivered=False,
-        status="running", blocking=False,
-    )
-    result = await asyncio.wait_for(main, timeout=30)
     assert result["content"] == "Synthesis turn."
     assert len(bodies) == 2, bodies
     synthesis_body = bodies[1]

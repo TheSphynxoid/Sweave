@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -237,7 +238,9 @@ async def test_shell_runs_unix_suffix_when_detected(sidecar, worktree):
     probe = NODE_PREAMBLE + "console.log(detectUnixShell() ? 'BASH' : 'CMD');\n"
     detected = _node_eval(probe)
     assert detected.returncode == 0, detected.stderr
-    has_bash = "BASH" in detected.stdout
+    # detectUnixShell answers "a bash on Windows" (null off Windows,
+    # where the native shell is already POSIX): unix-isms work there too.
+    has_bash = "BASH" in detected.stdout or sys.platform != "win32"
     _reset_stub()
     STUB["script"] = [
         {"calls": [_call("bash", {"command": "echo hello | grep ell"})]},

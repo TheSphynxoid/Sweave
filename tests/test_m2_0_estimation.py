@@ -411,9 +411,14 @@ def test_projection_no_record_no_trace_is_all_null(tmp_path: Path):
                    "actual": {"tokens": None, "seconds": None}}
 
 
-def test_detail_endpoint_joins_record_estimate(client: TestClient):
+def test_detail_endpoint_joins_record_estimate(client: TestClient, monkeypatch):
     """GET .../detail carries estimate_vs_actual from the joined
     record (estimate) + trace (actual tokens)."""
+    from tests.jobs import park_background_jobs
+
+    # "Not completed yet" is the test's to decide: the real job fails
+    # fast in a temp home, and on a fast box it settled before the GET.
+    park_background_jobs(monkeypatch)
     r = client.post(
         "/api/v2/tasks",
         json={"task": "x", "agent": "backend",

@@ -12,6 +12,8 @@ removal, task submit, MCP caller ids).
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from sweave.security import (
@@ -282,7 +284,10 @@ class TestDetailRouteTraversal:
     def test_absolute_path_id_is_400(self, client, tmp_path):
         abs_id = str(tmp_path).replace("\\", "%5C")
         r = client.get(f"/api/delegations/{abs_id}/detail")
-        assert r.status_code == 400
+        # Windows: "C:%5C..." is one segment and the id gate refuses it
+        # (400). POSIX: "/tmp/..." splits into segments and never matches
+        # the route (404) -- the id cannot reach a path join either way.
+        assert r.status_code == (400 if os.name == "nt" else 404)
 
     def test_unknown_plain_id_still_degrades_200(self, client):
         # The degrade contract survives: an unknown but SAFE id is a

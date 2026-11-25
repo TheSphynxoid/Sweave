@@ -146,7 +146,12 @@ def client(monkeypatch, tmp_path: Path) -> TestClient:
         yield c
 
 
-def test_detail_endpoint_carries_record_header(client: TestClient):
+def test_detail_endpoint_carries_record_header(client: TestClient, monkeypatch):
+    from tests.jobs import park_background_jobs
+
+    # The record's live status is the test's to hold: the real job fails
+    # fast in a temp home and settled to "failed" first on a fast box.
+    park_background_jobs(monkeypatch)
     r = client.post("/api/v2/tasks", json={"task": "x", "agent": "backend"})
     assert r.status_code == 200, r.text
     did = r.json()["delegation_id"]
