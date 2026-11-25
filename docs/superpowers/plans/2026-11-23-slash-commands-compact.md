@@ -170,3 +170,58 @@
 ### Live gate (operator, after run 3 is cherry-picked)
 
 On the rebuilt dogfood server: in a session with a few turns, type `/` (menu shows `compact` and the project's skills), run `/compact keep the decisions`, watch the block stream thinking and then fold; send one more message and record that step's cache-read share in `docs/HARNESS_HARDENING_PLAN.md` (the first real post-compaction measurement A2b lacks). Update `DESIGN.md` §4 status and `PROJECT_STATE.md`.
+
+## Execution log
+
+### Run 1 (2026-11-23/24, server `0218360`): Tasks 1 + 2, done
+
+Session `dogfood-cmds1-20261123-224637-cef496`, branch `dogfood/cmds1`.
+The orchestrator dispatched both tasks **in parallel** (the first
+time; in parallel1 it ran them one after the other) and ended its turn
+without waiting. Cherry-picked as `673ca5c` (Task 2) and `1a2f707`
+(Task 1), then operator fixes on master (below).
+
+| Delegation | Steps | Input | Cache | Time | Tools | `bash` | Compactions | Asks | Ended |
+|---|---|---|---|---|---|---|---|---|---|
+| orchestrator | 8 | 0.15M | 79% | 0 min | 10 | 0 | 0 | 0 | done |
+| software-engineer (Task 1) | 437 | 77.48M | 100% | 1h23 | 444 | 301 | 0 | 0 | review |
+| backend-specialist (Task 2) | 168 | 22.58M | 99% | 31 min | 171 | 70 | 0 | 0 | review |
+
+Human stops: 0. Gates in the run's worktree: engine 154, pytest 2086
+plus the 3 known `models.yaml` failures, ruff clean. The suite took
+5.5 min there, but master took 5.9 min under the same load the same
+hour (it was 93 s the day before): machine load, not the branch.
+
+Findings:
+1. **Shared tree and a prompt that claimed isolation.** Both
+   specialists had `worktree_policy: none` (the dogfood home), so they
+   shared the project root. The Task 1 specialist's custom prompt says
+   "isolated git worktree", and it ran `git stash` / `pop` ~34 times on
+   the shared tree to A/B a timing race in its own test. Ruling 8 of
+   `docs/HARNESS_HARDENING_PLAN.md` (2026-11-24) answers it: the
+   orchestrator asks parallel or sequential; Sweave states true
+   workspace facts and does not constrain.
+2. **No reviewer ran.** `ChatLoop._backstop_uncovered_reviews` runs
+   once at the end of the orchestrator's turn and covers only children
+   already in `review`. A fire-and-forget dispatch ends the turn while
+   the children run, so nothing reviews them when they settle. The
+   operator review was the only gate. Open: owner and fix (the backstop
+   belongs where a child settles into `review`, not at turn end).
+3. **Test defect (Task 1), fixed on master.** `_journal_settled` only
+   stopped early on a message count: two tests always waited the full
+   10 s, one "nothing recorded" check passed trivially, and the compact
+   run test could read the shard before the compaction record landed.
+   It now takes an `until` condition (`_msgs_at_least`,
+   `_has_compactions`); a negative check waits for a positive flush
+   signal first.
+4. **Interface nit (Task 1), fixed on master.** The `reasoning` and
+   `text` compaction events lacked the `id` the interface names; every
+   phase now carries it (pinned in
+   `test_compact_run_compacts_without_a_user_message`).
+5. **For Task 3: a rerun of a skill turn loses the skill.** The
+   persisted user message is the typed `/name args` (by design), and a
+   rerun or edit-and-resend recomposes from it, so the model sees the
+   typed line without the SKILL.md body. Task 3 (or a follow-up) should
+   re-expand a skill command on rerun, e.g. by keeping
+   `{command: {name, args}}` in the user message's metadata.
+
