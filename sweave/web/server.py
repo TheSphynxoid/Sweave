@@ -523,6 +523,9 @@ async def lifespan(app: FastAPI):
         memory_whats_new_recall=state.memory_tool.memory,
         git_snapshotter=GitSnapshotter(),
     )
+    # A child entering ``review`` after its chat turn ended still gets
+    # the review backstop (slash-commands run 1: no reviewer ran).
+    state.job_runner.review_entered = state.chat_loop.review_entered
 
     # Staged-rollback recovery (2026-09-27 ruling): a rollback that a
     # previous process died in the middle of left worktrees half

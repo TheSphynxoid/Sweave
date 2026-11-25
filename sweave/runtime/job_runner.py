@@ -36,7 +36,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -252,6 +252,12 @@ class JobRunner:
         # closure that knows about Session + project_manager; the
         # runner stays domain-agnostic.
         self.child_session_adder = child_session_adder
+        # Called with (delegation, store) each time a delegation enters
+        # ``review``. The ChatLoop owns what that means (its review
+        # backstop for children whose chat turn already ended); the
+        # server wires it after both exist. Best-effort: a raising hook
+        # never fails the transition.
+        self.review_entered: Callable[[Delegation, Any], Awaitable[None]] | None = None
         # M1.3 step 3: when a SpecialistRuntime is wired in, the runner
         # delegates to it for the actual work (per-specialist
         # ServeRunner, session resume, ModelRef routing, worktree
@@ -3047,6 +3053,15 @@ class JobRunner:
             except Exception:  # noqa: BLE001
                 logger.warning(
                     "JobRunner: delegation_manager.record_settled failed for %s",
+                    delegation.delegation_id,
+                    exc_info=True,
+                )
+        if new_status == "review" and self.review_entered is not None:
+            try:
+                await self.review_entered(delegation, store)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "JobRunner: review_entered hook failed for %s",
                     delegation.delegation_id,
                     exc_info=True,
                 )

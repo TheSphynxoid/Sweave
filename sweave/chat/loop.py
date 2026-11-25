@@ -462,6 +462,10 @@ class ChatLoop:
         # an old process has no live counterpart, and boot recovery
         # marks those stale delegation records failed instead).
         self._active_turns: dict[str, _ActiveTurn] = {}
+        # Review-backstop targets being spawned right now (see
+        # _backstop_review_target): keeps the turn-end and child-settle
+        # triggers from spawning two reviewers for one child.
+        self._review_backstop_claims: set[str] = set()
         # Synchronously-maintained companion of _active_turns: added
         # BEFORE the turn task is spawned so two simultaneous callers
         # can never both pass the guard (the registry entry itself
@@ -2807,7 +2811,9 @@ class ChatLoop:
         chain rules as an MCP defer (depth/loop/budget rejections
         skip loudly in trace, never fail anything).
 
-        Runs once per normally-completed turn. Crash paths raise
+        Runs once per normally-completed turn; children that settle
+        AFTER the turn ended are covered by :meth:`review_entered`
+        (both go through :meth:`_backstop_review_target`). Crash paths raise
         before reaching it; a user Stop does NOT always raise (the
         Stop-race gates in the body return the stopped bubble), so
         the stop is checked here: every Stop path records its result
@@ -2819,7 +2825,6 @@ class ChatLoop:
         on the shared engine session). Best-effort throughout: trace
         events only, never raises.
         """
-        from sweave.runtime.job_runner import REVIEWER_HINT
         from sweave.runtime.trace_log import TraceLog
 
         if delegation_id in self._cancel_results:
@@ -2847,75 +2852,153 @@ class ChatLoop:
             manager = getattr(self.job_runner, "delegation_manager", None)
             if manager is None:
                 return
-            targets = [
-                r for r in store.list()
-                if getattr(r, "parent_task_id", None) == delegation_id
-                and getattr(r, "status", None) == "review"
-                and isinstance(getattr(r, "review_request", None), dict)
-                and getattr(r, "review_request", None)
-            ]
-            for target in targets:
-                target_id = target.delegation_id
-                if self._review_target_covered(store, target):
-                    continue
-                request = target.review_request or {}
-                brief = _build_review_task(target, request)
-                reason = (
-                    f"review backstop for {target_id} "
-                    f"(uncovered review_request)"
-                )
-                try:
-                    checked = manager.validate(
-                        parent=target,
-                        target=REVIEWER_HINT,
-                        task=brief,
-                        reason=reason,
+            for target in store.list():
+                if getattr(target, "parent_task_id", None) == delegation_id:
+                    await self._backstop_review_target(
+                        store, manager, target,
+                        session_id=session_id, turn_id=delegation_id,
                     )
-                except Exception as chain_err:  # noqa: BLE001
-                    try:
-                        TraceLog(delegation_id).append(
-                            "review_backstop_rejected",
-                            {"target": target_id, "error": str(chain_err)[:200]},
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                    continue
-                try:
-                    child = await self.job_runner.submit(
-                        agent=REVIEWER_HINT,
-                        task=brief,
-                        parent_task_id=target_id,
-                        parent_session_id=session_id,
-                        project_name=getattr(target, "project_name", None),
-                        manifest={"intent": reason, "source": "review_backstop"},
-                        depth=checked.depth,
-                        chain_root_id=checked.chain_root_id,
-                        coordination_tokens=checked.coordination_tokens,
-                    )
-                except Exception as submit_err:  # noqa: BLE001
-                    logger.warning(
-                        "ChatLoop: review backstop submit failed for %s: %s",
-                        target_id, submit_err,
-                    )
-                    continue
-                try:
-                    manager.commit(checked)
-                except Exception as commit_err:  # noqa: BLE001
-                    logger.warning(
-                        "ChatLoop: review backstop commit failed for %s: %s",
-                        target_id, commit_err,
-                    )
-                try:
-                    TraceLog(delegation_id).append(
-                        "review_backstop_spawned",
-                        {"target": target_id, "reviewer": child.delegation_id},
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
         except Exception as backstop_err:  # noqa: BLE001 — never fail a finished turn
             logger.warning(
                 "ChatLoop: review backstop failed for %s: %s",
                 delegation_id, backstop_err,
+            )
+
+    async def _backstop_review_target(
+        self,
+        store: Any,
+        manager: Any,
+        target: Any,
+        *,
+        session_id: str,
+        turn_id: str,
+    ) -> None:
+        """Give one finished child of a chat turn a reviewer, if it is
+        owed one. The one place a backstop reviewer is spawned: both
+        triggers (the turn's end, :meth:`_backstop_uncovered_reviews`,
+        and a child entering ``review`` after its turn already ended,
+        :meth:`review_entered`) come through here.
+
+        Owed = the child sits in ``review`` with a review_request and no
+        coverage (:meth:`_review_target_covered`). The claim set closes
+        the window where both triggers see the same child at once (the
+        turn finishes while the child settles): the check and the claim
+        run with no await between them, and the claim is released once
+        the reviewer's record exists -- from then on coverage answers.
+        Trace events land on the turn's trace (``turn_id``).
+        """
+        from sweave.runtime.job_runner import REVIEWER_HINT
+        from sweave.runtime.trace_log import TraceLog
+
+        request = getattr(target, "review_request", None)
+        if (
+            getattr(target, "status", None) != "review"
+            or not isinstance(request, dict)
+            or not request
+        ):
+            return
+        target_id = target.delegation_id
+        if target_id in self._review_backstop_claims:
+            return
+        if self._review_target_covered(store, target):
+            return
+        self._review_backstop_claims.add(target_id)
+        try:
+            brief = _build_review_task(target, request)
+            reason = f"review backstop for {target_id} (uncovered review_request)"
+            try:
+                checked = manager.validate(
+                    parent=target,
+                    target=REVIEWER_HINT,
+                    task=brief,
+                    reason=reason,
+                )
+            except Exception as chain_err:  # noqa: BLE001
+                try:
+                    TraceLog(turn_id).append(
+                        "review_backstop_rejected",
+                        {"target": target_id, "error": str(chain_err)[:200]},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            try:
+                child = await self.job_runner.submit(
+                    agent=REVIEWER_HINT,
+                    task=brief,
+                    parent_task_id=target_id,
+                    parent_session_id=session_id,
+                    project_name=getattr(target, "project_name", None),
+                    manifest={"intent": reason, "source": "review_backstop"},
+                    depth=checked.depth,
+                    chain_root_id=checked.chain_root_id,
+                    coordination_tokens=checked.coordination_tokens,
+                )
+            except Exception as submit_err:  # noqa: BLE001
+                logger.warning(
+                    "ChatLoop: review backstop submit failed for %s: %s",
+                    target_id, submit_err,
+                )
+                return
+            try:
+                manager.commit(checked)
+            except Exception as commit_err:  # noqa: BLE001
+                logger.warning(
+                    "ChatLoop: review backstop commit failed for %s: %s",
+                    target_id, commit_err,
+                )
+            try:
+                TraceLog(turn_id).append(
+                    "review_backstop_spawned",
+                    {"target": target_id, "reviewer": child.delegation_id},
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            self._review_backstop_claims.discard(target_id)
+
+    async def review_entered(self, delegation: Any, store: Any) -> None:
+        """JobRunner hook: ``delegation`` just entered ``review``.
+
+        Slash-commands run 1 (2026-11-24): the orchestrator dispatched
+        and ended its turn while the children ran; the turn-end backstop
+        found nothing in ``review`` yet, and nothing looked again when
+        the children settled -- no reviewer ran. "Is this finished child
+        owed a reviewer" is a question for the moment the child settles,
+        so the runner calls this on every entry into ``review``.
+
+        Only direct children of a chat turn are in scope (as at turn
+        end). While the turn is still running nothing happens here: the
+        orchestrator may still dispatch a reviewer itself, and the
+        turn-end backstop covers whatever it does not. Once the turn is
+        ``done`` the child is backstopped now. A turn that failed or was
+        stopped gets no backstop (the turn-end rule). Never raises.
+        """
+        parent_id = getattr(delegation, "parent_task_id", None)
+        if not parent_id:
+            return
+        try:
+            manager = getattr(self.job_runner, "delegation_manager", None)
+            parent = store.get(parent_id)
+            if (
+                manager is None
+                or parent is None
+                or getattr(parent, "kind", "task") != "chat"
+                or parent.status != "done"
+                or parent_id in self._cancel_results
+            ):
+                return
+            target = store.get(delegation.delegation_id)
+            if target is None:
+                return
+            await self._backstop_review_target(
+                store, manager, target,
+                session_id=parent.parent_session_id, turn_id=parent_id,
+            )
+        except Exception as err:  # noqa: BLE001 -- never fail the child's settle
+            logger.warning(
+                "ChatLoop: late review backstop failed for %s: %s",
+                getattr(delegation, "delegation_id", "?"), err,
             )
 
     async def cancel_turn(

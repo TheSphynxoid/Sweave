@@ -323,3 +323,154 @@ async def test_completed_turn_triggers_backstop_end_to_end(tmp_path: Path):
     impl = next(r for r in store.list()
                 if r.agent == "backend" and r.status == "review")
     assert sub["parent_task_id"] == impl.delegation_id
+
+
+# -- Children that settle after their turn ended (slash-commands run 1) --
+#
+# Run 1 (2026-11-24): the orchestrator dispatched and ended its turn
+# while the children ran. The turn-end backstop found nothing in
+# ``review`` yet and nothing looked again when the children settled, so
+# no reviewer ran. JobRunner now calls ChatLoop.review_entered on every
+# entry into ``review``.
+
+
+async def _seed_ended_turn(store, pm, turn_status: str = "done"):
+    session, chat_rec, impl = await _seed_turn(store, pm)
+    await store.update(chat_rec.delegation_id, status=turn_status,
+                       parent_session_id=session.id)
+    return session, chat_rec, impl
+
+
+@pytest.mark.asyncio
+async def test_child_settling_after_its_turn_ended_gets_a_reviewer(tmp_path: Path):
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    store = await stores.for_project(tmp_path)
+    runner = _StubRunner(store, _manager())
+    chat = _chat_loop(pm, stores, runner, tmp_path)
+    session, _chat_rec, impl = await _seed_ended_turn(store, pm)
+
+    await chat.review_entered(impl, store)
+
+    assert len(runner.submits) == 1
+    sub = runner.submits[0]
+    assert sub["agent"] == "reviewer"
+    assert sub["parent_task_id"] == impl.delegation_id
+    assert sub["parent_session_id"] == session.id
+    assert sub["manifest"]["source"] == "review_backstop"
+
+
+@pytest.mark.asyncio
+async def test_child_settling_while_its_turn_runs_waits_for_the_turn_end(tmp_path: Path):
+    """A live turn keeps its chance to dispatch a reviewer itself; the
+    turn-end backstop covers what it does not."""
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    store = await stores.for_project(tmp_path)
+    runner = _StubRunner(store, _manager())
+    chat = _chat_loop(pm, stores, runner, tmp_path)
+    _session, _chat_rec, impl = await _seed_turn(store, pm)  # turn running
+
+    await chat.review_entered(impl, store)
+
+    assert runner.submits == []
+
+
+@pytest.mark.asyncio
+async def test_child_of_a_failed_turn_gets_no_late_reviewer(tmp_path: Path):
+    """The turn-end rule: a turn that failed or was stopped spawns
+    nothing, late or not."""
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    store = await stores.for_project(tmp_path)
+    runner = _StubRunner(store, _manager())
+    chat = _chat_loop(pm, stores, runner, tmp_path)
+    _session, _chat_rec, impl = await _seed_ended_turn(store, pm, "failed")
+
+    await chat.review_entered(impl, store)
+
+    assert runner.submits == []
+
+
+@pytest.mark.asyncio
+async def test_grandchild_entering_review_is_out_of_scope(tmp_path: Path):
+    """Only direct children of a chat turn are backstopped (as at turn
+    end); a reviewer's own review entry never spawns a reviewer."""
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    store = await stores.for_project(tmp_path)
+    runner = _StubRunner(store, _manager())
+    chat = _chat_loop(pm, stores, runner, tmp_path)
+    _session, _chat_rec, impl = await _seed_ended_turn(store, pm)
+    nested = Delegation(agent="backend", task="sub-part", project_name="demo",
+                        parent_task_id=impl.delegation_id, status="review",
+                        depth=2, chain_root_id=impl.chain_root_id)
+    nested.review_request = _review_request()
+    await store.add(nested)
+
+    await chat.review_entered(nested, store)
+
+    assert runner.submits == []
+
+
+class _SlowRunner(_StubRunner):
+    """Yields inside submit, so two triggers can overlap."""
+
+    async def submit(self, **kwargs):
+        await asyncio.sleep(0.05)
+        return await super().submit(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_turn_end_and_child_settle_together_spawn_one_reviewer(tmp_path: Path):
+    """The turn finishes while its child settles: both triggers see the
+    same uncovered child. The claim makes it one reviewer, not two."""
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    store = await stores.for_project(tmp_path)
+    runner = _SlowRunner(store, _manager())
+    chat = _chat_loop(pm, stores, runner, tmp_path)
+    session, chat_rec, impl = await _seed_ended_turn(store, pm)
+
+    await asyncio.gather(
+        chat._backstop_uncovered_reviews(session.id, chat_rec.delegation_id),
+        chat.review_entered(impl, store),
+    )
+
+    assert len(runner.submits) == 1
+    assert chat._review_backstop_claims == set()
+
+
+@pytest.mark.asyncio
+async def test_runner_calls_the_hook_on_review_entry_only(tmp_path: Path):
+    """JobRunner._transition fires ``review_entered`` for ``review`` and
+    for nothing else; a raising hook never fails the transition."""
+    from types import SimpleNamespace
+
+    from sweave.runtime.job_runner import JobRunner
+    from sweave.runtime.trace_log import TraceLog
+
+    stores = PerProjectDelegationStores()
+    store = await stores.for_project(tmp_path)
+    runner = JobRunner(
+        delegate_tool=SimpleNamespace(),  # type: ignore[arg-type]
+        delegation_stores=stores,
+        specialist_runtime=None,
+        turn_timeout=1.0,
+    )
+    seen: list[tuple[str, Any]] = []
+
+    async def hook(delegation, hook_store):
+        seen.append((delegation.delegation_id, hook_store))
+        raise RuntimeError("a broken hook")
+
+    runner.review_entered = hook
+    d = Delegation(agent="backend", task="t", project_name="demo", status="running")
+    await store.add(d)
+    trace = TraceLog(d.delegation_id, base_dir=tmp_path / "traces")
+
+    await runner._transition(d, store, trace, "running")
+    assert seen == []
+    await runner._transition(d, store, trace, "review")
+    assert seen == [(d.delegation_id, store)]
+    assert store.get(d.delegation_id).status == "review"

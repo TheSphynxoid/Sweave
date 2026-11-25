@@ -205,8 +205,13 @@ Findings:
    once at the end of the orchestrator's turn and covers only children
    already in `review`. A fire-and-forget dispatch ends the turn while
    the children run, so nothing reviews them when they settle. The
-   operator review was the only gate. Open: owner and fix (the backstop
-   belongs where a child settles into `review`, not at turn end).
+   operator review was the only gate. **Fixed on master (2026-11-25):**
+   `JobRunner._transition` calls `ChatLoop.review_entered` on every
+   entry into `review`; a direct child of a chat turn that is already
+   `done` gets the backstop then. A still-running turn keeps the
+   turn-end path (the orchestrator may dispatch a reviewer itself).
+   Both triggers go through `_backstop_review_target`, whose claim set
+   keeps them from spawning two reviewers for one child.
 3. **Test defect (Task 1), fixed on master.** `_journal_settled` only
    stopped early on a message count: two tests always waited the full
    10 s, one "nothing recorded" check passed trivially, and the compact
