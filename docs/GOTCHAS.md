@@ -1927,3 +1927,40 @@ writes, or subprocess env in the engine.
     a turn whose tokens are recorded only as it ends, so `refresh_report_cost` runs
     after each final round in the target session. Later turns there count too. The
     count only goes up, because a failed rollup reads as zero.
+
+## Linux and the remote box (2026-11-25)
+
+The first non-Windows run (Ubuntu 26.04, `ns564357` over Tailscale, user
+`sweave`, home `/data/sweave`) failed 156 tests that pass on the laptop.
+None were Linux bugs in the product's logic; all were things Windows hid.
+
+1. **Anything that starts an OS watcher must stop it.** The server lifespan
+   started the config hot-reload watcher and never stopped it. Linux gives
+   each user 128 inotify instances; every `TestClient` lifespan leaked one.
+   Fixed in the lifespan's `finally`. Any new watcher, thread or handle
+   started in the lifespan needs its stop in the same `finally`.
+2. **A test subprocess must never see the real home.** `Path.home` patches
+   do not reach a Node child. The engine falls back to
+   `~/.sweave/credentials.json` and opencode's `auth.json`, so sidecars that
+   inherited the real `HOME`/`USERPROFILE` passed on the laptop by reading
+   the user's real OpenRouter key. `tests/sidecars.py` (`hermetic_env`) and
+   the conftest `tmp_home` fixture now give every sidecar a temp home and a
+   stub key. A clean machine is the only proof a test is hermetic.
+3. **A fast machine exposes races a slow one hides.** The suite runs in
+   ~36 s on the box against ~280 s on the laptop. Tests that read a real
+   job's live status must park it (`tests/jobs.py`), and seeding "while the
+   turn runs" must happen inside the stubbed send, not after a poll.
+4. **Path assumptions:** build separators with `path.sep` / `os.sep`;
+   `detectUnixShell()` means "a Git-Bash on Windows" (null elsewhere); an
+   absolute POSIX id splits into URL segments and 404s on the route.
+5. **Three tests still need the gitignored `models.yaml`**
+   (`test_api_models`, `test_variant_refused_verified_*`), and
+   `run.py --check`'s agent-create step needs an active project. Both fail
+   on any fresh home, Linux or not.
+6. **Box setup facts:** Ubuntu's Python has no `ensurepip` (create the venv
+   `--without-pip`, then `get-pip.py`, or install `python3.14-venv`); Node
+   v24 lives in `~/.local/opt/node`; npm 11 skips install scripts by default
+   (the UI build is fine without esbuild's); ruff is unpinned (`>=0.5`) and
+   the box got 0.17.6 (93 UP045 + 1 UP031 findings) against the laptop's
+   0.6.8. The repo reaches the box as a bare repo over SSH
+   (`sweave@ns564357:sweave.git`), not GitHub.
