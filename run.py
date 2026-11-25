@@ -50,12 +50,20 @@ def run_tests(args):
     print("SWEAVE WEB SERVER TEST SUITE")
     print("=" * 60)
 
+    # A free port, not a fixed one: on a shared machine (the first Linux
+    # box) 9091 was taken and the check could only time out.
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
     log = open("web.log", "w")
     err = open("web_err.log", "w")
     process = subprocess.Popen(
         [
             sys.executable, "-m", "sweave.cli.main", "web",
-            "--host", "127.0.0.1", "--port", "9091",
+            "--host", "127.0.0.1", "--port", str(port),
         ],
         stdout=log, stderr=err,
         cwd=Path.cwd(),
@@ -70,7 +78,7 @@ def run_tests(args):
 
     auth_headers = {"X-Sweave-MCP-Token": get_or_create_token()}
 
-    base_url = "http://127.0.0.1:9091"
+    base_url = f"http://127.0.0.1:{port}"
     print("Starting server...")
 
     ready = False
@@ -89,6 +97,11 @@ def run_tests(args):
     if not ready:
         print("Server failed to start within 30s")
         process.kill()
+        err.flush()
+        # Name the cause (a port clash, a crash) instead of a bare timeout.
+        tail = Path("web_err.log").read_text(encoding="utf-8", errors="replace")
+        print("--- web_err.log (last lines) ---")
+        print("\n".join(tail.splitlines()[-15:]))
         return 1
 
     # M1.9 / R4 step 4: SPA tests for the wave-1 React build
