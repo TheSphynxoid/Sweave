@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -216,11 +217,14 @@ def _reset_stub():
     STUB["compact_reasoning"] = ""
 
 
-def _engine_journal(session_id: str) -> dict:
-    """The sidecar's durable journal for one session (its shard file,
-    the ground truth `session.compactions` reads come from)."""
-    shard = SIDECAR["data_dir"] / "sessions" / f"{session_id}.json"
-    return json.loads(shard.read_text(encoding="utf-8"))
+def _seed_big_files(worktree: Path) -> None:
+    """Twelve ~1KB files: enough reads to push a 20k-context run over
+    the compaction threshold."""
+    for i in range(12):
+        (worktree / f"big{i}.txt").write_text(
+            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
+            encoding="utf-8",
+        )
 
 
 def _msgs_at_least(n: int):
@@ -245,8 +249,6 @@ async def _journal_settled(session_id: str, until, timeout: float = 10.0) -> dic
     it waits for: a wait with no condition can only time out, and a
     negative check ("nothing recorded") must wait for a positive signal
     that the flush landed (e.g. the message count) before asserting."""
-    import time
-
     shard = SIDECAR["data_dir"] / "sessions" / f"{session_id}.json"
     deadline = time.monotonic() + timeout
     last: dict = {}
@@ -1415,11 +1417,7 @@ async def test_compaction_keeps_the_prefix_stable_past_the_budget(sidecar, workt
     >= 70%; the summary names the files read before it; the sliding cap
     (its truncation note) never fires."""
     _reset_stub()
-    for i in range(12):
-        (worktree / f"big{i}.txt").write_text(
-            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
-            encoding="utf-8",
-        )
+    _seed_big_files(worktree)
     STUB["script"] = [
         {"calls": [_call("read", {"filePath": f"big{i % 12}.txt", "offset": 1 + i // 12})]}
         for i in range(60)
@@ -1467,11 +1465,7 @@ async def test_auto_compaction_emits_the_same_events(sidecar, worktree):
     auto), reasoning/text while the summary streams, done — on the raw
     SSE surface the Python side will consume in Task 3."""
     _reset_stub()
-    for i in range(12):
-        (worktree / f"big{i}.txt").write_text(
-            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
-            encoding="utf-8",
-        )
+    _seed_big_files(worktree)
     STUB["compact_reasoning"] = "thinking about the summary"
     STUB["script"] = [
         {"calls": [_call("read", {"filePath": f"big{i % 12}.txt", "offset": 1 + i // 12})]}
@@ -1516,11 +1510,7 @@ async def test_failed_summary_call_falls_back_and_the_turn_goes_on(sidecar, work
     says so in the summary."""
     _reset_stub()
     STUB["compact_fail"] = True
-    for i in range(12):
-        (worktree / f"big{i}.txt").write_text(
-            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
-            encoding="utf-8",
-        )
+    _seed_big_files(worktree)
     STUB["script"] = [
         {"text": f"note {i}", "calls": [_call("read", {"filePath": f"big{i % 12}.txt"})]}
         for i in range(40)
@@ -1614,11 +1604,7 @@ async def test_compact_run_compacts_without_a_user_message(sidecar, worktree):
     on request: no user message lands in the journal, the run ends
     done, and the compaction events stream started -> text -> done."""
     _reset_stub()
-    for i in range(12):
-        (worktree / f"big{i}.txt").write_text(
-            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
-            encoding="utf-8",
-        )
+    _seed_big_files(worktree)
     sid = "eng_compact_manual"
     n_before = await _build_session(sidecar, worktree, sid, steps=6)
 
@@ -1656,11 +1642,7 @@ async def test_compact_focus_reaches_the_summary_request(sidecar, worktree):
     """`compact.focus` is appended to the summary instruction: the
     recorded compaction request's last message carries the focus text."""
     _reset_stub()
-    for i in range(12):
-        (worktree / f"big{i}.txt").write_text(
-            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
-            encoding="utf-8",
-        )
+    _seed_big_files(worktree)
     sid = "eng_compact_focus"
     await _build_session(sidecar, worktree, sid, steps=6)
     body = _run_body(
@@ -1685,9 +1667,8 @@ async def test_compact_with_nothing_to_cover_is_skipped(sidecar, worktree):
     events = await _stream_run(sidecar, body)
     assert _terminal(events, "done")
     assert len(STUB["compactions"]) == 0
-    sid2 = "eng_compact_skipped"
     events = await _stream_run(
-        sidecar, _run_body(sid2, worktree, composed_prompt="", compact={})
+        sidecar, _run_body(sid, worktree, composed_prompt="", compact={})
     )
     assert _terminal(events, "done")
     comps = _compaction_events(events)
@@ -1696,7 +1677,7 @@ async def test_compact_with_nothing_to_cover_is_skipped(sidecar, worktree):
     assert comps[0]["reason"] == "nothing to compact"
     # Ground truth: nothing was recorded on the engine session.
     # Positive signal first: the setup turn's two messages flushed.
-    journal = await _journal_settled(sid2, _msgs_at_least(2))
+    journal = await _journal_settled(sid, _msgs_at_least(2))
     assert journal.get("compactions") in (None, [])
 
 
@@ -1705,11 +1686,7 @@ async def test_failed_manual_summary_falls_back(sidecar, worktree):
     assistant's notes: `done.fallback: true`, the run still ends done."""
     _reset_stub()
     STUB["compact_fail"] = True
-    for i in range(12):
-        (worktree / f"big{i}.txt").write_text(
-            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
-            encoding="utf-8",
-        )
+    _seed_big_files(worktree)
     sid = "eng_compact_fallback"
     await _build_session(sidecar, worktree, sid, steps=6)
     body = _run_body(sid, worktree, composed_prompt="", compact={})
@@ -1729,11 +1706,7 @@ async def test_abort_during_a_manual_compaction_records_nothing(sidecar, worktre
     """Review Focus 4: an abort mid-summary-call records no compaction
     and leaves the session usable (a following normal /run succeeds)."""
     _reset_stub()
-    for i in range(12):
-        (worktree / f"big{i}.txt").write_text(
-            "".join(f"line {i}-{j} " + "x" * 60 + "\n" for j in range(14)),
-            encoding="utf-8",
-        )
+    _seed_big_files(worktree)
     sid = "eng_compact_abort"
     n_before = await _build_session(sidecar, worktree, sid, steps=6)
 

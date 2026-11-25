@@ -1812,12 +1812,10 @@ class ChatLoop:
         mode: str | None = None,
         operation_id: str | None = None,
         expected_revision: int | None = None,
-        # Slash commands (Task 2): when a skill command drives the
-        # turn, the composed prompt carries the SKILL.md body under its
-        # ``[skill /name]`` header INSTEAD of the typed line; the
-        # persisted user message keeps ``user_content`` exactly as the
-        # user typed it (one referent per record: the record never
-        # stores the expanded body). None = a normal turn.
+        # Slash commands (Task 2): the prompt the model reads INSTEAD
+        # of the typed line (the SKILL.md body under ``[skill /name]``).
+        # The persisted user message keeps ``user_content`` as typed —
+        # the record never stores the expanded body. None = normal turn.
         skill_prompt: str | None = None,
     ) -> dict[str, Any]:
         """Run one user turn end-to-end. Returns the assistant message dict.
@@ -3296,10 +3294,7 @@ class ChatLoop:
         existing_user_msg: Any | None = None,
         rerun_info: dict[str, Any] | None = None,
         requested_mode: str | None = None,
-        # Slash commands (Task 2): the prompt the model reads instead
-        # of the typed line. The persisted user message (step 1 below)
-        # stays ``user_content``; only the composed prompt swaps.
-        skill_prompt: str | None = None,
+        skill_prompt: str | None = None,  # see run_turn
     ) -> dict[str, Any]:
             # 1) Persist the user message (fresh turns only; reruns
             # reuse the existing row and must NOT re-emit it — the UI
@@ -3537,11 +3532,7 @@ class ChatLoop:
 
             composed = await self._compose_prompt(
                 session=session,
-                # A skill command's prompt replaces the typed line in
-                # what the model reads (Task 2). The persisted user
-                # message above keeps the typed text; the transcript
-                # never shows the expanded body.
-                user_content=skill_prompt or user_content,
+                user_content=skill_prompt or user_content,  # see run_turn
                 project_dir=workspace_path,
                 children=None,
             )

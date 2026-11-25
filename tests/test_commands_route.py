@@ -26,19 +26,7 @@ from fastapi.testclient import TestClient
 
 from sweave.chat.commands import compose_skill_prompt
 from sweave.engine.protocol import ENGINE_HARNESS_NAME
-
-
-def _skill(root: Path, name: str, description: str, body: str | None = None) -> Path:
-    directory = root / "skills" / name
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / "SKILL.md"
-    text = body or f"# {name}\n\n{description}\n"
-    path.write_text(
-        f"---\nname: {name}\ndescription: {description}\n---\n\n{text}",
-        encoding="utf-8",
-    )
-    return path
-
+from tests.test_commands import _skill
 
 REVIEW_DIFF_BODY = (
     "Review the staged diff.\n\n"

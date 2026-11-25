@@ -745,12 +745,8 @@ export function compactionPlan(entries, budget, liveMessageId = null, opts = {})
   // call" on the exact tail rule).
   let k = list.length;
   if (opts.manual) {
-    for (let i = list.length - 1; i >= 1; i--) {
-      if (list[i] && list[i].role === "assistant") {
-        k = i;
-        break;
-      }
-    }
+    const lastAssistant = list.findLastIndex((m, i) => i >= 1 && m && m.role === "assistant");
+    if (lastAssistant >= 1) k = lastAssistant;
   } else {
     const tailChars = b.maxChars * COMPACT_TAIL_FRACTION;
     const tailCount = Number.isFinite(b.maxMessages)

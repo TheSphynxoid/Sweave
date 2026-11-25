@@ -1176,30 +1176,22 @@ async function runCompaction({ session, store, effective, plan, trigger, focus, 
   const cOut = cUsage?.completion_tokens || 0;
   const cReason = cUsage?.completion_tokens_details?.reasoning_tokens || 0;
   const cCache = cUsage?.prompt_tokens_details?.cached_tokens || 0;
+  const stats = {
+    coveredMessages: comp.coveredMessages,
+    filesRead: comp.files.read.length,
+    filesChanged: comp.files.changed.length,
+    fallback: comp.fallback,
+  };
   emit({
     event: "step.boundary",
     reason: "compaction",
     cost: 0,
     tokens: { input: cIn, output: cOut, reasoning: cReason, cache: { read: cCache, write: 0 } },
-    compaction: {
-      coveredMessages: comp.coveredMessages,
-      filesRead: comp.files.read.length,
-      filesChanged: comp.files.changed.length,
-      fallback: comp.fallback,
-    },
+    compaction: stats,
   });
   // done names the finished compaction (the UI block folds on this);
   // the id pairs it with `started`.
-  emit({
-    event: "compaction",
-    phase: "done",
-    id: comp.id,
-    coveredMessages: comp.coveredMessages,
-    filesRead: comp.files.read.length,
-    filesChanged: comp.files.changed.length,
-    fallback: comp.fallback,
-    summary: comp.summary,
-  });
+  emit({ event: "compaction", phase: "done", id: comp.id, ...stats, summary: comp.summary });
   // The summary call's tokens: the caller adds them to the turn's totals.
   return { comp, usage: { in: cIn, out: cOut, reason: cReason, cacheRead: cCache } };
 }
@@ -1285,8 +1277,21 @@ export async function runLoop(loopCtx) {
   // steps×context, not size); maxIn is the fire-risk number
   // (compaction triggers read this, never the sum).
   let maxIn = 0;
-  // Both compaction triggers bill the summary call to the turn.
-  const addCompactionUsage = (u) => {
+  const turnUsage = () => ({
+    input: totalIn,
+    output: totalOut,
+    reasoning: totalReason,
+    cache_read: totalCacheRead,
+    cache_write: 0,
+    context_input: maxIn,
+  });
+  // Both compaction triggers (auto near the budget, manual /compact)
+  // run the summary call here and bill it to the turn.
+  const compactNow = async (effective, plan, trigger, focus) => {
+    const { usage: u } = await runCompaction({
+      session, store, effective, plan, trigger, focus, emit, resolved, model,
+      defs: all, body, signal, isAborted, mapHistory,
+    });
     totalIn += u.in;
     if (u.in > maxIn) maxIn = u.in;
     totalOut += u.out;
@@ -1397,36 +1402,10 @@ export async function runLoop(loopCtx) {
     if (!plan) {
       emit({ event: "compaction", phase: "skipped", reason: "nothing to compact" });
     } else {
-      const { usage } = await runCompaction({
-        session,
-        store,
-        effective,
-        plan,
-        trigger: "manual",
-        focus: typeof body.compact.focus === "string" && body.compact.focus ? body.compact.focus : null,
-        emit,
-        resolved,
-        model,
-        defs: all,
-        body,
-        signal,
-        isAborted,
-        mapHistory,
-      });
-      addCompactionUsage(usage);
+      // serve.js validateRun already typed focus (string <= 2000 or absent).
+      await compactNow(effective, plan, "manual", body.compact.focus || null);
     }
-    return {
-      output: "",
-      usage: {
-        input: totalIn,
-        output: totalOut,
-        reasoning: totalReason,
-        cache_read: totalCacheRead,
-        cache_write: 0,
-        context_input: maxIn,
-      },
-      variantStripped: null,
-    };
+    return { output: "", usage: turnUsage(), variantStripped: null };
   }
 
   for (;;) {
@@ -1452,23 +1431,7 @@ export async function runLoop(loopCtx) {
     let effective = effectiveHistory(rawHistory, session);
     const plan = compactionPlan(effective, historyBudget, liveMessageId);
     if (plan) {
-      const { usage } = await runCompaction({
-        session,
-        store,
-        effective,
-        plan,
-        trigger: "auto",
-        focus: null,
-        emit,
-        resolved,
-        model,
-        defs: all,
-        body,
-        signal,
-        isAborted,
-        mapHistory,
-      });
-      addCompactionUsage(usage);
+      await compactNow(effective, plan, "auto", null);
       effective = effectiveHistory(rawHistory, session);
     }
     const messages = mapHistory(effective);
@@ -1883,7 +1846,7 @@ export async function runLoop(loopCtx) {
 
   return {
     output: finalText,
-    usage: { input: totalIn, output: totalOut, reasoning: totalReason, cache_read: totalCacheRead, cache_write: 0, context_input: maxIn },
+    usage: turnUsage(),
     variantStripped,
   };
 }
