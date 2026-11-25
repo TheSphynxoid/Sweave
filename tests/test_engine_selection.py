@@ -738,12 +738,30 @@ def _script_with_stripped(stripped: str):
     return script
 
 
+def _advertise(monkeypatch, provider: str, model_id: str, values: list[str]) -> None:
+    """The registry advertises ``values`` for this model, whatever the
+    machine has. The real lookup reads the gitignored, generated
+    models.yaml / models.meta.json at the repo root, so "advertised"
+    held only on a dev machine that had synced them."""
+    import sweave.models_variants as mv
+
+    real = mv.effort_variants_for
+
+    def fake(p, m, **kw):
+        if (p, m) == (provider, model_id):
+            return list(values)
+        return real(p, m, **kw)
+
+    monkeypatch.setattr(mv, "effort_variants_for", fake)
+
+
 @pytest.mark.asyncio
 async def test_variant_refused_verified_means_drift(monkeypatch, tmp_path: Path):
     """A registry-advertised value refused by the provider traces
     variant_refused {verified True, bucket out-of-sync} with a
     re-sync remedy — provider-side drift, not a mystery."""
     seen: list = []
+    _advertise(monkeypatch, "opencode-go", "glm-5.3-flash", ["low", "high", "max"])
     _register_fake(monkeypatch, _script_with_stripped("effort:max"), seen)
     runtime = _runtime()
     trace = _Trace()
@@ -831,6 +849,7 @@ async def test_variant_refused_verified_claude(monkeypatch, tmp_path: Path):
     """Messages-flavor strip classifies identically: a refused
     registry-advertised Claude effort traces verified True."""
     seen: list = []
+    _advertise(monkeypatch, "opencode", "claude-sonnet-4-6", ["low", "medium", "high"])
     _register_fake(monkeypatch, _script_with_stripped("effort:high"), seen)
     runtime = _runtime()
     trace = _Trace()

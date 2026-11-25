@@ -58,6 +58,25 @@ def run_tests(args):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
 
+    # A throwaway home: the check never reads or writes the operator's
+    # ~/.sweave (projects, agents, keys), and passes the same on a fresh
+    # machine as on a dev laptop. Its token is written here up front, so
+    # the check knows it (/api routes require it since the 2026-10-02
+    # security pass).
+    import os
+    import secrets
+    import shutil
+    import tempfile
+
+    check_home = Path(tempfile.mkdtemp(prefix="sweave-check-home-"))
+    (check_home / ".sweave").mkdir()
+    token = secrets.token_urlsafe(32)
+    (check_home / ".sweave" / "mcp_token").write_text(token, encoding="utf-8")
+    check_project = check_home / "check-project"
+    check_project.mkdir()
+    env = {**os.environ, "HOME": str(check_home), "USERPROFILE": str(check_home)}
+    env.pop("SWEAVE_MCP_TOKEN", None)
+
     log = open("web.log", "w")
     err = open("web_err.log", "w")
     process = subprocess.Popen(
@@ -67,16 +86,12 @@ def run_tests(args):
         ],
         stdout=log, stderr=err,
         cwd=Path.cwd(),
+        env=env,
     )
 
     import requests
 
-    # 2026-10-02 security pass: /api routes require the shared MCP
-    # token (sweave.web.auth). Read it the same way the engine
-    # sidecar does.
-    from sweave.mcp import get_or_create_token
-
-    auth_headers = {"X-Sweave-MCP-Token": get_or_create_token()}
+    auth_headers = {"X-Sweave-MCP-Token": token}
 
     base_url = f"http://127.0.0.1:{port}"
     print("Starting server...")
@@ -97,6 +112,7 @@ def run_tests(args):
     if not ready:
         print("Server failed to start within 30s")
         process.kill()
+        shutil.rmtree(check_home, ignore_errors=True)
         err.flush()
         # Name the cause (a port clash, a crash) instead of a bare timeout.
         tail = Path("web_err.log").read_text(encoding="utf-8", errors="replace")
@@ -205,6 +221,22 @@ def run_tests(args):
                 {"task": "Build a REST API"},
                 lambda r: r.status_code == 200 and "agent" in r.json(),
             ),
+            # Agents are project-scoped: the throwaway home gets its own
+            # project, made active, before the create.
+            (
+                "POST /api/projects (create)",
+                "POST",
+                "/api/projects",
+                {"name": "check-project", "path": str(check_project)},
+                lambda r: r.status_code == 200,
+            ),
+            (
+                "POST /api/projects/{name}/active",
+                "POST",
+                "/api/projects/check-project/active",
+                None,
+                lambda r: r.status_code == 200,
+            ),
             (
                 "POST /api/agents (create)",
                 "POST",
@@ -251,7 +283,7 @@ def run_tests(args):
                 print(f"  [PASS] {name}")
                 passed += 1
             else:
-                print(f"  [FAIL] {name}")
+                print(f"  [FAIL] {name}: {r.status_code} {r.text[:200]}")
                 failed += 1
         except Exception as e:
             print(f"  [ERROR] {name}: {e}")
@@ -276,6 +308,7 @@ def run_tests(args):
         process.kill()
     log.close()
     err.close()
+    shutil.rmtree(check_home, ignore_errors=True)
 
     return 0 if failed == 0 else 1
 

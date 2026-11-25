@@ -54,6 +54,22 @@ def client(monkeypatch, tmp_path) -> TestClient:
 
     monkeypatch.setattr(state_mod.AppState, "build", build_with_stub_agents)
 
+    # The lifespan builds ConfigManager() from the CWD's config.yaml,
+    # and its registry is the generated, gitignored models.yaml: the
+    # /api/models assertions held only on a dev machine that had synced
+    # one. Point it at the fresh-clone-safe tmp pair instead.
+    import sweave.web.server as server_mod
+    from sweave.config.manager import ConfigManager
+    from tests.conftest import repo_config_pair
+
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    cfg_path = repo_config_pair(cfg_dir)
+    monkeypatch.setattr(
+        server_mod, "ConfigManager",
+        lambda config_path=cfg_path: ConfigManager(config_path=config_path),
+    )
+
     # Import the app AFTER the monkeypatches so the AppState.build override
     # is in place when lifespan runs.
     from sweave.web.server import app

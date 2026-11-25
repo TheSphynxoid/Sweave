@@ -307,7 +307,7 @@ read that whole group first.
 ```bash
 python start_server.py 8100 127.0.0.1   # from repo root; logs web.log / web_err.log
 python stop_server.py                   # ditto
-python run.py --check                   # 14 endpoint tests (SPA mounted from sweave-web/dist)
+python run.py --check                   # 16 endpoint tests, throwaway home + free port (SPA mounted from sweave-web/dist)
 cd sweave-web && npm test                # vitest unit suite (504 tests / 58 files; design + chat + tree)
 cd sweave-web && npm run test:e2e        # Playwright e2e (CI gate; needs chromium binary)
 python -m pytest tests -n auto -q        # default: unit + integration, parallel (~1804 tests, ~80s)

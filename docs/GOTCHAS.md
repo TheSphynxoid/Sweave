@@ -1953,10 +1953,12 @@ None were Linux bugs in the product's logic; all were things Windows hid.
 4. **Path assumptions:** build separators with `path.sep` / `os.sep`;
    `detectUnixShell()` means "a Git-Bash on Windows" (null elsewhere); an
    absolute POSIX id splits into URL segments and 404s on the route.
-5. **Three tests still need the gitignored `models.yaml`**
-   (`test_api_models`, `test_variant_refused_verified_*`), and
-   `run.py --check`'s agent-create step needs an active project. Both fail
-   on any fresh home, Linux or not.
+5. **Nothing may depend on the operator's generated files or home.**
+   `models.yaml` / `models.meta.json` are gitignored and generated: tests
+   get them from `repo_config_pair` (a synthetic registry, with a default
+   inside it, on a fresh clone) or stub the lookup. `run.py --check` runs
+   its server in a throwaway home with its own token and project. Before
+   both fixes four checks failed on every fresh machine.
 6. **Box setup facts:** Ubuntu's Python has no `ensurepip` (create the venv
    `--without-pip`, then `get-pip.py`, or install `python3.14-venv`); Node
    v24 lives in `~/.local/opt/node`; npm 11 skips install scripts by default

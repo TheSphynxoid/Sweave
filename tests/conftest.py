@@ -172,7 +172,8 @@ def repo_config_pair(tmp_path: Path, src: Path | None = None) -> Path:
         origin = root / name
         if origin.exists():
             shutil.copy(origin, tmp_path / name)
-    if not (tmp_path / "models.yaml").exists():
+    synthetic_registry = not (tmp_path / "models.yaml").exists()
+    if synthetic_registry:
         (tmp_path / "models.yaml").write_text(
             yaml.safe_dump(
                 {
@@ -202,7 +203,10 @@ def repo_config_pair(tmp_path: Path, src: Path | None = None) -> Path:
         cfg_doc["models"] = models
     models["registry_path"] = str(tmp_path / "models.yaml")
     models["rules_path"] = str(tmp_path / "rules.yaml")
-    if not models.get("default"):
+    # A synthetic registry needs a default that is IN it: a fresh clone
+    # carries the tracked config.yaml's own default (e.g. an unqualified
+    # "deepseek-flash"), which the synthetic registry does not list.
+    if synthetic_registry or not models.get("default"):
         models["default"] = "opencode/a-model"
     (tmp_path / "config.yaml").write_text(
         yaml.safe_dump(cfg_doc, sort_keys=False), encoding="utf-8"
