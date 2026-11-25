@@ -235,12 +235,11 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
     """
     if not isinstance(body, dict):
         raise ValueError("bad:body (must be an object)")
-    # composed_prompt is required EXCEPT on a compact run (the manual
-    # compaction sends no user text at all).
-    required = RUN_REQUEST_REQUIRED
-    if body.get("compact") is not None and "composed_prompt" not in body:
-        required = tuple(f for f in RUN_REQUEST_REQUIRED if f != "composed_prompt")
-    for field_name in required:
+    for field_name in RUN_REQUEST_REQUIRED:
+        # composed_prompt is optional ONLY on a compact run (the manual
+        # compaction sends no user text at all); serve.js mirrors this.
+        if field_name == "composed_prompt" and "compact" in body:
+            continue
         if field_name not in body or body[field_name] is None:
             raise ValueError(f"missing:{field_name}")
     tools = body["tools"]

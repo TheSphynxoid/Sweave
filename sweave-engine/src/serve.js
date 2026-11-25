@@ -88,12 +88,10 @@ function readBody(req) {
 
 function validateRun(body) {
   if (!body || typeof body !== "object") return "bad:body (must be an object)";
-  // composed_prompt is optional ONLY when a compact field rides along
-  // (a manual compaction sends no user text at all).
-  const required = body.compact !== undefined
-    ? ["session_id", "tools", "permission_map", "model", "turn_timeout", "cwd"]
-    : ["session_id", "composed_prompt", "tools", "permission_map", "model", "turn_timeout", "cwd"];
-  for (const f of required) {
+  for (const f of ["session_id", "composed_prompt", "tools", "permission_map", "model", "turn_timeout", "cwd"]) {
+    // composed_prompt is optional ONLY when a compact field rides along
+    // (a manual compaction sends no user text at all).
+    if (f === "composed_prompt" && body.compact !== undefined) continue;
     if (body[f] === undefined || body[f] === null) return `missing:${f}`;
   }
   if (!Array.isArray(body.tools) || !body.tools.every((t) => typeof t === "string")) {
@@ -335,45 +333,18 @@ async function runTurn(sessionId, body, res) {
   // Manual compaction (Task 1): no user message is appended — the run
   // compacts and ends done (runLoop's compact branch); a compaction
   // record is the only journal change.
-  if (body.compact) {
-    const controller = new AbortController();
-    const turn = { controller, finished: false };
-    live.set(sessionId, turn);
-    const finish = () => {
-      turn.finished = true;
-      if (live.get(sessionId) === turn) live.delete(sessionId);
-      try {
-        store.flush(sessionId);
-      } catch {}
-    };
-    const timer = setTimeout(
-      () => {
-        if (turn.finished) return;
-        controller.abort(new Error("turn_timeout"));
-        sseEvent(res, { event: "error", code: "turn_timeout", message: `turn_timeout_exceeded_${body.turn_timeout}s` });
-        try { res.end(); } catch {}
-        finish();
-      },
-      Math.max(1, body.turn_timeout) * 1000,
-    );
-    try {
-      await runLoopTurn(sessionId, session, body, res, turn, finish, timer, null, sessionFresh);
-    } finally {
-      clearTimeout(timer);
-    }
-    return;
-  }
-
-  const userMsg = {
-    id: newMessageId("msg"),
-    role: "user",
-    content: body.composed_prompt,
-    at: Date.now(),
-    ...(body.turn_id ? { turn_id: body.turn_id } : {}),
-    ...(body.mode ? { mode: body.mode } : {}),
-    ...(body.role ? { envelope_role: body.role } : {}),
-  };
-  store.append(session, userMsg);
+  const userMsg = body.compact
+    ? null
+    : {
+        id: newMessageId("msg"),
+        role: "user",
+        content: body.composed_prompt,
+        at: Date.now(),
+        ...(body.turn_id ? { turn_id: body.turn_id } : {}),
+        ...(body.mode ? { mode: body.mode } : {}),
+        ...(body.role ? { envelope_role: body.role } : {}),
+      };
+  if (userMsg) store.append(session, userMsg);
 
   const controller = new AbortController();
   const turn = { controller, finished: false };
@@ -410,8 +381,8 @@ async function runTurn(sessionId, body, res) {
   // Step-2 agentic loop (execution and/or orchestrator sweave tools
   // requested). The legacy single-shot chat path below stays
   // byte-identical for tool-less non-orchestrator turns.
-  if (needsLoop(body)) {
-    await runLoopTurn(sessionId, session, body, res, turn, finish, timer, userMsg.id, sessionFresh);
+  if (body.compact || needsLoop(body)) {
+    await runLoopTurn(sessionId, session, body, res, turn, finish, timer, userMsg ? userMsg.id : null, sessionFresh);
     return;
   }
 

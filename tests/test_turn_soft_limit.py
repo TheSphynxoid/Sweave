@@ -250,6 +250,7 @@ async def test_soft_question_names_elapsed_and_last_activity(tmp_path: Path):
     runner = _runner(tmp_path, store)
     d = _delegation()
     now = datetime.now()
+    d.started_at = now - timedelta(minutes=14)  # the record owns the start
     trace = _write_trace(
         tmp_path,
         d.delegation_id,
@@ -289,6 +290,7 @@ async def test_soft_question_honest_when_no_pulse_events(tmp_path: Path):
     runner = _runner(tmp_path, store)
     d = _delegation()
     now = datetime.now()
+    d.started_at = now - timedelta(minutes=3)
     trace = _write_trace(
         tmp_path,
         d.delegation_id,
@@ -304,7 +306,7 @@ async def test_soft_question_honest_when_no_pulse_events(tmp_path: Path):
     assert "ago" not in text  # no invented last-activity age
     meta = rec["metadata"]
     assert "last_pulse" not in meta  # only known keys are recorded
-    assert meta["elapsed_s"] >= 120  # the first ts is still readable
+    assert meta["elapsed_s"] >= 120  # the start is still known
 
 
 @pytest.mark.asyncio
@@ -327,8 +329,8 @@ async def test_soft_question_survives_unreadable_trace(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_soft_question_uses_pulse_age_when_no_first_ts(tmp_path: Path):
-    """No readable first-ts but an old pulse: fall back to the pulse
+async def test_soft_question_uses_pulse_age_when_no_start(tmp_path: Path):
+    """No ``started_at`` on the record but an old pulse: fall back to the pulse
     age with honest 'quiet for' phrasing — never an invented elapsed."""
     store = EscalationStore(base_dir=tmp_path / "esc", timeout_seconds=None)
     runner = _runner(tmp_path, store)
@@ -411,6 +413,7 @@ async def test_soft_question_survives_tz_aware_stamps(tmp_path: Path):
     runner = _runner(tmp_path, store)
     d = _delegation()
     aware = datetime.now(UTC)
+    d.started_at = aware - timedelta(minutes=14)
     trace = _write_trace(
         tmp_path,
         d.delegation_id,
@@ -419,7 +422,7 @@ async def test_soft_question_survives_tz_aware_stamps(tmp_path: Path):
             ("tool.started", {"tool": "bash"}, aware - timedelta(minutes=8)),
         ],
     )
-    assert runner._turn_elapsed(trace) is None
+    assert runner._turn_elapsed(d) is None
     assert runner._last_pulse(trace) is None
     assert await runner._ask_soft_limit(d, trace, budget=14400.0) is True
     rec = await store.get(delegation_id=d.delegation_id)

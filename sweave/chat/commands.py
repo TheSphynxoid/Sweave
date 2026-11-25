@@ -31,6 +31,7 @@ from typing import Any, Literal
 
 from sweave.chat.context import discover_skills
 from sweave.engine.protocol import ENGINE_HARNESS_NAME
+from sweave.harness.base import resolve_harness_name
 
 __all__ = [
     "BUILTIN_COMMANDS",
@@ -110,40 +111,23 @@ def list_commands(
     skills, _skipped = discover_skills(project_dir)
     builtin_names = set(BUILTIN_COMMANDS)
 
-    commands: list[Command] = []
-    for name in sorted(BUILTIN_COMMANDS):
-        available, reason = _builtin_availability(name, harness, turn_active)
-        commands.append(
-            Command(
-                name=name,
-                kind="builtin",
-                description=BUILTIN_COMMANDS[name],
-                available=available,
-                reason=reason,
-            )
-        )
+    commands = [
+        Command(name, "builtin", BUILTIN_COMMANDS[name],
+                *_builtin_availability(name, harness, turn_active))
+        for name in sorted(BUILTIN_COMMANDS)
+    ]
     for skill in sorted(skills, key=lambda s: s.name):
-        if skill.name in builtin_names:
-            # A built-in name shadows a same-named skill: the skill
-            # can never be invoked by that name, so the row says so
-            # whatever the built-in's own availability is.
-            commands.append(
-                Command(
-                    name=skill.name,
-                    kind="skill",
-                    description=skill.description,
-                    available=False,
-                    reason=f"shadowed by the built-in /{skill.name}",
-                )
-            )
-            continue
+        # A built-in name shadows a same-named skill: the skill can
+        # never be invoked by that name, so the row says so whatever
+        # the built-in's own availability is.
+        shadowed = skill.name in builtin_names
         commands.append(
             Command(
-                name=skill.name,
-                kind="skill",
-                description=skill.description,
-                available=True,
-                reason=None,
+                skill.name,
+                "skill",
+                skill.description,
+                available=not shadowed,
+                reason=f"shadowed by the built-in /{skill.name}" if shadowed else None,
             )
         )
     return commands
@@ -189,12 +173,13 @@ def session_harness(chat_loop: Any, session: Any) -> str | None:
     Mirrors ``SpecialistRuntime.run``'s selection tiers through the one
     resolver the runtime itself uses (``resolve_harness_name``): the
     orchestrator's specialist record, then the project overlay's
-    ``harness.default``, then the operator config default. No per-task
-    override exists on a chat turn. ``None`` = unresolved (the menu
-    then treats ``/compact`` as unavailable — never silently engine).
+    ``harness.default`` (read through the loop's own
+    ``_turn_scope_for`` — the owner of the turn's project tier), then
+    the operator config default. No per-task override exists on a chat
+    turn. ``None`` = unresolved (the menu then treats ``/compact`` as
+    unavailable — never silently engine).
 
-    Never raises: every tier falls back independently, exactly like
-    the runtime's own ``_turn_scope_for``.
+    Never raises: every tier falls back independently.
     """
     project_name = getattr(session, "project_name", None)
 
@@ -202,33 +187,17 @@ def session_harness(chat_loop: Any, session: Any) -> str | None:
     factory = getattr(chat_loop, "specialist_factory", None)
     if callable(factory):
         try:
-            specialist = factory("orchestrator", project_name)
+            specialist_harness = getattr(
+                factory("orchestrator", project_name), "harness", None
+            )
         except Exception:  # noqa: BLE001 — a bad factory is an unknown harness
-            specialist = None
-        if specialist is not None:
-            specialist_harness = getattr(specialist, "harness", None)
+            specialist_harness = None
 
-    project_default: str | None = None
-    resolver = getattr(chat_loop, "project_config_resolver", None)
-    if callable(resolver):
-        try:
-            effective = resolver(project_name)
-        except Exception:  # noqa: BLE001
-            effective = None
-        if effective is not None:
-            try:
-                project_default = (
-                    (effective.harness.default or "").strip() or None
-                )
-            except Exception:  # noqa: BLE001
-                project_default = None
+    scope_for = getattr(chat_loop, "_turn_scope_for", None)
+    project_default = scope_for(project_name)["project_harness"] if callable(scope_for) else None
 
-    config_default: str | None = None
     runtime = getattr(chat_loop, "runtime", None)
-    if runtime is not None:
-        config_default = getattr(runtime, "harness_default", None)
-
-    from sweave.harness.base import resolve_harness_name
+    config_default = getattr(runtime, "harness_default", None)
 
     name, _source = resolve_harness_name(
         specialist_harness=specialist_harness,

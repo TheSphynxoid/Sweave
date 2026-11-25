@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -295,29 +296,7 @@ async def api_get_session_commands(
     sessions; an idle/new session answers its built-ins + skills, never
     an error.
     """
-    from sweave.chat.commands import list_commands, session_harness
-    from sweave.projects import project_manager
-
-    session = project_manager.get_session_meta(session_id)
-    if session is None:
-        raise HTTPException(404, f"Session '{session_id}' not found")
-    chat_loop = state.chat_loop
-    if chat_loop is None:
-        raise HTTPException(500, "chat loop unavailable")
-
-    busy = getattr(chat_loop, "is_busy", None)
-    turn_active = bool(busy(session_id)) if callable(busy) else False
-    project = project_manager.get_project(session.project_name)
-    try:
-        harness = session_harness(chat_loop, session)
-        commands = list_commands(
-            project_dir=project.path if project is not None else None,
-            harness=harness,
-            turn_active=turn_active,
-        )
-    except Exception as e:  # noqa: BLE001 — the menu must never 500
-        logger.warning("Commands list failed for session %s: %s", session_id, e)
-        raise HTTPException(500, f"command list error: {e}") from e
+    _project_dir, commands = _session_commands(session_id, state)
     return {
         "commands": [
             {
@@ -641,6 +620,39 @@ async def api_set_session_mode(
     return {"success": True, "session": session}
 
 
+def _session_commands(session_id: str, state: AppState) -> tuple[Path | None, list[Any]]:
+    """The session's project root and its command list — the one
+    scope both the list route and the send route read the registry
+    through (skills of the session's project, the harness its next
+    orchestrator turn would use, whether a turn is running). 404 for an
+    unknown session; a registry failure is a 500 with the reason.
+    """
+    from sweave.chat.commands import list_commands, session_harness
+    from sweave.projects import project_manager
+
+    session = project_manager.get_session_meta(session_id)
+    if session is None:
+        raise HTTPException(404, f"Session '{session_id}' not found")
+    chat_loop = state.chat_loop
+    if chat_loop is None:
+        raise HTTPException(500, "chat loop unavailable")
+
+    busy = getattr(chat_loop, "is_busy", None)
+    turn_active = bool(busy(session_id)) if callable(busy) else False
+    project = project_manager.get_project(session.project_name)
+    project_dir = project.path if project is not None else None
+    try:
+        commands = list_commands(
+            project_dir=project_dir,
+            harness=session_harness(chat_loop, session),
+            turn_active=turn_active,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Commands list failed for session %s: %s", session_id, e)
+        raise HTTPException(500, f"command list error: {e}") from e
+    return project_dir, commands
+
+
 def _resolve_command_kwargs(
     session_id: str,
     message: MessageCreate,
@@ -659,14 +671,8 @@ def _resolve_command_kwargs(
     registry's reason BEFORE anything is persisted — nothing survives
     a rejected command (the route's contract).
     """
-    from sweave.chat.commands import (
-        compose_skill_prompt,
-        list_commands,
-        resolve_command,
-        session_harness,
-    )
+    from sweave.chat.commands import compose_skill_prompt, resolve_command
     from sweave.chat.context import read_skill_body
-    from sweave.projects import project_manager
 
     command = message.command
     name = str(command.get("name") or "").strip()
@@ -677,21 +683,7 @@ def _resolve_command_kwargs(
         raise HTTPException(400, "command.args must be a string")
     args = (args or "").strip()
 
-    session = project_manager.get_session_meta(session_id)
-    if session is None:
-        raise HTTPException(404, f"Session '{session_id}' not found")
-    chat_loop = state.chat_loop
-    if chat_loop is None:
-        raise HTTPException(500, "chat loop unavailable")
-
-    busy = getattr(chat_loop, "is_busy", None)
-    turn_active = bool(busy(session_id)) if callable(busy) else False
-    project = project_manager.get_project(session.project_name)
-    commands = list_commands(
-        project_dir=project.path if project is not None else None,
-        harness=session_harness(chat_loop, session),
-        turn_active=turn_active,
-    )
+    project_dir, commands = _session_commands(session_id, state)
     resolved = resolve_command(name, commands)
     if resolved is None:
         raise HTTPException(400, f"Unknown command /{name}")
@@ -709,7 +701,7 @@ def _resolve_command_kwargs(
     # prompt the model sees carries the SKILL.md body, read through
     # ``read_skill_body`` (a discover_skills root — never a request
     # path).
-    body = read_skill_body(resolved.name, project.path if project is not None else None)
+    body = read_skill_body(resolved.name, project_dir)
     if body is None:
         raise HTTPException(400, f"Unknown skill /{resolved.name}")
     return {"skill_prompt": compose_skill_prompt(resolved.name, body, args)}
@@ -739,14 +731,7 @@ async def api_add_message(
             raise HTTPException(400, f"Unknown turn mode: {message.mode!r}")
         command_kwargs: dict[str, Any] = {}
         if message.command is not None:
-            if not isinstance(message.command, dict):
-                raise HTTPException(422, "command must be an object with name and args")
-            try:
-                command_kwargs = _resolve_command_kwargs(session_id, message, state)
-            except HTTPException:
-                raise
-            except Exception as e:  # noqa: BLE001
-                raise HTTPException(400, str(e)) from e
+            command_kwargs = _resolve_command_kwargs(session_id, message, state)
         try:
             turn_kwargs = {
                 "session_id": session_id,

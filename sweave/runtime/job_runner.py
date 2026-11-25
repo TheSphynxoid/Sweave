@@ -33,6 +33,7 @@ What the runner does **not** do (deferred to later milestones):
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -57,6 +58,7 @@ from sweave.runtime.review_bundle import (
     write_bundle_artifact,
 )
 from sweave.runtime.trace_log import TraceLog
+from sweave.stats.run_watch import shorten_command
 from sweave.workspace.snapshots import WorktreeSnapshotStore
 
 if TYPE_CHECKING:
@@ -138,10 +140,6 @@ PULSE_EVENTS = frozenset({
 #: Options on the soft-limit question (existing inline Question card
 #: renders them as buttons; free text also maps: keep iff it starts
 #: with "keep").
-#: Characters of an open bash command named in a pulse description (the
-#: soft-limit question's "last did"); same cut as the watcher's stall line.
-_PULSE_COMMAND_CHARS = 120
-
 SOFT_LIMIT_OPTIONS = ["Keep waiting", "Stop it"]
 
 
@@ -1525,9 +1523,7 @@ class JobRunner:
         now = datetime.now()
         for line in lines[-5000:]:
             try:
-                import json as _json
-
-                ev = _json.loads(line)
+                ev = json.loads(line)
             except Exception:  # noqa: BLE001
                 continue
             if not isinstance(ev, dict) or ev.get("event") not in PULSE_EVENTS:
@@ -1548,8 +1544,7 @@ class JobRunner:
                 if isinstance(cmd, str) and cmd.strip():
                     # The command in flight, shortened: a long test run
                     # and a hung agent must read differently.
-                    flat = " ".join(cmd.split())
-                    desc += f" `{flat[:_PULSE_COMMAND_CHARS]}`"
+                    desc += f" `{shorten_command(cmd)}`"
             text = str(ev.get("text") or "")[:80]
             if text and ev.get("event") == "reasoning":
                 desc = f"reasoning: {text}"
@@ -1577,47 +1572,26 @@ class JobRunner:
             return unit(hours, "hour")
         return f"{unit(hours, 'hour')} {unit(mins, 'minute')}"
 
-    def _turn_elapsed(self, trace: TraceLog) -> float | None:
-        """Seconds since the trace's FIRST event, or None (best-effort).
+    @staticmethod
+    def _turn_elapsed(delegation: Delegation) -> float | None:
+        """Seconds since the turn started running, or None.
 
         The A4 small fix: the soft-limit question said how long the
-        turn may run (the budget), not how long it HAS run. The turn's
-        start is the trace's first event ts (TraceLog stamps every
-        line, and it is the only writer); elapsed is now minus that.
-        Same best-effort style as :meth:`_last_pulse`: missing or
-        unreadable trace → None, never raises. The start is the FIRST
-        event's ts: corrupt JSON lines are skipped (not events), but a
-        first event with an unreadable stamp means the start is unknown
-        → None (the question falls back to the pulse age rather than
-        under-report with a later event's ts). Called only on the quiet
-        path (once per filed question), so the full-file read costs
-        nothing per token.
+        turn may run (the budget), not how long it HAS run. The owner
+        of "when did this turn start" is the delegation record's
+        ``started_at``, stamped at the running transition; elapsed is
+        now minus that. Unset, unreadable (a tz-aware stamp against a
+        naive clock) or in the future → None, and the question falls
+        back to the pulse age rather than invent a number.
         """
-        try:
-            path = getattr(trace, "path", None)
-            if path is None:
-                return None
-            lines = Path(path).read_text(encoding="utf-8").splitlines()
-        except Exception:  # noqa: BLE001
+        started = delegation.started_at
+        if started is None:
             return None
-        for line in lines:
-            try:
-                import json as _json
-
-                ev = _json.loads(line)
-            except Exception:  # noqa: BLE001
-                continue  # a corrupt line is not an event
-            if not isinstance(ev, dict):
-                continue
-            try:
-                ts = datetime.fromisoformat(str(ev.get("ts", "")))
-                elapsed = (datetime.now() - ts).total_seconds()
-            except (ValueError, TypeError):  # TypeError: a tz-aware stamp
-                return None  # first event's stamp unreadable → start unknown
-            if elapsed < 0:
-                return None  # a stamp in the future is not a start
-            return max(0.0, elapsed)
-        return None
+        try:
+            elapsed = (datetime.now() - started).total_seconds()
+        except TypeError:
+            return None
+        return elapsed if elapsed >= 0 else None
 
     async def _ask_pulsed_rerun(
         self,
@@ -1789,7 +1763,7 @@ class JobRunner:
         defer activity" — the budget (e.g. 14400s) is what the turn may
         run, not what it has run, and a specialist never defers, so the
         human had nothing to judge keep/stop on. Now the question names
-        (a) the ACTUAL elapsed run time — the trace's first event ts
+        (a) the ACTUAL elapsed run time — the record's ``started_at``
         (:meth:`_turn_elapsed`) — or, when that is unreadable, an honest
         "quiet for {pulse age}" fallback, never an invented number; and
         (b) the last observable activity — :meth:`_last_pulse`'s
@@ -1804,17 +1778,16 @@ class JobRunner:
         Returns ``(question, record_metadata, trace_payload)``; the
         metadata/payload carry a key only when its fact is known.
         """
-        elapsed = self._turn_elapsed(trace)
+        elapsed = self._turn_elapsed(delegation)
         pulsed = self._last_pulse(trace)
         meta: dict[str, Any] = {}
-        asked: dict[str, Any] = {}
         if elapsed is not None:
             meta["elapsed_s"] = round(elapsed, 1)
-            asked["elapsed_s"] = round(elapsed, 1)
         if pulsed is not None:
             pulse_age, pulse_desc = pulsed
             meta["last_pulse"] = pulse_desc
-            asked["last_pulse"] = pulse_desc
+        asked: dict[str, Any] = dict(meta)
+        if pulsed is not None:
             asked["last_pulse_age_s"] = round(pulse_age, 1)
         if elapsed is not None:
             running = (

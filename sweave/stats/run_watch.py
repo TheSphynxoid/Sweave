@@ -34,8 +34,16 @@ _ENDED = frozenset({"done", "failed", "review", "cancelled", "canceled"})
 #: Characters of a bash command kept for the repeat count / display.
 _COMMAND_CHARS = 200
 
-#: Characters of the open bash command kept for the stall line.
+#: Characters of an open bash command shown to a human (the watcher's
+#: stall line, the soft-limit question's "last did").
 _OPEN_DETAIL_CHARS = 120
+
+
+def shorten_command(cmd: str) -> str:
+    """A bash command for display: whitespace collapsed, cut to
+    :data:`_OPEN_DETAIL_CHARS`. One owner for the shape every surface
+    that names an in-flight command shows."""
+    return " ".join(cmd.split())[:_OPEN_DETAIL_CHARS]
 
 #: The A1 annotation (``runBash``): an earlier pipeline stage failed.
 _STAGE_MARK = "[pipeline stages exited:"
@@ -162,9 +170,8 @@ def fold_run(
                     bash_calls += 1
                     cmd = ((ev.get("state") or {}).get("input") or {}).get("command")
                     if isinstance(cmd, str) and cmd.strip():
-                        flat = " ".join(cmd.split())
                         commands[cmd.strip()[:_COMMAND_CHARS]] += 1
-                        detail = flat[:_OPEN_DETAIL_CHARS]
+                        detail = shorten_command(cmd)
                 open_calls[str(ev.get("callID") or tool_calls)] = (
                     str(ev.get("tool") or "?"), detail
                 )

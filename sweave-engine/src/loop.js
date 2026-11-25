@@ -1099,7 +1099,7 @@ const SWEAVE_TOOL_NAMES = new Set([
  * Abort during the summary call throws before `store.addCompaction`
  * (no record for an aborted compaction — the session stays usable).
  */
-async function runCompaction({ session, store, effective, plan, budget, liveMessageId, trigger, focus, emit, resolved, model, defs, body, signal, isAborted, mapHistory, totals }) {
+async function runCompaction({ session, store, effective, plan, trigger, focus, emit, resolved, model, defs, body, signal, isAborted, mapHistory }) {
   // The compaction id is minted up front: `started` carries it (the UI
   // block opens on this id) and the record closes `done` with the same.
   const compId = newMessageId("cmp");
@@ -1176,11 +1176,6 @@ async function runCompaction({ session, store, effective, plan, budget, liveMess
   const cOut = cUsage?.completion_tokens || 0;
   const cReason = cUsage?.completion_tokens_details?.reasoning_tokens || 0;
   const cCache = cUsage?.prompt_tokens_details?.cached_tokens || 0;
-  totals.in += cIn;
-  if (cIn > totals.maxIn) totals.maxIn = cIn;
-  totals.out += cOut;
-  totals.reason += cReason;
-  totals.cacheRead += cCache;
   emit({
     event: "step.boundary",
     reason: "compaction",
@@ -1205,7 +1200,8 @@ async function runCompaction({ session, store, effective, plan, budget, liveMess
     fallback: comp.fallback,
     summary: comp.summary,
   });
-  return comp;
+  // The summary call's tokens: the caller adds them to the turn's totals.
+  return { comp, usage: { in: cIn, out: cOut, reason: cReason, cacheRead: cCache } };
 }
 
 /**
@@ -1289,16 +1285,22 @@ export async function runLoop(loopCtx) {
   // steps×context, not size); maxIn is the fire-risk number
   // (compaction triggers read this, never the sum).
   let maxIn = 0;
-  // runCompaction mutates the turn's totals through this object (the
-  // locals above are loop-private; both compaction triggers share the
-  // turn's cost accounting).
-  const compactionTotals = {
-    get in() { return totalIn; }, set in(v) { totalIn = v; },
-    get out() { return totalOut; }, set out(v) { totalOut = v; },
-    get reason() { return totalReason; }, set reason(v) { totalReason = v; },
-    get cacheRead() { return totalCacheRead; }, set cacheRead(v) { totalCacheRead = v; },
-    get maxIn() { return maxIn; }, set maxIn(v) { maxIn = v; },
+  // Both compaction triggers bill the summary call to the turn.
+  const addCompactionUsage = (u) => {
+    totalIn += u.in;
+    if (u.in > maxIn) maxIn = u.in;
+    totalOut += u.out;
+    totalReason += u.reason;
+    totalCacheRead += u.cacheRead;
   };
+  // History mapped for the resolved flavor (chat messages vs Responses
+  // input items vs Anthropic messages blocks); fixed for the turn.
+  const mapHistory = (h) =>
+    resolved.flavor === "responses"
+      ? historyToResponsesInput(h, historyBudget)
+      : resolved.flavor === "messages"
+        ? historyToMessagesInput(h, historyBudget)
+        : historyToProviderMessages(h, historyBudget);
   let lastRepeat = { key: "", count: 0 };
   // Repeated-command detector state (A4): the CONSECUTIVE same
   // (normalized command core + outcome bucket) streak for bash calls
@@ -1391,40 +1393,28 @@ export async function runLoop(loopCtx) {
   if (body.compact) {
     const rawHistory = store.historyForRun(session, liveMessageId);
     const effective = effectiveHistory(rawHistory, session);
-    const mapHistory = (h) =>
-      resolved.flavor === "responses"
-        ? historyToResponsesInput(h, historyBudget)
-        : resolved.flavor === "messages"
-          ? historyToMessagesInput(h, historyBudget)
-          : historyToProviderMessages(h, historyBudget);
     const plan = compactionPlan(effective, historyBudget, liveMessageId, { manual: true });
     if (!plan) {
       emit({ event: "compaction", phase: "skipped", reason: "nothing to compact" });
-      return {
-        output: "",
-        usage: { input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0, context_input: 0 },
-        variantStripped: null,
-      };
+    } else {
+      const { usage } = await runCompaction({
+        session,
+        store,
+        effective,
+        plan,
+        trigger: "manual",
+        focus: typeof body.compact.focus === "string" && body.compact.focus ? body.compact.focus : null,
+        emit,
+        resolved,
+        model,
+        defs: all,
+        body,
+        signal,
+        isAborted,
+        mapHistory,
+      });
+      addCompactionUsage(usage);
     }
-    await runCompaction({
-      session,
-      store,
-      effective,
-      plan,
-      budget: historyBudget,
-      liveMessageId,
-      trigger: "manual",
-      focus: typeof body.compact.focus === "string" && body.compact.focus ? body.compact.focus : null,
-      emit,
-      resolved,
-      model,
-      defs: all,
-      body,
-      signal,
-      isAborted,
-      mapHistory,
-      totals: compactionTotals,
-    });
     return {
       output: "",
       usage: {
@@ -1456,25 +1446,17 @@ export async function runLoop(loopCtx) {
     // input items vs Anthropic messages blocks) — providerStream
     // only transports.
     const rawHistory = store.historyForRun(session, liveMessageId);
-    const mapHistory = (h) =>
-      resolved.flavor === "responses"
-        ? historyToResponsesInput(h, historyBudget)
-        : resolved.flavor === "messages"
-          ? historyToMessagesInput(h, historyBudget)
-          : historyToProviderMessages(h, historyBudget);
     // Compaction (A2b): the provider sees the EFFECTIVE history (the
     // latest compaction's summary in place of what it covers). Near the
     // budget, compact once more instead of letting the cap slide.
     let effective = effectiveHistory(rawHistory, session);
     const plan = compactionPlan(effective, historyBudget, liveMessageId);
     if (plan) {
-      await runCompaction({
+      const { usage } = await runCompaction({
         session,
         store,
         effective,
         plan,
-        budget: historyBudget,
-        liveMessageId,
         trigger: "auto",
         focus: null,
         emit,
@@ -1485,8 +1467,8 @@ export async function runLoop(loopCtx) {
         signal,
         isAborted,
         mapHistory,
-        totals: compactionTotals,
       });
+      addCompactionUsage(usage);
       effective = effectiveHistory(rawHistory, session);
     }
     const messages = mapHistory(effective);
