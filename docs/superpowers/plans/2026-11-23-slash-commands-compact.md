@@ -229,4 +229,83 @@ Findings:
    typed line without the SKILL.md body. Task 3 (or a follow-up) should
    re-expand a skill command on rerun, e.g. by keeping
    `{command: {name, args}}` in the user message's metadata.
+   **Done in run 2** (`1eae150`).
+
+### Run 2 (2026-11-26, server `3731da7` on the Linux box): Task 3 + finding 5, done
+
+The first run on the remote box (`ns564357`, user `sweave`, server
+home `~/dogfood/home`, reached through an SSH tunnel). Session
+`dogfood-cmds2-20261126-002149-08cf98`, branch `dogfood/cmds2`. The
+specialist made both commits; the backstop reviewer (finding 2's fix,
+working live for the first time) requested a fix; a follow-up turn to
+make it hit the provider's weekly usage limit, so the operator fixed it
+on master. Cherry-picked as `eb81fe5` (Task 3) and `1eae150` (finding
+5); operator fix `8a5f7c1`.
+
+| Delegation | Steps | Input | Cache | Time | Tools | `bash` | Compactions | Asks | Ended |
+|---|---|---|---|---|---|---|---|---|---|
+| orchestrator | 198 | 30.01M | 97% | 1h32 | 222 | 0 | 1 | 0 | done |
+| software-engineer | 252 | 42.54M | 100% | 28 min | 272 | 105 | 0 | 0 | review |
+| reviewer (backstop) | 930 | 177.17M | 100% | 1h12 | 935 | 847 | 0 | 0 | review |
+| orchestrator (fix turn) | 22 | 4.22M | 91% | 50 min | 25 | 0 | 0 | 1 | failed: provider 429 |
+
+Human stops: 1 (the follow-up asking for the reviewer's fix). The fix
+turn waited 48 min on a permission ask; the cache still served ~195K
+of ~196K input tokens on the steps after it, so the wait cost nothing
+and the limit was already spent (the reviewer alone used ~70% of the
+run's input). Gates on master after the fix (box): pytest 2103, engine
+154, `run.py --check` 16/16, ruff (0.6.8) clean.
+
+Findings:
+1. **A reviewer's verdict never reaches the orchestrator.** The
+   backstop reviewer starts after the orchestrator's turn ended, and
+   its "fix requested" escalation (audience orchestrator) sat pending
+   with no reader. The next turn's prompt did not carry it (its id is
+   absent from that turn's trace and the session messages), and the
+   orchestrator has no tool that reads a delegation result or an
+   escalation. Finding 2 of run 1 started the reviewer; nothing yet
+   hands its verdict back. Fix direction: the verdict rides the next
+   turn's children report like a deferred child's result, and a "fix
+   requested" may need to start a follow-up turn itself.
+2. **Missing result → the orchestrator digs through files.** In the
+   fix turn it read `escalation.py` and `server.py` to learn where
+   escalations are stored, then globbed `sweave/escalations/*.json`,
+   a Windows path from the docs (`C:\Users\user\.sweave\escalations`)
+   and `/tmp/sweave/**/escalations/*.json` (a permission ask, denied).
+   The cure is finding 1, not a wider permission.
+3. **Long solo exploration before delegating.** The orchestrator spent
+   ~75 min and 176 read/grep calls (one compaction) before its first
+   `defer`; the specialist then built the task in 28 min. Run 1
+   delegated within 8 steps. The brief named three layers plus a second
+   fix; the orchestrator scoped the whole design itself first.
+4. **The reviewer is the cost centre.** 930 steps, 177M input, 847
+   `bash` calls (grep plus targeted pytest, and real probes: concurrent
+   compacts, the real engine's `skipped` event, a mock-env A/B in a
+   temp worktree). Its blocking finding was real and the tests missed
+   it, so the depth paid; the price did not: it spent the weekly
+   provider budget. A review budget, or a cheaper first pass, is a
+   question for the planner (B1: is the cap policy or mechanism?).
+5. **Blocking finding B1, fixed in `8a5f7c1`.** The engine's `skipped`
+   compaction event has no `id`; the Python side treated "no id" as "no
+   compaction happened", so a skipped `/compact` persisted nothing and
+   answered 200 `{}`. The test passed because its fake engine invented
+   an `id`. A test double must copy the wire, not the interface's
+   intent.
+6. **Review follow-ups not fixed here** (non-blocking, logged):
+   a second concurrent `/compact` waits on the session lock (up to the
+   turn budget) instead of a 409, and is invisible to
+   `GET /api/sessions/{id}/turn`; after a `run_compact` timeout the
+   shielded inner task keeps running with no record settlement;
+   `chat.compaction` and the compaction entry are not in the
+   `sweave/web/events.py` vocabulary header (Task 4 will look there);
+   each `/compact` leaves a `/tmp/sweave/compact-*` scratch folder with
+   no reaper (196 on the box), which belongs with the scratch-lifecycle
+   follow-up. Fixed in `8a5f7c1`: the focus cap is a route 400; an
+   engine failure or a run with no terminal event fails the record; the
+   edit path saves the command record before the save; the compact
+   suite pins `SWEAVE_MOCK_OPENCODE` off.
+7. **Operator notes.** `POST /api/sessions/{id}/messages` blocks for
+   the whole turn, so a scripted brief must not wait on the response.
+   The Tailscale link to the box dropped once for a few minutes; the
+   server kept running and the run was unaffected.
 
