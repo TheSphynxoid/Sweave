@@ -379,19 +379,11 @@ async def api_get_session_usage(
         except Exception:  # noqa: BLE001
             return []
 
-    def _meta(_model: str) -> dict:
-        try:
-            cm = getattr(state, "config_manager", None)
-            get_meta = getattr(cm, "get_model_meta", None) if cm else None
-            if not callable(get_meta):
-                return {}
-            whole = get_meta()
-            return whole if isinstance(whole, dict) else {}
-        except Exception:  # noqa: BLE001
-            return {}
+    from sweave.web.routers.stats import model_meta_reader
 
     return build_session_usage(
-        session_id, records, tokens_reader=_tokens, meta_reader=_meta,
+        session_id, records, tokens_reader=_tokens,
+        meta_reader=model_meta_reader(state),
         trace_dir=traces_dir,
     )
 

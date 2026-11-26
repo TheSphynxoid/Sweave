@@ -157,11 +157,53 @@ describe("StatsPage", () => {
     expect(screen.getByTestId("stats-by-kind").textContent).toContain("task");
   });
 
-  it("fetches the default 30-day window", async () => {
+  it("fetches the default 30-day window and refetches when the window changes", async () => {
     summaryMock.mockResolvedValue(summary());
     renderPage();
     await waitFor(() => expect(summaryMock).toHaveBeenCalled());
-    expect(summaryMock).toHaveBeenCalledWith();
+    expect(summaryMock).toHaveBeenCalledWith(30);
+    const seven = await screen.findByRole("button", { name: "7d" });
+    expect(screen.getByRole("button", { name: "30d" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(seven);
+    await waitFor(() => expect(summaryMock).toHaveBeenCalledWith(7));
+  });
+
+  it("renders the activity row, status breakdown and tools from the payload", async () => {
+    const s = summary();
+    Object.assign(s.totals, {
+      steps: 120, tool_calls: 200, tool_failures: 4, bash_calls: 150, bash_failures: 3,
+      compactions: 2, permission_asks: 1, wall_seconds: 3900, completed_turns: 2,
+      cache_read: 1200,
+    });
+    s.by_tool = [{ tool: "bash", calls: 150 }, { tool: "read", calls: 50 }];
+    s.by_agent = [cell({ agent: "backend", turns: 3, steps: 120, tool_calls: 200,
+                         wall_seconds: 3900, completed_turns: 2 })];
+    summaryMock.mockResolvedValue(s);
+    renderPage();
+    const activity = await screen.findByTestId("stats-activity");
+    expect(activity.textContent).toContain("Agent time");
+    expect(activity.textContent).toContain("1h 05m");
+    expect(activity.textContent).toContain("75% of tools");
+    expect(activity.textContent).toContain("4 failed");
+    expect(screen.getByTestId("stats-totals").textContent).toContain("80% of input");
+    expect(screen.getByTestId("stats-status").textContent).toMatch(/done[\s\S]*2/);
+    const tools = screen.getByTestId("stats-tools").textContent ?? "";
+    expect(tools).toContain("bash");
+    expect(tools).toContain("75%");
+    // The split tables gain the activity columns when the rows carry them.
+    fireEvent.click(screen.getByTestId("stats-by-agent").querySelector("button")!);
+    const agentTable = screen.getByTestId("stats-by-agent").textContent ?? "";
+    expect(agentTable).toContain("Steps");
+    expect(agentTable).toContain("1h 05m");
+  });
+
+  it("hides the activity row for an older server's payload", async () => {
+    summaryMock.mockResolvedValue(summary());
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("stats-totals")).toBeDefined());
+    expect(screen.queryByTestId("stats-activity")).toBeNull();
+    expect(screen.queryByTestId("stats-tools")).toBeNull();
+    expect(screen.getByTestId("stats-by-day").textContent).not.toContain("Steps");
   });
 
   it("degrades (never crashes) on a pre-1b payload without cost fields", async () => {

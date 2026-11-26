@@ -424,12 +424,25 @@ export interface StatsCell extends Tokens {
   estimated_cost?: number;
   cost_source?: "provider" | "rates" | "none";
   unpriced?: boolean;
+  // Activity (run_watch.fold_run, rolled up per cell; 2026-11-26).
+  // Optional: an older server sends none of them.
+  wall_seconds?: number;
+  completed_turns?: number;
+  steps?: number;
+  tool_calls?: number;
+  tool_failures?: number;
+  bash_calls?: number;
+  bash_failures?: number;
+  compactions?: number;
+  permission_asks?: number;
 }
 
 export interface StatsSummary {
   window_days: number;
   generated_at: string;
   totals: StatsCell & { wall_seconds: number; completed_turns: number };
+  /** Calls per tool across the window, most-used first (optional: older servers). */
+  by_tool?: Array<{ tool: string; calls: number }>;
   by_day: Array<{ day: string } & StatsCell>;
   by_model: Array<{ model: string } & StatsCell>;
   by_project: Array<{ project: string } & StatsCell>;

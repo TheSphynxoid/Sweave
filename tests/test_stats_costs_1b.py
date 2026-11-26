@@ -152,6 +152,21 @@ def test_summary_endpoint_carries_cost_fields():
         r = c.get("/api/stats/summary", params={"days": 30})
         assert r.status_code == 200, r.text
         body = r.json()
-        assert body["totals"]["unpriced"] is True  # no meta wired server-side
+        assert body["totals"]["unpriced"] is True  # prov/m has no rates
         assert "estimated_cost" in body["totals"]
         assert "cost_source" in body["totals"]
+
+        # The route passes the sidecar rates on: with them, the same
+        # turn is priced (the reader was missing until 2026-11-26, so
+        # every cost cell read "unpriced" whatever the sidecar held).
+        cm = state.config_manager
+        original = cm.get_model_meta
+        cm.get_model_meta = lambda: META  # type: ignore[method-assign]
+        try:
+            r = c.get("/api/stats/summary", params={"days": 30})
+        finally:
+            cm.get_model_meta = original  # type: ignore[method-assign]
+        totals = r.json()["totals"]
+        assert totals["unpriced"] is False
+        assert totals["estimated_cost"] == 1.0
+        assert totals["cost_source"] == "rates"

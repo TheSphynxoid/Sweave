@@ -110,6 +110,10 @@ def fold_run(
     # (never the per-step window or the step count).
     compaction_in = compaction_cache = 0.0
     commands: Counter[str] = Counter()
+    # Calls per tool name and failed calls of any tool (the Stats page's
+    # tools breakdown; the watcher reads only the bash counters).
+    tools: Counter[str] = Counter()
+    tool_failures = 0
     # callID -> (tool, detail): the open bash call's shortened command
     # rides beside its tool so the stall line can name what the agent
     # is stuck in (``open_tool`` stays the bare tool name — the
@@ -165,6 +169,7 @@ def fold_run(
                 }
             elif name == "tool.started":
                 tool_calls += 1
+                tools[str(ev.get("tool") or "?")] += 1
                 detail: str | None = None
                 if ev.get("tool") == "bash":
                     bash_calls += 1
@@ -177,6 +182,7 @@ def fold_run(
                 )
             elif name == "tool.failed":
                 open_calls.pop(str(ev.get("callID") or ""), None)
+                tool_failures += 1
                 if ev.get("tool") == "bash":
                     bash_failures += 1
             elif name == "tool.completed":
@@ -252,6 +258,8 @@ def fold_run(
             round(context_peak / context_limit, 3) if context_limit and context_peak else None
         ),
         "tool_calls": tool_calls,
+        "tool_failures": tool_failures,
+        "tools": dict(tools),
         "bash_calls": bash_calls,
         "bash_failures": bash_failures,
         "masked_failures": masked,

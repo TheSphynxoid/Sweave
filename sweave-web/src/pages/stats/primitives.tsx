@@ -35,6 +35,23 @@ export function fmtTok(n: number): string {
   return `${Math.round(n)}`;
 }
 
+/** A duration in seconds as "2h 14m" / "14m 05s" / "45s". */
+export function fmtDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/** `part` as a share of `whole` ("97%"), or undefined when whole is 0. */
+export function pct(part: number, whole: number): string | undefined {
+  if (!(whole > 0)) return undefined;
+  const v = (100 * part) / whole;
+  return `${v >= 10 || v === 0 ? Math.round(v) : v.toFixed(1)}%`;
+}
+
 export const EST_NONE = "unpriced";
 
 /**

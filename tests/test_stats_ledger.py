@@ -155,6 +155,115 @@ def test_default_reader_scans_only_tokens_used(tmp_path: Path):
     assert default_tokens_reader("missing", trace_dir=tmp_path) == []
 
 
+def _step(inp, out=0, reasoning=0, cache_read=0, **extra):
+    ev = {
+        "event": "step.boundary", "reason": "tool", "cost": 0,
+        "tokens": {"input": inp, "output": out, "reasoning": reasoning,
+                   "cache": {"read": cache_read, "write": 0}},
+    }
+    ev.update(extra)
+    return ev
+
+
+def test_turn_without_end_tokens_counts_its_steps():
+    """A turn that died before its END tokens_used (a provider 429, a
+    crash) was billed for every step it took: the per-step tokens count
+    instead of zero. A trip boundary (``handoff``) carries the turn's
+    totals, not a step, and is not added again."""
+    from sweave.stats.ledger import build_summary
+
+    events = [
+        _step(100, out=5, reasoning=2, cache_read=90),
+        _step(200, out=7, cache_read=180),
+        _step(300, handoff={"reason": "max_steps"}),
+        _step(50, reason="compaction", compaction={"coveredMessages": 4}),
+    ]
+    out = build_summary(
+        [_rec(status="failed", error="[chat error: provider_error: 429]")],
+        tokens_reader=lambda _d: events,
+        meta_reader=lambda _m: {"opencode/test-model": {"cost": {"input": 1.0, "output": 1.0}}},
+        days=0,
+    )
+    t = out["totals"]
+    assert t["input"] == 350  # 100 + 200 + the compaction summary call's 50
+    assert t["output"] == 12
+    assert t["cache_read"] == 270
+    assert t["context_input"] == 200
+    # Priced from rates: a per-step ``cost: 0`` is not a provider price.
+    assert t["cost_source"] == "rates"
+    assert t["unpriced"] is False
+
+
+def test_end_tokens_win_over_steps():
+    """When the END tokens_used exists it is the turn's total; the step
+    boundaries are not added on top."""
+    from sweave.stats.ledger import build_summary
+
+    out = build_summary(
+        [_rec()],
+        tokens_reader=lambda _d: [_step(100), _step(200), _tokens(input=300, output=9)],
+        days=0,
+    )
+    assert out["totals"]["input"] == 300
+    assert out["totals"]["output"] == 9
+
+
+def test_activity_counters_roll_up_per_cell():
+    """Steps, tool calls (and failures), bash, compactions and
+    permission asks come from run_watch.fold_run and roll up into every
+    cell; by_tool counts calls per tool across the window."""
+    from sweave.stats.ledger import build_summary
+
+    def started(tool, cid, command=None):
+        state = {"input": {"command": command}} if command else {"input": {}}
+        return {"event": "tool.started", "tool": tool, "callID": cid, "state": state}
+
+    traces = {
+        "a": [
+            started("read", "1"), {"event": "tool.completed", "tool": "read", "callID": "1"},
+            started("bash", "2", "pytest -q"),
+            {"event": "tool.failed", "tool": "bash", "callID": "2"},
+            _step(10), _step(20),
+            _step(5, reason="compaction", compaction={"coveredMessages": 3}),
+            {"event": "permission.asked", "permission": "external_directory"},
+        ],
+        "b": [started("read", "1"), _step(10)],
+    }
+    out = build_summary(
+        [_rec(delegation_id="a", agent="backend"), _rec(delegation_id="b", agent="reviewer")],
+        tokens_reader=lambda d: traces[d],
+        days=0,
+    )
+    t = out["totals"]
+    assert (t["steps"], t["tool_calls"], t["tool_failures"]) == (3, 3, 1)
+    assert (t["bash_calls"], t["bash_failures"]) == (1, 1)
+    assert (t["compactions"], t["permission_asks"]) == (1, 1)
+    assert out["by_tool"] == [{"tool": "read", "calls": 2}, {"tool": "bash", "calls": 1}]
+    by_agent = {row["agent"]: row for row in out["by_agent"]}
+    assert by_agent["backend"]["steps"] == 2
+    assert by_agent["reviewer"]["tool_calls"] == 1
+    # Wall time is per cell now, not only in the totals.
+    assert by_agent["backend"]["wall_seconds"] == 300
+    assert by_agent["backend"]["completed_turns"] == 1
+
+
+def test_ledger_reader_skips_the_reasoning_stream(tmp_path: Path):
+    """The default reader keeps every event the fold reads and drops
+    the reasoning deltas, the bulk of a long run's trace."""
+    from sweave.stats.ledger import default_ledger_reader
+
+    (tmp_path / "dr.jsonl").write_text(
+        '{"event": "reasoning", "text": "thinking"}\n'
+        '{"event": "tool.started", "tool": "read", "callID": "c1"}\n'
+        'not json\n'
+        '{"event": "tokens_used", "input": 7}\n',
+        encoding="utf-8",
+    )
+    got = default_ledger_reader("dr", trace_dir=tmp_path)
+    assert [e["event"] for e in got] == ["tool.started", "tokens_used"]
+    assert default_ledger_reader("missing", trace_dir=tmp_path) == []
+
+
 # ---------------------------------------------------------------------------
 # Endpoint
 # ---------------------------------------------------------------------------

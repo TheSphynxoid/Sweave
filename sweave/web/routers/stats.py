@@ -8,6 +8,8 @@ no-daemon rule); counts and shapes only, never prompt/response text.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from fastapi import APIRouter, Depends, Query
 
 from sweave.stats.ledger import build_summary
@@ -34,6 +36,24 @@ def _all_records(state: AppState) -> list:
     return records
 
 
+def model_meta_reader(state: AppState) -> Callable[[str], dict]:
+    """The pricing/limits reader every usage surface passes on: the
+    whole models.meta.json sidecar via the config manager, {} when it
+    is missing or fails. One owner for the three stats consumers (the
+    summary, the watch and the session usage route)."""
+
+    def _meta(_model: str) -> dict:
+        try:
+            cm = getattr(state, "config_manager", None)
+            get_meta = getattr(cm, "get_model_meta", None) if cm else None
+            whole = get_meta() if callable(get_meta) else {}
+        except Exception:  # noqa: BLE001 — pricing inputs never fail a read
+            return {}
+        return whole if isinstance(whole, dict) else {}
+
+    return _meta
+
+
 @router.get("/api/stats/summary")
 async def stats_summary(
     days: int = Query(default=30, ge=1, le=365),
@@ -42,9 +62,19 @@ async def stats_summary(
     """Usage summary over the trailing ``days`` (default 30, max 365).
 
     The projector never raises on bad rows/traces (degrades to
-    zeros); unknown projects/traces simply contribute nothing.
+    zeros); unknown projects/traces simply contribute nothing. The
+    pricing reader is passed here: without it every cost cell read
+    "unpriced" (it was missing until 2026-11-26).
     """
-    return build_summary(_all_records(state), days=days)
+    from sweave.stats.ledger import default_ledger_reader
+
+    traces_dir = getattr(state, "traces_dir", None)
+    return build_summary(
+        _all_records(state),
+        lambda did: default_ledger_reader(did, trace_dir=traces_dir),
+        days=days,
+        meta_reader=model_meta_reader(state),
+    )
 
 
 @router.get("/api/stats/watch")
@@ -97,17 +127,11 @@ async def stats_watch(
 
     traces_dir = getattr(state, "traces_dir", None)
 
-    def _meta(_model: str) -> dict:
-        cm = getattr(state, "config_manager", None)
-        get_meta = getattr(cm, "get_model_meta", None) if cm else None
-        whole = get_meta() if callable(get_meta) else {}
-        return whole if isinstance(whole, dict) else {}
-
     return build_watch(
         records,
         session_id=session_id or None,
         delegation_id=delegation_id if not session_id else None,
         trace_reader=lambda did: default_trace_reader(did, trace_dir=traces_dir),
-        meta_reader=_meta,
+        meta_reader=model_meta_reader(state),
         pending_reader=pending.get,
     )

@@ -39,6 +39,14 @@ Attribution rules (plan risks: every number suspect until pinned):
   ``"unspecified"`` for failed turns with unparseable text.
 * retries are linked by parent, not merged: every record counts
   (the plan's stated rule).
+* a turn that never wrote its END ``tokens_used`` (a provider error,
+  a crash, a run still going) falls back to its per-step
+  ``step.boundary`` tokens: those steps were billed, and a failed run
+  used to count as zero tokens.
+* activity (steps, tool calls, bash, compactions, permission asks,
+  calls per tool) is :func:`sweave.stats.run_watch.fold_run`'s: that
+  module owns "what a run measured"; this ledger only rolls it up.
+* wall seconds and completed turns are per cell, not only in totals.
 """
 
 from __future__ import annotations
@@ -164,6 +172,110 @@ def default_tokens_reader(
     return out
 
 
+def default_ledger_reader(
+    delegation_id: str, trace_dir: Path | None = None
+) -> list[dict[str, Any]]:
+    """Every trace event the ledger folds, minus the ``reasoning``
+    stream (the bulk of a trace, which no counter reads: tens of
+    thousands of delta lines per long run). Missing file -> [].
+    Never raises."""
+    base = trace_dir or Path.home() / ".sweave" / "traces"
+    path = base / f"{delegation_id}.jsonl"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        import json as _json
+
+        for raw in text.splitlines():
+            raw = raw.strip()
+            if not raw or '"event": "reasoning"' in raw:
+                continue
+            try:
+                ev = _json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(ev, dict) and ev.get("event") != "reasoning":
+                out.append(ev)
+    except Exception:  # noqa: BLE001 — degrade, never fail the page
+        return out
+    return out
+
+
+def _step_tokens(events: Iterable[dict[str, Any]]) -> dict[str, float] | None:
+    """Sum the per-step ``step.boundary`` tokens (None = no steps).
+
+    The fallback for a turn with no END ``tokens_used``. A boundary
+    that carries a ``handoff`` is a trip record holding the turn's
+    totals, not a step, so it is skipped; compaction boundaries are the
+    summary call and are billed, so they count.
+    """
+    total = {
+        "input": 0.0, "output": 0.0, "reasoning": 0.0,
+        "cache_read": 0.0, "cache_write": 0.0, "cost": 0.0,
+        "context_input": 0.0,
+    }
+    seen = False
+    for ev in events:
+        if not isinstance(ev, dict) or ev.get("event") != "step.boundary":
+            continue
+        if ev.get("handoff") is not None:
+            continue
+        tokens = ev.get("tokens") or {}
+        if not isinstance(tokens, dict):
+            continue
+        seen = True
+        cache = tokens.get("cache") or {}
+        inp = _num(tokens.get("input"))
+        total["input"] += inp
+        total["output"] += _num(tokens.get("output"))
+        total["reasoning"] += _num(tokens.get("reasoning"))
+        total["cache_read"] += _num(cache.get("read"))
+        total["cache_write"] += _num(cache.get("write"))
+        total["context_input"] = max(total["context_input"], inp)
+    return total if seen else None
+
+
+def _turn_tokens(
+    events: list[dict[str, Any]],
+) -> tuple[dict[str, float], list[dict[str, Any]]]:
+    """One turn's tokens and the events its price is computed from.
+
+    The END ``tokens_used`` events win. Without one, the per-step sum
+    is used and priced as one synthesized ``tokens_used`` that carries
+    no ``cost`` key: a per-step ``cost: 0`` is not a provider price,
+    and pricing treats any numeric cost as one.
+    """
+    used = [e for e in events if isinstance(e, dict) and e.get("event") == "tokens_used"]
+    if used:
+        return _sum_tokens_used(used), used
+    steps = _step_tokens(events)
+    if steps is None:
+        return _sum_tokens_used([]), []
+    synth: dict[str, Any] = {k: v for k, v in steps.items() if k != "cost"}
+    synth["event"] = "tokens_used"
+    return steps, [synth]
+
+
+#: Activity counters rolled up per cell: (cell key, fold_run key).
+#: fold_run's ``asks`` counts permission asks, not human questions.
+_ACTIVITY = (
+    ("steps", "steps"),
+    ("tool_calls", "tool_calls"),
+    ("tool_failures", "tool_failures"),
+    ("bash_calls", "bash_calls"),
+    ("bash_failures", "bash_failures"),
+    ("compactions", "compactions"),
+    ("permission_asks", "asks"),
+)
+
+#: Cell keys that are counts (ints on the wire).
+_COUNT_KEYS = frozenset(
+    {"turns", "failed", "completed_turns"} | {name for name, _src in _ACTIVITY}
+)
+
 _SOURCE_RANK = {"provider": 2, "rates": 1, "none": 0}
 
 
@@ -202,6 +314,8 @@ def _cell() -> dict[str, Any]:
         "context_input": 0.0, "failed": 0,
         "estimated_cost": 0.0, "cost_source": "provider",
         "unpriced_turns": 0,
+        "wall_seconds": 0.0, "completed_turns": 0,
+        **{name: 0 for name, _src in _ACTIVITY},
     }
 
 
@@ -209,7 +323,7 @@ def _final_cell(cell: dict[str, Any]) -> dict[str, Any]:
     """Round a cell for the wire; derive the unpriced flag."""
     out: dict[str, Any] = {}
     for k, v in cell.items():
-        if k in ("turns", "failed"):
+        if k in _COUNT_KEYS:
             out[k] = int(v)
         elif k == "cost_source":
             out[k] = v
@@ -234,8 +348,9 @@ def build_summary(
     """Fold records + traces into the stats summary payload.
 
     * ``records`` — Delegation records (or duck-typed equivalents).
-    * ``tokens_reader(delegation_id)`` — trace ``tokens_used`` events;
-      defaults to the light ``~/.sweave/traces`` scanner.
+    * ``tokens_reader(delegation_id)`` — the delegation's trace events
+      (every kind the fold reads); defaults to
+      :func:`default_ledger_reader` over ``~/.sweave/traces``.
     * ``days`` — window; records with a ``created_at`` older than the
       window are excluded everywhere (dateless records count in
       totals only). Clamped to >= 1 by the router; <= 0 here means
@@ -244,7 +359,9 @@ def build_summary(
       pricing fold (Phase 1b); None = counts-only (every cost cell
       unpriced). Never raises: a throwing reader degrades to {}.
     """
-    read = tokens_reader or default_tokens_reader
+    from sweave.stats.run_watch import fold_run
+
+    read = tokens_reader or default_ledger_reader
 
     def _meta(model: str) -> dict[str, Any]:
         if meta_reader is None:
@@ -258,8 +375,7 @@ def build_summary(
     rows = list(records)
 
     totals = _cell()
-    totals["wall_seconds"] = 0.0
-    totals["completed_turns"] = 0
+    by_tool: dict[str, int] = {}
     by_day: dict[str, dict[str, float]] = {}
     by_model: dict[str, dict[str, float]] = {}
     by_project: dict[str, dict[str, float]] = {}
@@ -293,8 +409,16 @@ def build_summary(
             events = read(dep_id) if dep_id else []
         except Exception:  # noqa: BLE001
             events = []
-        toks = _sum_tokens_used(events)
-        price = _price_turn(events, model, _meta)
+        if not isinstance(events, list):
+            events = []
+        toks, priced = _turn_tokens(events)
+        price = _price_turn(priced, model, _meta)
+        try:
+            activity = fold_run(events)
+        except Exception:  # noqa: BLE001
+            activity = {}
+        for tool, calls in (activity.get("tools") or {}).items():
+            by_tool[tool] = by_tool.get(tool, 0) + int(calls)
         wall = _wall_seconds(rec)
         failed = 1 if status == "failed" else 0
 
@@ -319,6 +443,11 @@ def build_summary(
             else:
                 cell["unpriced_turns"] += 1
             cell["cost_source"] = _worse_source(cell["cost_source"], price["source"])
+            for name, src in _ACTIVITY:
+                cell[name] += int(_num(activity.get(src)))
+            if wall is not None:
+                cell["wall_seconds"] += wall
+                cell["completed_turns"] += 1
         by_status[status] = by_status.get(status, 0) + 1
         if failed:
             try:
@@ -326,9 +455,6 @@ def build_summary(
             except Exception:  # noqa: BLE001
                 cls = "unspecified"
             by_error[cls] = by_error.get(cls, 0) + 1
-        if wall is not None:
-            totals["wall_seconds"] += wall
-            totals["completed_turns"] += 1
 
     def _rows(bucket: dict[str, dict[str, Any]], key: str) -> list[dict[str, Any]]:
         return [
@@ -336,13 +462,10 @@ def build_summary(
             for name, cell in sorted(bucket.items())
         ]
 
-    totals_out = _final_cell(totals)
-    totals_out["wall_seconds"] = round(float(totals["wall_seconds"]), 3)
-    totals_out["completed_turns"] = int(totals["completed_turns"])
     return {
         "window_days": days,
         "generated_at": moment.isoformat(),
-        "totals": totals_out,
+        "totals": _final_cell(totals),
         "by_day": _rows(by_day, "day"),
         "by_model": _rows(by_model, "model"),
         "by_project": _rows(by_project, "project"),
@@ -352,5 +475,9 @@ def build_summary(
         "by_error": [
             {"error": name, "count": count}
             for name, count in sorted(by_error.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+        "by_tool": [
+            {"tool": name, "calls": count}
+            for name, count in sorted(by_tool.items(), key=lambda kv: (-kv[1], kv[0]))
         ],
     }
