@@ -219,6 +219,8 @@ class _HungEngineProcess:
         trace_reasoning=False,
         on_reasoning=None,
         on_tool=None,
+        on_compaction=None,
+        **kwargs,
     ):
         if on_chunk is not None:
             on_chunk("ok")

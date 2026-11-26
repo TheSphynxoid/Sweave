@@ -104,11 +104,12 @@ class _FakeEngineProcess:
 
     async def send(
         self, message, on_chunk=None, trace=None, on_reasoning=None,
-        on_tool=None,
+        on_tool=None, on_compaction=None, **kwargs,
     ):
         self._seen.append(message)
         self._seen_reasoning_cb = on_reasoning
         self._seen_tool_cb = on_tool
+        self._seen_compaction_cb = on_compaction
         return await self._script(message, trace)
 
     async def terminate(self):

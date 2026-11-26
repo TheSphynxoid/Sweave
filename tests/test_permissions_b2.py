@@ -123,7 +123,7 @@ class _FakeEngineProcess:
         self._session_id = "eng_scratch_1"
         self.pid = -1
 
-    async def send(self, message, on_chunk=None, trace=None, on_reasoning=None, on_tool=None):
+    async def send(self, message, on_chunk=None, trace=None, on_reasoning=None, on_tool=None, on_compaction=None, **kwargs):
         self._seen.append(message)
         return AgentResult(success=True, output="ok")
 

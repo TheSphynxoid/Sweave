@@ -662,10 +662,15 @@ def _resolve_command_kwargs(
 
     The registry (:mod:`sweave.chat.commands`) owns existence +
     availability; this helper is the consumer's dispatch. Returns the
-    kwargs to merge into ``run_turn`` (today only ``skill_prompt``).
-    A built-in command does NOT run a normal turn — ``/compact``
-    dispatches to ``ChatLoop.run_compact`` (Task 3); until that lands
-    the route answers 501 rather than silently running a normal turn.
+    kwargs to merge into ``run_turn``:
+    * a skill → ``{"skill_prompt", "command"}`` (the typed text is the
+      user_content; the prompt carries the SKILL.md body; the command
+      dict rides the user message's metadata so a later rerun can
+      re-expand the body — finding 5).
+    * the built-in → ``{"_compact_dispatch": True, "focus": args}``:
+      a marker, not turn kwargs — ``api_add_message`` dispatches it to
+      ``ChatLoop.run_compact`` (a compact-only engine run; NO user
+      message is persisted).
 
     Unknown / unavailable names raise ``HTTPException(400)`` with the
     registry's reason BEFORE anything is persisted — nothing survives
@@ -693,18 +698,21 @@ def _resolve_command_kwargs(
         raise HTTPException(400, resolved.reason or f"/{name} is unavailable")
     if resolved.kind == "builtin":
         # Built-ins dispatch outside the turn pipeline. Only /compact
-        # ships today; Task 3 replaces this 501 with the
-        # ChatLoop.run_compact dispatch (the compact-only engine run,
-        # no user message persisted).
-        raise HTTPException(501, "compact not wired yet")
+        # ships today: the compact-only engine run, no user message
+        # persisted (Task 3).
+        return {"_compact_dispatch": True, "focus": args}
     # A skill: the transcript keeps what the user typed; only the
     # prompt the model sees carries the SKILL.md body, read through
     # ``read_skill_body`` (a discover_skills root — never a request
-    # path).
+    # path). The command record rides the user message's metadata so a
+    # rerun/edit-and-resend re-expands the same body (finding 5).
     body = read_skill_body(resolved.name, project_dir)
     if body is None:
         raise HTTPException(400, f"Unknown skill /{resolved.name}")
-    return {"skill_prompt": compose_skill_prompt(resolved.name, body, args)}
+    return {
+        "skill_prompt": compose_skill_prompt(resolved.name, body, args),
+        "command": {"name": resolved.name, "args": args},
+    }
 
 
 @router.post("/api/sessions/{session_id}/messages")
@@ -724,14 +732,33 @@ async def api_add_message(
     #
     # Slash commands (Task 2): ``message.command`` names a registry
     # command. Validated HERE, before the turn (a rejected command
-    # persists nothing); a skill adds ``skill_prompt`` to the turn
-    # kwargs, a built-in is dispatched separately below.
+    # persists nothing); a skill adds ``skill_prompt`` (+ the command
+    # record, finding 5) to the turn kwargs; the built-in compact
+    # dispatches to ``ChatLoop.run_compact`` — a compact-only engine
+    # run, NO user message persisted (Task 3).
     if message.role == "user" and state.chat_loop is not None:
         if message.mode is not None and message.mode not in {"orchestrate", "direct"}:
             raise HTTPException(400, f"Unknown turn mode: {message.mode!r}")
         command_kwargs: dict[str, Any] = {}
         if message.command is not None:
             command_kwargs = _resolve_command_kwargs(session_id, message, state)
+        if command_kwargs.get("_compact_dispatch"):
+            # Built-in /compact: not a turn — a compact-only engine run
+            # on the session's binding. Only the mapped errors vary
+            # (409 active turn / 404 unknown session); anything else is
+            # the loop's own failure (500).
+            try:
+                entry = await state.chat_loop.run_compact(
+                    session_id=session_id,
+                    focus=command_kwargs.get("focus") or None,
+                )
+            except SessionRevisionConflict as e:
+                raise HTTPException(409, str(e)) from e
+            except ValueError as e:
+                raise HTTPException(404, str(e)) from e
+            except TurnActiveError as e:
+                raise _turn_active_409_err(e) from e
+            return {"success": True, "compaction": entry}
         try:
             turn_kwargs = {
                 "session_id": session_id,

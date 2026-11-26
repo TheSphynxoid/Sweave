@@ -874,6 +874,14 @@ class SpecialistRuntime:
         # sweave.chat.tools.tool_event). The chat loop forwards these
         # as chat.tool WS events + persists them on the message.
         on_tool: Callable[[dict[str, Any]], Any] | None = None,
+        # Visible compaction (slash-commands Task 3): on_compaction
+        # mirrors on_tool for the phased `compaction` SSE (the event
+        # dict verbatim); compact (a {focus?} dict) turns the run into
+        # a compact-only engine run (no user message, empty output is
+        # success). Engine path only — the opencode path ignores both
+        # (compaction is native-engine only).
+        on_compaction: Callable[[dict[str, Any]], Any] | None = None,
+        compact: dict | None = None,
         # Step 4: per-task harness override (beats the specialist
         # record — and the test mock. Explicit is explicit).
         harness: str | None = None,
@@ -974,6 +982,8 @@ class SpecialistRuntime:
                 on_chunk=on_chunk,
                 on_reasoning=on_reasoning,
                 on_tool=on_tool,
+                on_compaction=on_compaction,
+                compact=compact,
                 project_dir=project_dir,
                 permission_roots=permission_roots,
                 orchestrator_mode=mode,
@@ -1197,6 +1207,11 @@ class SpecialistRuntime:
         on_reasoning: Callable[[str], Any] | None = None,
         # Tool transparency: one normalized event per tool transition.
         on_tool: Callable[[dict[str, Any]], Any] | None = None,
+        # Visible compaction (slash-commands Task 3): the callback +
+        # the compact run field, forwarded into the harness send. See
+        # run() for the contract; the opencode path never gets here.
+        on_compaction: Callable[[dict[str, Any]], Any] | None = None,
+        compact: dict | None = None,
         project_dir: Path | None = None,
         permission_roots: Any = None,
         orchestrator_mode: str = "orchestrate",
@@ -1483,6 +1498,13 @@ class SpecialistRuntime:
                         and float(turn_timeout) > 0
                         else {}
                     ),
+                    # Visible compaction (slash-commands Task 3,
+                    # additive): a non-None compact dict rides the
+                    # metadata; the harness forwards it as the run
+                    # body's `compact` field (validate_run_request
+                    # already owns the shape; composed_prompt may then
+                    # be ""). Absent = a normal turn.
+                    **({"compact": compact} if isinstance(compact, dict) else {}),
                 },
                 model=used_ref,
             )
@@ -1492,6 +1514,7 @@ class SpecialistRuntime:
                 trace=probe,
                 on_reasoning=on_reasoning,
                 on_tool=on_tool,
+                on_compaction=on_compaction,
             )
 
             # No-rotation invariant: trace this turn's prompt id so a

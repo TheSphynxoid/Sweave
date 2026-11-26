@@ -499,7 +499,7 @@ async def test_runtime_forwards_max_retries(tmp_path: Path):
 
         async def send(
             self, msg, on_chunk=None, trace=None, on_reasoning=None,
-            on_tool=None,
+            on_tool=None, on_compaction=None, **kwargs,
         ):
             captured.append(dict(msg.metadata))
             return AgentResult(success=True, output="done")
@@ -719,7 +719,7 @@ async def test_runtime_resolves_the_models_context_limit(tmp_path: Path):
     class _FakeProcess:
         _session_id = "eng_ctx_1"
 
-        async def send(self, msg, on_chunk=None, trace=None, on_reasoning=None, on_tool=None):
+        async def send(self, msg, on_chunk=None, trace=None, on_reasoning=None, on_tool=None, on_compaction=None, **kwargs):
             captured.append(dict(msg.metadata))
             return AgentResult(success=True, output="done")
 

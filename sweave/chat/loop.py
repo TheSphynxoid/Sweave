@@ -50,7 +50,7 @@ import asyncio
 import hashlib
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -58,6 +58,7 @@ from typing import Any, Optional
 
 from sweave.chat import titling as titling_mod
 from sweave.chat.envelope import build_turn_envelope, envelope_facts
+from sweave.chat.streaming import ChatDeltaCoalescer
 from sweave.projects import SESSION_MODES, ProjectManager
 from sweave.runtime.agent_permission import orchestrator_mode_notice
 from sweave.runtime.delegation_store import (
@@ -71,7 +72,7 @@ from sweave.runtime.delegation_store import (
 )
 from sweave.runtime.handoff_types import HANDOFF_KIND
 from sweave.runtime.specialist_runtime import SpecialistRuntime, write_policy_for_mode
-from sweave.runtime.specialist_store import Specialist
+from sweave.runtime.specialist_store import Specialist, parse_model_ref
 from sweave.security import slugify
 from sweave.workspace.snapshots import (
     DEFAULT_LEDGER_BYTE_BUDGET,
@@ -1763,6 +1764,26 @@ class ChatLoop:
             pass
         return scope
 
+    def _permission_roots_for(self, project_name: str | None) -> Any:
+        """The project's user-declared permission roots (fail-safe None).
+
+        The same read ``_run_orchestrator_turn`` does inline; split out
+        so the compact path (which calls ``runtime.run`` directly) and
+        the turn path cannot drift. None = unresolvable (the runtime
+        renders no roots), never an error.
+        """
+        try:
+            proj = (
+                self.project_manager.get_project(project_name)
+                if project_name
+                else None
+            )
+            if proj is not None:
+                return list(proj.permission_roots or [])
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
     async def _resolve_model(self, project_name: str | None = None) -> str | None:
         """Resolve the orchestrator's model via the precedence chain.
 
@@ -1807,6 +1828,462 @@ class ChatLoop:
             harness="sweave-engine",
             current_model=None,
         )
+
+    # ---- compaction (slash-commands Task 3) -----------------------------
+    #
+    # One transcript-entry writer + one WS mapper for BOTH triggers: a
+    # manual /compact (run_compact) and an automatic compaction inside
+    # a normal turn (the on_compaction callback _run_turn_body wires).
+    # The engine owns what a compaction covers; this loop owns how it
+    # becomes visible (chat.compaction stream + the system entry).
+
+    async def _persist_compaction_entry(
+        self,
+        *,
+        session_id: str,
+        comp_id: str,
+        trigger: str,
+        focus: str | None,
+        summary: str | None,
+        thinking: str | None,
+        covered: int | None,
+        files_read: int | None,
+        files_changed: int | None,
+        fallback: bool | None,
+        skipped_reason: str | None,
+    ) -> dict[str, Any]:
+        """Persist the compaction transcript entry and emit message.added.
+
+        The ONE writer of the entry's metadata shape (both triggers
+        call this): role=system, content=the summary (done) or the
+        reason text (skipped), metadata={"kind": "compaction",
+        "compaction": {...}} with None keys omitted — the UI renders
+        the block from this record after a reload. Returns the message
+        dict (the same shape every message.added payload carries).
+        """
+        record: dict[str, Any] = {"id": comp_id, "trigger": trigger}
+        if focus is not None:
+            record["focus"] = focus
+        if summary is not None:
+            record["summary"] = summary
+        if thinking:
+            record["thinking"] = thinking
+        if covered is not None:
+            record["covered"] = covered
+        if files_read is not None:
+            record["files_read"] = files_read
+        if files_changed is not None:
+            record["files_changed"] = files_changed
+        if fallback is not None:
+            record["fallback"] = fallback
+        if skipped_reason is not None:
+            record["skipped_reason"] = skipped_reason
+        content = summary if summary is not None else (
+            f"compaction skipped: {skipped_reason or 'unknown reason'}"
+        )
+        msg = self.project_manager.append_message(
+            session_id,
+            role="system",
+            content=content,
+            metadata={"kind": "compaction", "compaction": record},
+        )
+        await self._emit(
+            "message.added",
+            {"session_id": session_id, "message": msg.to_dict()},
+        )
+        return msg.to_dict()
+
+    async def _compaction_ws_events(
+        self,
+        *,
+        session_id: str,
+        trigger_fallback: str | None = None,
+        focus_override: str | None = None,
+        persist_on_terminal: bool = False,
+    ) -> Callable[[dict[str, Any]], Awaitable[None]]:
+        """Wire the runtime's on_compaction callback to the WS stream.
+
+        Returns the callback to hand to ``runtime.run``. Per compaction
+        id (the engine's ``id``): chat.compaction events with the plan's
+        snake_case payload keys, reasoning/text deltas through a
+        ChatDeltaCoalescer (the chat.thinking pattern) flushed/closed on
+        done|skipped. Also accumulates the joined thinking text per id
+        so the terminal persist reads the same stream the UI watched.
+
+        ``persist_on_terminal`` (the automatic path): on done|skipped
+        the transcript entry persists IMMEDIATELY from the callback —
+        ordering is what makes an auto-compaction's entry land before
+        the turn's assistant message (the assistant persists in
+        _finalise_turn, after the run settles). The manual path
+        persists after the run instead (it needs the settle logic
+        around the record).
+        """
+        coalescers: dict[str, ChatDeltaCoalescer] = {}
+        thinking_by_id: dict[str, list[str]] = {}
+        # Compaction ids whose terminal event already emitted: the
+        # close_and_flush above pops the coalescer, but its background
+        # task may still be mid-flush — those deltas must never land
+        # after done (the UI folded the block on done).
+        closed: set[str] = set()
+        # The last terminal phase's record fields (done|skipped),
+        # written by _on_event and read by the run's persist site —
+        # one mutable dict owned by this closure, never copied (the
+        # earlier setup-time copy read empty).
+        last: dict[str, Any] = {}
+
+        async def _emit_delta(comp_id: str, text: str) -> None:
+            if comp_id in closed:
+                return  # the terminal event already folded the block
+            await self._emit(
+                "chat.compaction",
+                {
+                    "session_id": session_id,
+                    "compaction_id": comp_id,
+                    "phase": "text",
+                    "text": text,
+                },
+            )
+
+        async def _on_event(event: dict[str, Any]) -> None:
+            comp_id = str(event.get("id") or "")
+            phase = str(event.get("phase") or "")
+            payload: dict[str, Any] = {
+                "session_id": session_id,
+                "compaction_id": comp_id,
+                "phase": phase,
+            }
+            if phase == "started":
+                payload["trigger"] = event.get("trigger")
+                if event.get("focus") is not None:
+                    payload["focus"] = event.get("focus")
+                thinking_by_id.setdefault(comp_id, [])
+                # A new compaction invalidates any earlier run's
+                # terminal fields (one callback object serves a whole
+                # turn; the entry records the LAST terminal phase of
+                # THIS compaction, never a previous run's). trigger +
+                # focus live ONLY on started — the terminal events
+                # carry neither, so they are recorded here once.
+                last.clear()
+                last["trigger"] = event.get("trigger")
+                last["focus"] = event.get("focus")
+            elif phase in ("reasoning", "text"):
+                text = str(event.get("text") or "")
+                if phase == "reasoning":
+                    # thinking = the joined reasoning deltas (the text
+                    # phase is the summary streaming, never thinking).
+                    thinking_by_id.setdefault(comp_id, []).append(text)
+                if phase == "text":
+                    coalescer = coalescers.get(comp_id)
+                    if coalescer is None:
+                        coalescer = ChatDeltaCoalescer(
+                            emit=lambda t, _cid=comp_id: _emit_delta(_cid, t),
+                            flush_interval_ms=self.stream_coalesce_ms,
+                            char_threshold=self.stream_char_threshold,
+                        )
+                        coalescer.start()
+                        coalescers[comp_id] = coalescer
+                    coalescer.push(text)
+                    return  # the coalescer owns the emit
+                payload["text"] = text
+            elif phase == "done":
+                # Flush the buffered text deltas BEFORE the terminal
+                # event (the same ordering rule _finish applies to
+                # message.added: a trailing delta after done would
+                # re-open the block the UI just folded). Popped first,
+                # so the close's flush is the LAST thing that can emit
+                # text for this id.
+                coalescer = coalescers.pop(comp_id, None)
+                if coalescer is not None:
+                    await coalescer.close_and_flush()
+                payload["covered"] = event.get("coveredMessages")
+                payload["files_read"] = event.get("filesRead")
+                payload["files_changed"] = event.get("filesChanged")
+                payload["fallback"] = event.get("fallback")
+                payload["summary"] = event.get("summary")
+                payload["text"] = event.get("summary")
+            elif phase == "skipped":
+                coalescer = coalescers.pop(comp_id, None)
+                if coalescer is not None:
+                    await coalescer.close_and_flush()
+                payload["reason"] = event.get("reason")
+            await self._emit("chat.compaction", payload)
+            if phase in ("done", "skipped"):
+                closed.add(comp_id)
+                # Terminal phase: record the entry's fields for the
+                # run's persist site (last terminal phase wins — see
+                # the ``last`` dict note above).
+                last.update(
+                    {
+                        "compaction_id": comp_id,
+                        "summary": event.get("summary"),
+                        "covered": payload.get("covered"),
+                        "files_read": payload.get("files_read"),
+                        "files_changed": payload.get("files_changed"),
+                        "fallback": payload.get("fallback"),
+                        "skipped_reason": (
+                            event.get("reason") if phase == "skipped" else None
+                        ),
+                    }
+                )
+                if persist_on_terminal:
+                    await self._persist_compaction_entry(
+                        session_id=session_id,
+                        comp_id=comp_id,
+                        trigger=last.get("trigger") or trigger_fallback or "auto",
+                        focus=last.get("focus") if last.get("focus") is not None else focus_override,
+                        summary=last.get("summary"),
+                        thinking="".join(thinking_by_id.get(comp_id, [])) or None,
+                        covered=last.get("covered"),
+                        files_read=last.get("files_read"),
+                        files_changed=last.get("files_changed"),
+                        fallback=last.get("fallback"),
+                        skipped_reason=last.get("skipped_reason"),
+                    )
+
+        async def _on_compaction(event: dict[str, Any]) -> None:
+            try:
+                await _on_event(event)
+            except Exception as e:  # noqa: BLE001
+                # Visibility never fails the run that produced it.
+                logger.warning(
+                    "ChatLoop: compaction event dispatch failed: %s", e
+                )
+
+        # Carry the thinking accumulator + open coalescers + the last
+        # terminal phase's fields back to the caller (the persist site
+        # reads them; the finally closes any coalescer a crash left
+        # open). One closure-owned dict per run's compaction stream.
+        _on_compaction.thinking_by_id = thinking_by_id  # type: ignore[attr-defined]
+        _on_compaction.coalescers = coalescers  # type: ignore[attr-defined]
+        _on_compaction.last = last  # type: ignore[attr-defined]
+        return _on_compaction
+
+    async def _close_compaction_coalescers(self, on_compaction: Any) -> None:
+        """Close every coalescer the compaction stream opened (idempotent;
+        the finally-path for a run that died mid-compaction)."""
+        coalescers = getattr(on_compaction, "coalescers", None)
+        if not coalescers:
+            return
+        for coalescer in list(coalescers.values()):
+            try:
+                await coalescer.close_and_flush()
+            except Exception:  # noqa: BLE001
+                pass
+        coalescers.clear()
+
+    async def run_compact(
+        self,
+        *,
+        session_id: str,
+        focus: str | None = None,
+    ) -> dict[str, Any]:
+        """Run a manual ``/compact`` on the session's engine binding.
+
+        NOT a turn: no user message is persisted, no prompt is
+        composed (the engine run carries ``composed_prompt=""`` plus
+        ``compact: {focus}`` — protocol.py makes the prompt optional
+        only on a compact run). It still runs under the per-session
+        lock (a turn cannot start mid-compaction) and raises
+        ``TurnActiveError`` when a turn is active — the same
+        double-send guard run_turn applies, answered 409 by the route.
+
+        The run drives the orchestrator specialist through the SAME
+        runtime path a turn uses (model + engine session binding the
+        session's next turn would use; a fresh session simply spawns a
+        new engine session — the engine answers ``skipped`` for nothing
+        to cover). The visible artifacts: chat.compaction WS events
+        while it runs, then ONE system transcript entry of kind
+        ``compaction`` (the shared writer).
+
+        Record shape: a Delegation(kind="chat", task="(compact)",
+        status running → done|failed) keyed ``compact-<hex>`` is
+        minted per run and persisted to the per-project store — traces
+        key off the delegation id (TraceLog.require_safe_identifier)
+        and cancel needs an owner; no assistant message is ever
+        attached to it. Returns the persisted compaction entry (the
+        system message dict; the route answers
+        ``{"success": True, "compaction": <entry>}``).
+        """
+        # Double-send guard, same shape as run_turn: the snapshot /
+        # inflight / locked-lock triple (a compaction is not a turn,
+        # so it does NOT register in the turn-activity registry).
+        self._ensure_idle(session_id)
+        session = self.project_manager.get_session(session_id)
+        if session is None:
+            raise ValueError(f"Session '{session_id}' not found")
+        project_dir = self.project_dir_resolver(session.project_name)
+        workspace_path = self._workspace_for_session(session, project_dir)
+        specialist = await self._resolve_orchestrator_specialist(
+            project_dir, session.project_name
+        )
+        model_str = await self._resolve_model(session.project_name)
+        turn_scope = self._turn_scope_for(session.project_name)
+
+        delegation_id = f"compact-{uuid.uuid4().hex[:12]}"
+        lock = await self._lock_for(session_id)
+        async with lock:
+            # Re-check under the lock: a turn may have started between
+            # the guard and the acquisition.
+            self._ensure_idle(session_id)
+            store = await self.delegation_stores.for_project(
+                project_dir or Path.home() / ".sweave"
+            )
+            delegation = Delegation(
+                delegation_id=delegation_id,
+                task_id=f"compact-{uuid.uuid4().hex[:8]}",
+                agent="orchestrator",
+                model=model_str or "",
+                task="(compact)",
+                parent_session_id=session_id,
+                project_name=session.project_name,
+                parent_task_id=None,  # top-level: the compact run's owner
+                depth=0,
+                chain_root_id=None,
+                coordination_tokens=0,
+                kind="chat",
+                status="running",
+                started_at=datetime.now(),
+            )
+            await store.add(delegation)
+            await self._emit(
+                "delegation.status_changed",
+                {
+                    "delegation_id": delegation.delegation_id,
+                    "status": "running",
+                    "kind": "chat",
+                    "session_id": session_id,
+                },
+            )
+
+            from sweave.runtime.trace_log import TraceLog
+
+            trace = TraceLog(delegation_id=delegation_id)
+
+            def _get_orch_id() -> str | None:
+                return session.orchestrator_session_id
+
+            def _set_orch_id(new_id: str) -> None:
+                session.orchestrator_session_id = new_id
+                self.project_manager.save_session(session)
+
+            on_compaction = await self._compaction_ws_events(
+                session_id=session_id,
+                trigger_fallback="manual",
+                focus_override=focus,
+                persist_on_terminal=False,  # the run persists after settle
+            )
+
+            async def _run() -> str:
+                return await self.runtime.run(
+                    specialist=specialist,
+                    delegation=delegation,
+                    worktree_path=workspace_path,
+                    message="",  # no composed prompt on a compact run
+                    trace=trace,
+                    model_ref=parse_model_ref(model_str) if model_str else None,
+                    session_id_getter=_get_orch_id,
+                    session_id_setter=_set_orch_id,
+                    on_chunk=None,
+                    on_reasoning=None,
+                    on_tool=None,
+                    on_compaction=on_compaction,
+                    compact={"focus": focus} if focus else {},
+                    project_dir=project_dir or workspace_path,
+                    permission_roots=self._permission_roots_for(
+                        session.project_name
+                    ),
+                    orchestrator_mode="orchestrate",
+                    max_retries=turn_scope["retries"],
+                    project_harness_default=turn_scope["project_harness"],
+                    turn_timeout=turn_scope["timeout"],
+                    on_session_bound=None,
+                )
+
+            # The same outer-timer shape as _run_orchestrator_turn,
+            # simpler: a compaction never asks a human question, so
+            # there is no suspension loop — one wait_for with the
+            # turn's budget, shielded so a client disconnect cannot
+            # kill the run (the entry must land whatever the client
+            # does).
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(_run()), timeout=turn_scope["timeout"]
+                )
+                final_status, error = "done", None
+            except asyncio.CancelledError:
+                await self._close_compaction_coalescers(on_compaction)
+                final_status, error = "failed", "cancelled"
+                await store.update(
+                    delegation_id, status=final_status, error=error,
+                    completed_at=datetime.now(),
+                )
+                await self._emit(
+                    "delegation.status_changed",
+                    {
+                        "delegation_id": delegation_id,
+                        "status": final_status,
+                        "kind": "chat",
+                        "session_id": session_id,
+                    },
+                )
+                raise
+            except Exception as e:  # noqa: BLE001
+                final_status, error = "failed", (
+                    f"[chat error: {type(e).__name__}: {e}]"
+                )
+            await self._close_compaction_coalescers(on_compaction)
+
+            # Settle the record (mirror _finalise_turn's store.update +
+            # status_changed emit — without any assistant message; the
+            # transcript entry below is the user-visible artifact).
+            await store.update(
+                delegation_id,
+                status=final_status,
+                completed_at=datetime.now(),
+                error=error,
+            )
+            self._release_chat_chain(delegation_id, store)
+            await self._emit(
+                "delegation.status_changed",
+                {
+                    "delegation_id": delegation_id,
+                    "status": final_status,
+                    "kind": "chat",
+                    "session_id": session_id,
+                },
+            )
+            if error is not None:
+                raise RuntimeError(error)
+
+            # The terminal event (done|skipped) filled ``last`` with the
+            # record's fields; the entry persists once, here (the
+            # shared writer with the automatic path).
+            terminal = getattr(on_compaction, "last", {}) or {}
+            comp_id = terminal.get("compaction_id")
+            if not comp_id:
+                # The run settled without a terminal compaction phase
+                # (an engine that never streamed the events): nothing
+                # honest to record — the transcript stays untouched.
+                logger.warning(
+                    "ChatLoop: compact run %s ended with no compaction "
+                    "event; nothing persisted",
+                    delegation_id,
+                )
+                return {}
+            thinking_by_id = getattr(on_compaction, "thinking_by_id", {})
+            return await self._persist_compaction_entry(
+                session_id=session_id,
+                comp_id=comp_id,
+                trigger=terminal.get("trigger") or "manual",
+                focus=terminal.get("focus") if focus is None else focus,
+                summary=terminal.get("summary"),
+                thinking="".join(thinking_by_id.get(comp_id, [])) or None,
+                covered=terminal.get("covered"),
+                files_read=terminal.get("files_read"),
+                files_changed=terminal.get("files_changed"),
+                fallback=terminal.get("fallback"),
+                skipped_reason=terminal.get("skipped_reason"),
+            )
 
     async def run_turn(
         self,
@@ -3671,8 +4148,6 @@ class ChatLoop:
             # merging both rounds into one bubble that the final
             # message then replaces. The registry resets its text on
             # a round change (the prior round is already persisted).
-            from sweave.chat.streaming import ChatDeltaCoalescer
-
             last_persist = {"t": asyncio.get_running_loop().time()}
             round_box = {"round": 0}
 
@@ -3786,6 +4261,21 @@ class ChatLoop:
             def _on_reasoning(text: str) -> None:
                 segments.append(("reasoning", text))
                 thinking_coalescer.push(text)
+
+            # Visible compaction (slash-commands Task 3): an automatic
+            # compaction inside this normal turn streams the SAME
+            # chat.compaction events and persists the SAME transcript
+            # entry as a manual /compact (one writer,
+            # _persist_compaction_entry). The entry's immediate persist
+            # from the callback is what orders it BEFORE this turn's
+            # assistant message (_finalise_turn runs after the run
+            # settles). No focus: the auto trigger carries none.
+            _auto_compaction_cb = await self._compaction_ws_events(
+                session_id=session_id,
+                trigger_fallback="auto",
+                focus_override=None,
+                persist_on_terminal=True,
+            )
 
             # Change log, Step 2: the turn's attributor. Created here (Direct
             # turns only -- Orchestrate has no worktree, so there is nothing
@@ -3934,6 +4424,7 @@ class ChatLoop:
                 on_chunk=_on_chunk,
                 on_reasoning=_on_reasoning,
                 on_tool=_on_tool,
+                on_compaction=_auto_compaction_cb,
                 timeout=turn_scope["timeout"],
                 max_retries=turn_scope["retries"],
                 project_harness=turn_scope["project_harness"],
@@ -4022,6 +4513,7 @@ class ChatLoop:
                         on_chunk=_on_chunk,
                         on_reasoning=_on_reasoning,
                         on_tool=_on_tool,
+                        on_compaction=_auto_compaction_cb,
                         timeout=turn_scope["timeout"],
                         max_retries=turn_scope["retries"],
                         project_harness=turn_scope["project_harness"],
@@ -4399,6 +4891,7 @@ class ChatLoop:
                 on_chunk=_on_chunk,
                 on_reasoning=_on_reasoning,
                 on_tool=_on_tool,
+                on_compaction=_auto_compaction_cb,
                 timeout=turn_scope["timeout"],
                 max_retries=turn_scope["retries"],
                 project_harness=turn_scope["project_harness"],
@@ -4427,6 +4920,7 @@ class ChatLoop:
                         on_chunk=_on_chunk,
                         on_reasoning=_on_reasoning,
                         on_tool=_on_tool,
+                        on_compaction=_auto_compaction_cb,
                         timeout=turn_scope["timeout"],
                         max_retries=turn_scope["retries"],
                         project_harness=turn_scope["project_harness"],
@@ -4551,6 +5045,12 @@ class ChatLoop:
         # the loop forwards these as chat.tool WS events + persists
         # them on the assistant message metadata (see _finalise_turn).
         on_tool: Callable[[dict[str, Any]], Any] | None = None,
+        # Visible compaction (slash-commands Task 3): mirrors on_tool
+        # for the phased `compaction` SSE — an AUTOMATIC compaction
+        # inside this turn (the engine's own threshold trigger; a
+        # manual /compact never goes through here). Forwarded to the
+        # runtime verbatim.
+        on_compaction: Callable[[dict[str, Any]], Any] | None = None,
         # Per-turn scope (two-file config ruling): timeout bound,
         # retry budget, and project harness tier for THIS turn's
         # project. None = the loop singletons (legacy/tests).
@@ -4634,6 +5134,7 @@ class ChatLoop:
             on_chunk=on_chunk,
             on_reasoning=on_reasoning,
             on_tool=on_tool,
+            on_compaction=on_compaction,
             project_dir=project_dir or worktree_path,
             permission_roots=permission_roots,
             orchestrator_mode=orchestrator_mode,

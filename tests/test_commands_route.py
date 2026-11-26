@@ -63,6 +63,7 @@ class _StubChatLoop:
     ) -> None:
         self.harness = harness
         self.calls: list[dict[str, Any]] = []
+        self.compact_calls: list[dict[str, Any]] = []
         self.assistant = assistant or {
             "id": "a1",
             "role": "assistant",
@@ -87,6 +88,25 @@ class _StubChatLoop:
             metadata={"mode": "orchestrate"},
         )
         return dict(self.assistant)
+
+    # Task 3: the built-in /compact dispatches here, never through
+    # run_turn. Recorded the same way; a canned compaction entry.
+    async def run_compact(self, **kwargs: Any) -> dict[str, Any]:
+        self.compact_calls.append(kwargs)
+        return {
+            "id": "canned-compaction",
+            "role": "system",
+            "content": "compacted",
+            "metadata": {
+                "kind": "compaction",
+                "compaction": {
+                    "id": "cmp_canned",
+                    "trigger": "manual",
+                    "focus": kwargs.get("focus"),
+                    "summary": "compacted",
+                },
+            },
+        }
 
     def is_busy(self, session_id: str) -> bool:
         return False
@@ -333,8 +353,8 @@ def test_shadowed_skill_listed_but_the_builtin_wins_the_send(booted) -> None:
         ("skill", False, "shadowed by the built-in /compact"),
     ]
 
-    # The send: the built-in wins, so it dispatches as /compact (501
-    # until Task 3), never the skill.
+    # The send: the built-in wins, so it dispatches as /compact (the
+    # run_compact call — Task 3's marker), never the skill.
     r = client.post(
         f"/api/sessions/{session_id}/messages",
         json={
@@ -343,14 +363,16 @@ def test_shadowed_skill_listed_but_the_builtin_wins_the_send(booted) -> None:
             "command": {"name": "compact", "args": ""},
         },
     )
-    assert r.status_code == 501, r.text
-    assert stub.calls == []
+    assert r.status_code == 200, r.text
+    assert r.json()["compaction"]["metadata"]["kind"] == "compaction"
+    assert stub.calls == [], "compact never runs a normal turn"
+    assert stub.compact_calls == [{"session_id": session_id, "focus": None}]
 
 
-def test_compact_on_engine_session_is_501_until_task_3(booted) -> None:
+def test_compact_on_engine_session_dispatches_to_run_compact(booted) -> None:
     """On an engine session ``compact`` resolves available; the send
-    dispatch lands with Task 3's ``ChatLoop.run_compact`` — until then
-    the route says so (501) and persists nothing."""
+    dispatches to ``ChatLoop.run_compact`` (Task 3): no user message
+    persisted, no normal turn run, the canned entry returned."""
     client, stub, _project_dir, session_id = booted
     before = _messages(client, session_id)
     r = client.post(
@@ -358,12 +380,20 @@ def test_compact_on_engine_session_is_501_until_task_3(booted) -> None:
         json={
             "role": "user",
             "content": "/compact",
-            "command": {"name": "compact", "args": ""},
+            "command": {"name": "compact", "args": "keep decisions"},
         },
     )
-    assert r.status_code == 501, r.text
-    assert "compact not wired yet" in str(r.json()["detail"])
+    assert r.status_code == 200, r.text
+    entry = r.json()["compaction"]
+    assert entry["metadata"]["kind"] == "compaction"
     assert stub.calls == [], "compact never runs a normal turn"
+    assert stub.compact_calls == [
+        {"session_id": session_id, "focus": "keep decisions"}
+    ]
+    # Nothing persisted by the route: the transcript is untouched (the
+    # stub's run_compact — like the real loop — would append its own
+    # entry, but the stub records without persisting, so "unchanged"
+    # pins that the ROUTE added no message of its own).
     assert _messages(client, session_id) == before
 
 

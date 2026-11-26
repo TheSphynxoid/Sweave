@@ -238,7 +238,8 @@ async def test_bind_failure_traced(monkeypatch, tmp_path: Path):
             self.spec = spec
 
         async def send(self, message, on_chunk=None, trace=None,
-                       on_reasoning=None, on_tool=None):
+                       on_reasoning=None, on_tool=None, on_compaction=None,
+                       **kwargs):
             seen.append(message)
             return AgentResult(success=True, output="ok")
 

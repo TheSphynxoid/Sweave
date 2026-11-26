@@ -555,6 +555,7 @@ class SweaveEngineProcess:
         trace_reasoning: bool = False,
         on_reasoning: Callable[[str], Any] | None = None,
         on_tool: Callable[[dict[str, Any]], Any] | None = None,
+        on_compaction: Callable[[dict[str, Any]], Any] | None = None,
     ) -> AgentResult:
         """POST /run and stream native tokens (same shape as opencode send).
 
@@ -569,8 +570,14 @@ class SweaveEngineProcess:
         completed | failed`` SSE (chat transparency): one normalized
         event per transition (see ``sweave.chat.tools.tool_event``);
         sync or async; a raising callback is logged, never fatal.
-        ``trace`` receives the ``tokens_used`` terminal anchor
-        verbatim (tool events arrive with step 2).
+        ``on_compaction`` mirrors them for the phased ``compaction``
+        SSE (slash-commands Task 1): the event dict VERBATIM per
+        phase (the caller maps the wire names). ``message.metadata
+        ["compact"]`` (a dict, ``{focus?}``) forwards into the run
+        body — a compact run sends ``composed_prompt=""`` and ends
+        with no token text, which is SUCCESS here (the compaction
+        activity is the work). ``trace`` receives the ``tokens_used``
+        terminal anchor verbatim (tool events arrive with step 2).
         """
         try:
             session_id = await self._ensure_session()
@@ -685,6 +692,14 @@ class SweaveEngineProcess:
             handoff_id = message.metadata.get("handoff_id")
             if isinstance(handoff_id, str) and handoff_id:
                 body["handoff_id"] = handoff_id
+            # Manual compaction (slash-commands Task 1, additive): the
+            # caller's ``compact`` dict ({focus?}) rides the run body
+            # verbatim — protocol.py validates the shape (focus <= 2000)
+            # and serve.js mirrors it; composed_prompt may then be "".
+            # Only a non-None dict forwards (absent = a normal turn).
+            compact = message.metadata.get("compact")
+            if isinstance(compact, dict):
+                body["compact"] = compact
             try:
                 validate_run_request(body)
             except ValueError as e:
@@ -702,6 +717,11 @@ class SweaveEngineProcess:
             user_message_id: str | None = None
             session_fresh = False
             variant_stripped: str | None = None
+            # A compact run legitimately ends with NO token text (the
+            # compaction events are the work) — empty output is
+            # success when compaction activity was seen (or compact
+            # was sent at all).
+            compaction_seen = isinstance(body.get("compact"), dict)
             try:
                 async with self._client.stream(
                     "POST", "/run", json=body, timeout=turn_timeout + 30.0
@@ -858,6 +878,40 @@ class SweaveEngineProcess:
                                         kind,
                                         trace_err,
                                     )
+                        elif kind == "compaction":
+                            # Visible compaction (slash-commands Task
+                            # 1): phased events, both triggers. The
+                            # event forwards VERBATIM (the caller maps
+                            # the wire names); trace parity with the
+                            # step.boundary group above (minus the
+                            # "event" key, like every traced SSE kind).
+                            if trace is not None:
+                                try:
+                                    trace.append(
+                                        "compaction",
+                                        {
+                                            k: v for k, v in event.items()
+                                            if k != "event"
+                                        },
+                                    )
+                                except Exception as trace_err:  # noqa: BLE001
+                                    logger.warning(
+                                        "SweaveEngineProcess.send: compaction "
+                                        "trace failed: %s",
+                                        trace_err,
+                                    )
+                            compaction_seen = True
+                            if on_compaction is not None:
+                                try:
+                                    result = on_compaction(event)
+                                    if hasattr(result, "__await__"):
+                                        await result
+                                except Exception as cb_err:  # noqa: BLE001
+                                    logger.warning(
+                                        "SweaveEngineProcess.send: "
+                                        "on_compaction callback raised: %s",
+                                        cb_err,
+                                    )
                         elif kind == "error":
                             code = event.get("code", "error")
                             msg = event.get("message", "")
@@ -902,7 +956,7 @@ class SweaveEngineProcess:
                     ),
                 )
             output = "".join(output_parts).strip()
-            if not output:
+            if not output and not compaction_seen:
                 return AgentResult(
                     success=False,
                     output="",
@@ -931,6 +985,73 @@ class SweaveEngineProcess:
 
     async def wait(self) -> AgentResult:
         return AgentResult(success=True, output="")
+
+
+async def dispatch_engine_event(
+    event: dict[str, Any],
+    *,
+    on_chunk: Callable[[str], Any] | None = None,
+    on_reasoning: Callable[[str], Any] | None = None,
+    on_tool: Callable[[dict[str, Any]], Any] | None = None,
+    on_compaction: Callable[[dict[str, Any]], Any] | None = None,
+) -> None:
+    """Fire the callbacks ONE parsed SSE event addresses.
+
+    The sync-or-async contract of :meth:`SweaveEngineProcess.send`
+    (a raising callback is logged, never fatal), split out so the
+    callback half of the dispatch is one function: the real send loop
+    keeps the output-parts bookkeeping inline (token text) and the
+    trace writes per kind, while test doubles replay scripted SSE
+    through here and exercise exactly the contract the real loop
+    implements. Unknown kinds are silent (forward compatibility: an
+    older Python side ignores event names it does not know).
+    """
+    kind = event.get("event")
+    if kind == "token":
+        if on_chunk is not None:
+            try:
+                result = on_chunk(str(event.get("text", "")))
+                if hasattr(result, "__await__"):
+                    await result
+            except Exception as cb_err:  # noqa: BLE001
+                logger.warning(
+                    "dispatch_engine_event: on_chunk callback raised: %s", cb_err
+                )
+    elif kind == "reasoning":
+        if on_reasoning is not None:
+            try:
+                result = on_reasoning(str(event.get("text", "")))
+                if hasattr(result, "__await__"):
+                    await result
+            except Exception as cb_err:  # noqa: BLE001
+                logger.warning(
+                    "dispatch_engine_event: on_reasoning callback raised: %s", cb_err
+                )
+    elif kind in ("tool.started", "tool.updated", "tool.completed", "tool.failed"):
+        if on_tool is not None:
+            from sweave.chat.tools import tool_event
+
+            try:
+                _ev = tool_event(
+                    event.get("callID"), event.get("tool"), event.get("state")
+                )
+                _result = on_tool(_ev)
+                if hasattr(_result, "__await__"):
+                    await _result
+            except Exception as cb_err:  # noqa: BLE001
+                logger.warning(
+                    "dispatch_engine_event: on_tool callback raised: %s", cb_err
+                )
+    elif kind == "compaction":
+        if on_compaction is not None:
+            try:
+                result = on_compaction(event)
+                if hasattr(result, "__await__"):
+                    await result
+            except Exception as cb_err:  # noqa: BLE001
+                logger.warning(
+                    "dispatch_engine_event: on_compaction callback raised: %s", cb_err
+                )
 
 
 def _parse_spec_model(spec_model: str | None) -> dict[str, str] | None:
