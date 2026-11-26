@@ -115,6 +115,17 @@ describe("StatsCosts", () => {
     expect(screen.getByTestId("stats-totals").textContent).not.toContain("$0.0000");
   });
 
+  it("says a total is partial when some turns are unpriced", async () => {
+    const part = summary();
+    part.totals = { ...part.totals, estimated_cost: 2, cost_source: "none", unpriced: true };
+    summaryMock.mockResolvedValue(part);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("stats-totals")).toBeDefined());
+    const text = screen.getByTestId("stats-totals").textContent ?? "";
+    expect(text).toContain("$2.0000");
+    expect(text).toContain("partial: some turns unpriced");
+  });
+
   it("renders the trend hero with in/out lines and a cost-overlay toggle", async () => {
     const s = summary();
     s.by_day = s.by_day.map((d) => ({ ...d, context_input: 1_500_000 }));

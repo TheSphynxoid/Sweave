@@ -71,6 +71,8 @@ export function fmtCost(cell: StatsCell): { value: string; sub?: string } {
       sub: cell.cost_source === "provider" ? "provider-reported" : "free tier rates",
     };
   }
+  // Some turns priced, some not: the sum is a floor, and says so.
+  if (cell.unpriced) return { value: `$${est.toFixed(4)}`, sub: "partial: some turns unpriced" };
   const sub = cell.cost_source === "provider" ? "actual" : "est.";
   return { value: `$${est.toFixed(4)}`, sub };
 }

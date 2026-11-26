@@ -412,11 +412,16 @@ def build_summary(
         if not isinstance(events, list):
             events = []
         toks, priced = _turn_tokens(events)
-        price = _price_turn(priced, model, _meta)
         try:
             activity = fold_run(events)
         except Exception:  # noqa: BLE001
             activity = {}
+        if model == "unspecified" and activity.get("model"):
+            # The record has no model (the review backstop's reviewer
+            # was recorded without one) but the trace's model_used says
+            # what ran: count and price it as that model.
+            model = str(activity["model"])
+        price = _price_turn(priced, model, _meta)
         for tool, calls in (activity.get("tools") or {}).items():
             by_tool[tool] = by_tool.get(tool, 0) + int(calls)
         wall = _wall_seconds(rec)

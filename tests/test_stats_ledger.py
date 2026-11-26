@@ -247,6 +247,27 @@ def test_activity_counters_roll_up_per_cell():
     assert by_agent["backend"]["completed_turns"] == 1
 
 
+def test_record_without_model_uses_the_traced_model():
+    """A record with no model (the review backstop's reviewer, run 2)
+    counts and prices as the model its trace says ran, not as
+    "unspecified" and unpriced."""
+    from sweave.stats.ledger import build_summary
+
+    out = build_summary(
+        [_rec(model=None)],
+        tokens_reader=lambda _d: [
+            {"event": "model_used", "model_wire": "prov/m"},
+            # No cost key: a numeric cost (even 0) is a provider price.
+            {"event": "tokens_used", "input": 1_000_000, "output": 0},
+        ],
+        meta_reader=lambda _m: {"prov/m": {"cost": {"input": 2.0, "output": 1.0}}},
+        days=0,
+    )
+    assert [row["model"] for row in out["by_model"]] == ["prov/m"]
+    assert out["totals"]["estimated_cost"] == 2.0
+    assert out["totals"]["unpriced"] is False
+
+
 def test_ledger_reader_skips_the_reasoning_stream(tmp_path: Path):
     """The default reader keeps every event the fold reads and drops
     the reasoning deltas, the bulk of a long run's trace."""
