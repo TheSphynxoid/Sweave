@@ -2298,6 +2298,12 @@ class ChatLoop:
         # The persisted user message keeps ``user_content`` as typed —
         # the record never stores the expanded body. None = normal turn.
         skill_prompt: str | None = None,
+        # Slash-command record (finding 5): {"name", "args"} for a
+        # skill-command turn, persisted on the user message's metadata
+        # so a rerun (retry or edit-and-resend) can re-expand the same
+        # body through the same registry the route used. None = no
+        # command (a plain message).
+        command: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Run one user turn end-to-end. Returns the assistant message dict.
 
@@ -2399,6 +2405,7 @@ class ChatLoop:
                     requested_mode=mode,
                     operation_id=operation_id,
                     skill_prompt=skill_prompt,
+                    command=command,
                 )
             )
             self._turn_tasks[session_id] = task
@@ -2500,6 +2507,50 @@ class ChatLoop:
                 pass
         except Exception as title_err:  # noqa: BLE001 — never break turns
             logger.warning("ChatLoop: title scheduling failed: %s", title_err)
+
+    def _reexpand_skill_command(
+        self, command: Any, project_dir: Path | None
+    ) -> str | None:
+        """Re-expand a persisted command record into the model's prompt.
+
+        Finding 5: a rerun of a turn started as a skill command must
+        carry the SKILL.md body again (the persisted user message is
+        the typed ``/name args``, which alone would lose it). Resolved
+        through the SAME registry the send route used
+        (``list_commands`` + ``read_skill_body`` — discover_skills
+        roots, never a request path). Only SKILL commands re-expand
+        (the built-in compact is not a turn). None = no record, the
+        command no longer resolves, or the skill vanished — the rerun
+        degrades to the typed text, never fails.
+        """
+        if not isinstance(command, dict):
+            return None
+        name = str(command.get("name") or "").strip()
+        if not name:
+            return None
+        args = command.get("args")
+        args = args if isinstance(args, str) else ""
+        try:
+            from sweave.chat.commands import compose_skill_prompt, list_commands
+            from sweave.chat.context import read_skill_body
+
+            commands = list_commands(
+                project_dir=project_dir, harness=None, turn_active=False
+            )
+            rows = [c for c in commands if c.name == name and c.kind == "skill"]
+            if not rows:
+                return None
+            body = read_skill_body(name, project_dir)
+            if body is None:
+                return None
+            return compose_skill_prompt(name, body, args)
+        except Exception as e:  # noqa: BLE001 — degrade, never fail the rerun
+            logger.warning(
+                "ChatLoop: skill re-expansion failed for /%s (%s); "
+                "rerun sends the typed text",
+                name, e,
+            )
+            return None
 
     async def rerun_turn(
         self,
@@ -2676,6 +2727,20 @@ class ChatLoop:
         self.project_manager.save_messages(session)
 
         delegation_id = f"chat-{uuid.uuid4().hex[:12]}"
+        # Finding 5: a skill command's record lives on the message that
+        # started the turn. A retry reads it off the target; an edit
+        # CARRIES it onto the new revision row (so a later rerun of the
+        # revision still re-expands) and re-expands from the SAME
+        # record — the args come from the metadata, never re-parsed
+        # from the edited text. A missing/unresolvable record degrades
+        # to today's behavior (the typed text alone).
+        rerun_command = (target.metadata or {}).get("command")
+        rerun_skill_prompt = self._reexpand_skill_command(
+            rerun_command,
+            self.project_dir_resolver(session.project_name),
+        )
+        if edited and rerun_command is not None:
+            rerun_user_msg.metadata["command"] = rerun_command
         try:
             task = asyncio.create_task(
                 self._turn_owner_runner(
@@ -2694,6 +2759,7 @@ class ChatLoop:
                     },
                     requested_mode=rerun_mode,
                     operation_id=operation_id,
+                    skill_prompt=rerun_skill_prompt,
                 )
             )
             self._turn_tasks[session_id] = task
@@ -2719,6 +2785,7 @@ class ChatLoop:
         requested_mode: str | None = None,
         operation_id: str | None = None,
         skill_prompt: str | None = None,
+        command: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """The turn task: lock + register + body + crash cleanup.
 
@@ -2776,6 +2843,7 @@ class ChatLoop:
                     rerun_info=rerun_info,
                     requested_mode=requested_mode,
                     skill_prompt=skill_prompt,
+                    command=command,
                 )
                 await _capture_after()
                 if operation_id is not None:
@@ -3855,6 +3923,11 @@ class ChatLoop:
         rerun_info: dict[str, Any] | None = None,
         requested_mode: str | None = None,
         skill_prompt: str | None = None,  # see run_turn
+        # Slash-command record (finding 5): persisted on a FRESH turn's
+        # user message metadata so a rerun re-expands the body. A rerun
+        # consumes the record (rerun_turn re-expands it itself) — never
+        # re-persisted from here.
+        command: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
             # 1) Persist the user message (fresh turns only; reruns
             # reuse the existing row and must NOT re-emit it — the UI
@@ -3871,7 +3944,18 @@ class ChatLoop:
                     session_id,
                     role="user",
                     content=user_content,
-                    metadata={"mode": mode, "turn_id": delegation_id},
+                    metadata={
+                        "mode": mode,
+                        "turn_id": delegation_id,
+                        # Finding 5: the command record lets a rerun
+                        # re-expand the skill body (the typed text
+                        # alone lost it).
+                        **(
+                            {"command": dict(command)}
+                            if isinstance(command, dict) and command.get("name")
+                            else {}
+                        ),
+                    },
                 )
                 await self._emit(
                     "message.added",

@@ -1138,6 +1138,154 @@ async def test_edit_transcript_reference_uses_only_the_live_thread(tmp_path: Pat
 
 
 # ---------------------------------------------------------------------------
+# Skill-command reruns keep the body (slash-commands finding 5)
+# ---------------------------------------------------------------------------
+
+
+REVIEW_DIFF_BODY = (
+    "Review the staged diff.\n\n"
+    "1. Read the diff.\n"
+    "2. Report blocking findings."
+)
+
+
+def _seed_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Seed the ``review-diff`` skill in the session's project and pin
+    the package skills root (the test_commands fixtures' shape, inline:
+    the builder's project dir resolver points at tmp_path)."""
+    from sweave.chat import context as context_mod
+
+    skills_dir = tmp_path / "skills" / "review-diff"
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    (skills_dir / "SKILL.md").write_text(
+        "---\nname: review-diff\ndescription: Review the diff.\n---\n\n"
+        + REVIEW_DIFF_BODY,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(context_mod, "PACKAGE_SKILLS_DIR", tmp_path / "package")
+    return tmp_path
+
+
+def _recording_chat_loop(chat: Any) -> list[str]:
+    """Wrap the runtime's _send_message to capture the composed body."""
+    sent_bodies: list[str] = []
+    orig_send = chat.runtime._send_message
+
+    async def _recording_send(self, body=None, trace=None, **kwargs):
+        parts = (body or {}).get("parts", [{}])
+        sent_bodies.append(str(parts[0].get("text", "")))
+        return await orig_send(body=body, trace=trace, **kwargs)
+
+    chat.runtime._send_message = _recording_send  # type: ignore[assignment]
+    return sent_bodies
+
+
+@pytest.mark.asyncio
+async def test_skill_command_turn_persists_command_metadata_and_rerun_keeps_the_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Finding 5: a rerun (retry) of a turn started as a skill command
+    sends the skill body again. The fresh turn persists the command
+    record on the user message's metadata; the retry re-expands it
+    through the same registry the route used."""
+    _seed_skill(tmp_path, monkeypatch)
+    pm = ProjectManager(base_path=tmp_path / "projects")
+    session = _new_session(pm, tmp_path)
+    chat = _build_chat_loop(pm=pm, send_responses=["first", "second"])
+    sent_bodies = _recording_chat_loop(chat)
+
+    from sweave.chat.commands import compose_skill_prompt
+
+    skill_prompt = compose_skill_prompt("review-diff", REVIEW_DIFF_BODY, "src/")
+    await chat.run_turn(
+        session_id=session.id,
+        user_content="/review-diff src/",
+        skill_prompt=skill_prompt,
+        command={"name": "review-diff", "args": "src/"},
+    )
+    loaded = pm.get_session(session.id)
+    # The command record rides the user message's metadata (the same
+    # dict that carries mode + turn_id).
+    assert loaded.messages[0].metadata["command"] == {
+        "name": "review-diff",
+        "args": "src/",
+    }
+    assert REVIEW_DIFF_BODY in sent_bodies[0]
+
+    # Retry: the recomposed prompt carries the BODY again (today it
+    # recomposes from the typed '/review-diff src/' alone).
+    user_id = loaded.messages[0].id
+    await chat.rerun_turn(session_id=session.id, from_message_id=user_id)
+    assert len(sent_bodies) == 2
+    assert REVIEW_DIFF_BODY in sent_bodies[1], (
+        "a retry of a skill-command turn must re-expand the skill body"
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_resend_of_a_skill_command_still_carries_the_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An edit-and-resend keeps the edited text as the user_content
+    (the transcript shows what the user typed) but STILL expands the
+    original command's body for the model prompt."""
+    _seed_skill(tmp_path, monkeypatch)
+    pm = ProjectManager(base_path=tmp_path / "projects")
+    session = _new_session(pm, tmp_path)
+    chat = _build_chat_loop(pm=pm, send_responses=["first", "second"])
+    sent_bodies = _recording_chat_loop(chat)
+
+    from sweave.chat.commands import compose_skill_prompt
+
+    skill_prompt = compose_skill_prompt("review-diff", REVIEW_DIFF_BODY, "src/")
+    await chat.run_turn(
+        session_id=session.id,
+        user_content="/review-diff src/",
+        skill_prompt=skill_prompt,
+        command={"name": "review-diff", "args": "src/"},
+    )
+    user_id = pm.get_session(session.id).messages[0].id
+    await chat.rerun_turn(
+        session_id=session.id,
+        from_message_id=user_id,
+        content="/review-diff src/ edited",
+    )
+    loaded = pm.get_session(session.id)
+    revision = loaded.messages[2]
+    assert revision.role == "user"
+    assert revision.content == "/review-diff src/ edited"
+    # The edited text is what the transcript shows; the args in the
+    # prompt come from the stored command metadata (never re-parsed
+    # out of the edited text).
+    assert revision.metadata["command"] == {"name": "review-diff", "args": "src/"}
+    assert len(sent_bodies) == 2
+    assert REVIEW_DIFF_BODY in sent_bodies[1]
+    assert skill_prompt in sent_bodies[1], (
+        "the re-expanded prompt is the ORIGINAL command's composition "
+        "(args from the metadata), not the edited text"
+    )
+
+
+@pytest.mark.asyncio
+async def test_rerun_of_a_turn_without_command_metadata_degrades_to_plain_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A missing/unresolvable command record degrades to today's
+    behavior (recompose from the typed text), never fails the rerun."""
+    _seed_skill(tmp_path, monkeypatch)
+    pm = ProjectManager(base_path=tmp_path / "projects")
+    session = _new_session(pm, tmp_path)
+    chat = _build_chat_loop(pm=pm, send_responses=["first", "second"])
+    sent_bodies = _recording_chat_loop(chat)
+
+    await chat.run_turn(session_id=session.id, user_content="/review-diff src/")
+    user_id = pm.get_session(session.id).messages[0].id
+    await chat.rerun_turn(session_id=session.id, from_message_id=user_id)
+    assert len(sent_bodies) == 2
+    assert REVIEW_DIFF_BODY not in sent_bodies[1]
+
+
+# ---------------------------------------------------------------------------
 # Rejections + children
 # ---------------------------------------------------------------------------
 

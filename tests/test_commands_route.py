@@ -236,7 +236,9 @@ def test_commands_route_marks_compact_unavailable_off_engine(booted) -> None:
 def test_skill_command_persists_typed_text_and_sends_the_body(booted) -> None:
     """``/review-diff src/`` as a command: the transcript keeps exactly
     what the user typed; the prompt the runner receives starts with the
-    skill header and carries the SKILL.md body."""
+    skill header and carries the SKILL.md body; the command record
+    rides to the loop (finding 5: it lands on the user message's
+    metadata so a rerun re-expands the body)."""
     client, stub, _project_dir, session_id = booted
     r = client.post(
         f"/api/sessions/{session_id}/messages",
@@ -260,6 +262,7 @@ def test_skill_command_persists_typed_text_and_sends_the_body(booted) -> None:
     assert skill_prompt.startswith("[skill /review-diff]")
     assert REVIEW_DIFF_BODY in skill_prompt
     assert skill_prompt.endswith("\n\nsrc/")
+    assert kwargs["command"] == {"name": "review-diff", "args": "src/"}
 
 
 def test_skill_command_without_args_omits_the_args_line(booted) -> None:
@@ -411,6 +414,7 @@ def test_command_without_command_field_sends_as_plain_text(booted) -> None:
     kwargs = stub.calls[0]
     assert kwargs["user_content"] == "/usr/bin/env python fails"
     assert "skill_prompt" not in kwargs
+    assert "command" not in kwargs, "a plain message carries no command record"
     messages = _messages(client, session_id)
     user_rows = [m for m in messages if m["role"] == "user"]
     assert user_rows[0]["content"] == "/usr/bin/env python fails"
