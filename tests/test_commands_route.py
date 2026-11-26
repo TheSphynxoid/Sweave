@@ -400,6 +400,28 @@ def test_compact_on_engine_session_dispatches_to_run_compact(booted) -> None:
     assert _messages(client, session_id) == before
 
 
+def test_compact_focus_over_the_cap_is_400_before_any_run(booted) -> None:
+    """The focus cap (protocol.COMPACT_FOCUS_MAX) is a 400 at the route,
+    not a run that fails at the engine after the route answered 200
+    (run-2 review, non-blocking 1)."""
+    from sweave.engine.protocol import COMPACT_FOCUS_MAX
+
+    client, stub, _project_dir, session_id = booted
+    before = _messages(client, session_id)
+    r = client.post(
+        f"/api/sessions/{session_id}/messages",
+        json={
+            "role": "user",
+            "content": "/compact",
+            "command": {"name": "compact", "args": "x" * (COMPACT_FOCUS_MAX + 1)},
+        },
+    )
+    assert r.status_code == 400, r.text
+    assert str(COMPACT_FOCUS_MAX) in r.text
+    assert stub.compact_calls == [] and stub.calls == []
+    assert _messages(client, session_id) == before
+
+
 def test_command_without_command_field_sends_as_plain_text(booted) -> None:
     """A ``/``-prefixed message with NO command field is a normal
     message (Review Focus 1): the route must not second-guess the

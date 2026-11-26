@@ -699,7 +699,15 @@ def _resolve_command_kwargs(
     if resolved.kind == "builtin":
         # Built-ins dispatch outside the turn pipeline. Only /compact
         # ships today: the compact-only engine run, no user message
-        # persisted (Task 3).
+        # persisted (Task 3). The focus cap is checked here, not only
+        # at the engine boundary, so an oversized focus is a 400 and not
+        # a run that fails after the route already answered.
+        from sweave.engine.protocol import COMPACT_FOCUS_MAX
+
+        if len(args) > COMPACT_FOCUS_MAX:
+            raise HTTPException(
+                400, f"/compact focus is limited to {COMPACT_FOCUS_MAX} characters"
+            )
         return {"_compact_dispatch": True, "focus": args}
     # A skill: the transcript keeps what the user typed; only the
     # prompt the model sees carries the SKILL.md body, read through

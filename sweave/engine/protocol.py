@@ -179,6 +179,11 @@ RUN_REQUEST_REQUIRED: tuple[str, ...] = (
 #:   the default (none): the removed 150/300 values stopped healthy
 #:   turns in the Step 3, B2 and A4 dogfood runs; health is the
 #:   guards' job, not a total's.
+#: The longest ``compact.focus`` a run accepts. One owner: the run
+#: validator below and the messages route (which answers 400 before
+#: any run starts) both read it.
+COMPACT_FOCUS_MAX = 2000
+
 RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "delegation_id",
     "role",
@@ -326,8 +331,12 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(compact, dict):
             raise ValueError("bad:compact (must be an object when present)")
         focus = compact.get("focus")
-        if focus is not None and (not isinstance(focus, str) or len(focus) > 2000):
-            raise ValueError("bad:compact (focus must be a string <= 2000 chars when present)")
+        if focus is not None and (
+            not isinstance(focus, str) or len(focus) > COMPACT_FOCUS_MAX
+        ):
+            raise ValueError(
+                f"bad:compact (focus must be a string <= {COMPACT_FOCUS_MAX} chars when present)"
+            )
     return body
 
 

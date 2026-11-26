@@ -41,10 +41,15 @@ COMPACT_FOCUS = "keep decisions"
 
 def _compaction_phases(*, trigger: str = "manual", focus: str | None = None,
                       skipped: str | None = None) -> list[dict[str, Any]]:
-    """The phased ``compaction`` SSE events a run emits (Task 1's wire)."""
+    """The phased ``compaction`` SSE events a run emits (Task 1's wire).
+
+    Exactly the engine's shapes: ``skipped`` carries NO ``id``
+    (sweave-engine/src/loop.js emits ``{event, phase, reason}`` — nothing
+    began, so nothing was numbered). The run-2 reviewer caught an
+    earlier fake that invented one, which hid a skip persisting nothing.
+    """
     if skipped is not None:
-        return [{"event": "compaction", "phase": "skipped", "id": COMP_ID,
-                 "reason": skipped}]
+        return [{"event": "compaction", "phase": "skipped", "reason": skipped}]
     phases: list[dict[str, Any]] = [
         {"event": "compaction", "phase": "started", "id": COMP_ID, "trigger": trigger},
     ]
@@ -185,6 +190,9 @@ def compact_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     manual path with the default focus, ``env["run_turn"]`` a normal
     turn. ``seen`` collects every EngineMessage the fake process got.
     """
+    # The engine-backed suites pin the mock flag: SWEAVE_MOCK_OPENCODE=1
+    # pins harness resolution to opencode and these tests could not pass.
+    monkeypatch.delenv("SWEAVE_MOCK_OPENCODE", raising=False)
     seen: list[Message] = []
     state: dict[str, Any] = {"phases": _compaction_phases(focus=COMPACT_FOCUS),
                              "with_text": False}
@@ -335,6 +343,53 @@ async def test_compact_on_a_fresh_session_is_skipped(compact_env) -> None:
     assert entry["metadata"]["kind"] == "compaction"
     assert entry["metadata"]["compaction"]["skipped_reason"] == "nothing to compact"
     assert entry["content"] == "compaction skipped: nothing to compact"
+    # The engine sent no id; the entry and the WS event share a minted one.
+    comp_id = entry["metadata"]["compaction"]["id"]
+    assert comp_id.startswith("skip-")
+    skipped = [d for e, d in env["bus"].events if e == "chat.compaction"]
+    assert [(d["phase"], d["compaction_id"]) for d in skipped] == [("skipped", comp_id)]
+    loaded = env["pm"].get_session(env["session"].id)
+    assert loaded.messages[-1].metadata["kind"] == "compaction"
+
+
+async def _settled_compact_record(env: dict[str, Any]) -> Any:
+    store = await env["chat"].delegation_stores.for_project(env["tmp_path"])
+    records = [d for d in store.list() if d.delegation_id.startswith("compact-")]
+    assert len(records) == 1
+    return records[0]
+
+
+@pytest.mark.asyncio
+async def test_compact_with_no_compaction_event_fails(compact_env) -> None:
+    """A run that streams no done/skipped is not a compaction anyone can
+    see: it raises and the record fails, instead of answering success
+    with an empty entry (run-2 review, non-blocking 2)."""
+    env = compact_env
+    env["set_phases"]([])
+    before = len(env["pm"].get_session(env["session"].id).messages)
+    with pytest.raises(RuntimeError, match="no compaction event"):
+        await env["run_compact"]()
+    assert len(env["pm"].get_session(env["session"].id).messages) == before
+    record = await _settled_compact_record(env)
+    assert record.status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_compact_engine_failure_fails_the_record(compact_env, monkeypatch) -> None:
+    """The runtime reports an engine failure as a ``[chat error: ...]``
+    string, not an exception: the record must fail and the call raise
+    (run-2 review, non-blocking 1 — it used to settle done with {})."""
+    env = compact_env
+
+    async def failing_run(**kwargs: Any) -> str:
+        return "[chat error: engine bad_request: bad:compact]"
+
+    monkeypatch.setattr(env["chat"].runtime, "run", failing_run)
+    with pytest.raises(RuntimeError, match="bad_request"):
+        await env["run_compact"]()
+    record = await _settled_compact_record(env)
+    assert record.status == "failed"
+    assert "bad_request" in (record.error or "")
 
 
 @pytest.mark.asyncio

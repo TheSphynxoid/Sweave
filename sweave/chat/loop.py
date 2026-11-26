@@ -1947,6 +1947,12 @@ class ChatLoop:
         async def _on_event(event: dict[str, Any]) -> None:
             comp_id = str(event.get("id") or "")
             phase = str(event.get("phase") or "")
+            if phase == "skipped" and not comp_id:
+                # The engine's ``skipped`` carries no id (nothing began,
+                # so nothing was numbered: loop.js and the plan's
+                # Interface agree). The entry still needs one; a skip
+                # is terminal by its phase, never by having an id.
+                comp_id = f"skip-{uuid.uuid4().hex[:12]}"
             payload: dict[str, Any] = {
                 "session_id": session_id,
                 "compaction_id": comp_id,
@@ -2206,10 +2212,22 @@ class ChatLoop:
             # kill the run (the entry must land whatever the client
             # does).
             try:
-                await asyncio.wait_for(
+                output = await asyncio.wait_for(
                     asyncio.shield(_run()), timeout=turn_scope["timeout"]
                 )
                 final_status, error = "done", None
+                if isinstance(output, str) and output.strip().startswith("[chat error:"):
+                    # The runtime reports an engine failure (a refused
+                    # run, a provider error) as a chat-error string, not
+                    # an exception: the record must fail, not settle done.
+                    final_status, error = "failed", output.strip()
+                elif not (getattr(on_compaction, "last", None) or {}).get("compaction_id"):
+                    # A finished run that streamed no done/skipped is
+                    # not a compaction anyone can see: fail it instead
+                    # of answering success with an empty entry.
+                    final_status, error = "failed", (
+                        "[chat error: compact run ended with no compaction event]"
+                    )
             except asyncio.CancelledError:
                 await self._close_compaction_coalescers(on_compaction)
                 final_status, error = "failed", "cancelled"
@@ -2259,17 +2277,7 @@ class ChatLoop:
             # record's fields; the entry persists once, here (the
             # shared writer with the automatic path).
             terminal = getattr(on_compaction, "last", {}) or {}
-            comp_id = terminal.get("compaction_id")
-            if not comp_id:
-                # The run settled without a terminal compaction phase
-                # (an engine that never streamed the events): nothing
-                # honest to record — the transcript stays untouched.
-                logger.warning(
-                    "ChatLoop: compact run %s ended with no compaction "
-                    "event; nothing persisted",
-                    delegation_id,
-                )
-                return {}
+            comp_id = terminal["compaction_id"]  # checked before the settle
             thinking_by_id = getattr(on_compaction, "thinking_by_id", {})
             return await self._persist_compaction_entry(
                 session_id=session_id,
@@ -2721,26 +2729,27 @@ class ChatLoop:
         history_rewrite = await self._rewrite_superseded_history(
             session=session, from_index=idx
         )
-        # History rewrite path: the supersede flags mutated already-
-        # persisted rows, so the log needs a full rewrite (rare) plus
-        # the meta bump save_messages carries.
-        self.project_manager.save_messages(session)
-
-        delegation_id = f"chat-{uuid.uuid4().hex[:12]}"
         # Finding 5: a skill command's record lives on the message that
         # started the turn. A retry reads it off the target; an edit
         # CARRIES it onto the new revision row (so a later rerun of the
         # revision still re-expands) and re-expands from the SAME
         # record — the args come from the metadata, never re-parsed
         # from the edited text. A missing/unresolvable record degrades
-        # to today's behavior (the typed text alone).
+        # to today's behavior (the typed text alone). Carried BEFORE
+        # the save below, so the row on disk has it from the start.
         rerun_command = (target.metadata or {}).get("command")
+        if edited and rerun_command is not None:
+            rerun_user_msg.metadata["command"] = rerun_command
+        # History rewrite path: the supersede flags mutated already-
+        # persisted rows, so the log needs a full rewrite (rare) plus
+        # the meta bump save_messages carries.
+        self.project_manager.save_messages(session)
+
+        delegation_id = f"chat-{uuid.uuid4().hex[:12]}"
         rerun_skill_prompt = self._reexpand_skill_command(
             rerun_command,
             self.project_dir_resolver(session.project_name),
         )
-        if edited and rerun_command is not None:
-            rerun_user_msg.metadata["command"] = rerun_command
         try:
             task = asyncio.create_task(
                 self._turn_owner_runner(
