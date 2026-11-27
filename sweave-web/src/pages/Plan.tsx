@@ -11,7 +11,8 @@
  *
  * Layout (UI pass 2026-11-27): columns that hold cards share the width,
  * empty ones shrink to a narrow lane, and below `md` the board scrolls
- * sideways one column at a time instead of stacking five tall lists.
+ * sideways one column at a time (empty ones skipped) instead of
+ * stacking five tall lists.
  *
  * Trace ``todo`` parts are deliberately NOT a source here: a
  * full-corpus scan (2026-09-11) found zero across 6,396 traces.
@@ -163,8 +164,9 @@ export function PlanPage() {
                 aria-label={`${col.status} (${col.items.length})`}
                 className={cn(
                   "snap-start space-y-2 rounded-lg border border-border bg-card/40 p-2",
+                  // On a phone an empty column is only a scroll stop.
                   empty
-                    ? "w-40 shrink-0 md:w-32"
+                    ? "hidden md:block md:w-32 md:shrink-0"
                     : "w-[85vw] max-w-sm shrink-0 md:w-auto md:max-w-none md:min-w-0 md:flex-1",
                 )}
               >
