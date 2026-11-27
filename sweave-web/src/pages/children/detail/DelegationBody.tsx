@@ -108,7 +108,11 @@ export function DelegationBody({
               <ArrowLeft size={16} />
             </button>
           )}
-          <h2 className="min-w-0 flex-1 text-base font-semibold leading-snug" data-testid="detail-title">
+          <h2
+            className="line-clamp-2 min-w-0 flex-1 text-base font-semibold leading-snug"
+            data-testid="detail-title"
+            title={d ? taskTitle(d.task, 2000) : undefined}
+          >
             {d ? taskTitle(d.task, 200) || "(no task text)" : record.isError ? "Delegation not found" : "Loading…"}
           </h2>
           {onClose && (

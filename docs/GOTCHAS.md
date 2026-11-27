@@ -1375,6 +1375,18 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
     the edit-reconcile test in `runtime.test.ts` (duplicate text
     fails the gate).
 
+8. **A naive ISO stamp is read as the browser's local time**
+   (2026-11-27). The server writes record times as naive
+   server-local ISO (`2026-11-26T01:23:35`); `Date.parse` treats a
+   string without an offset as the *browser's* zone. With the box
+   on UTC and a laptop one hour east, the stats page said
+   "computed 59m ago" for a fresh summary. The summary stamp now
+   carries its offset (`build_summary`); delegation records do not
+   (changing `Delegation.to_dict` touches every Python comparison
+   that parses them back), so relative times and live run timers
+   are off by the zone difference when browser and server differ.
+   New payload stamps: emit `.astimezone().isoformat()`.
+
 ## Opencode harness & wire protocol
 
 1. **The mock must match the real v2 wire** (R4.0, 2026-09-05). The

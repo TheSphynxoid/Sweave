@@ -40,6 +40,18 @@ stamp + stats), then the rest of `docs/CONCURRENT_TOOLS_PLAN.md`
 the hardening plan. Security
 register: `docs/SECURITY_PLAN.md`.
 
+### UI/UX pass (2026-11-27)
+Stats (readable numbers and costs, the summary stamp carries its UTC
+offset, the trend spans the window), Plan (a "Needs attention" filter
+instead of a second list, columns that fit their cards, phone layout),
+the sidebar as a drawer below `md`, gzip for responses over 1 KB, and
+the Children redesign: a split view at `/children/:id` over one detail
+surface (`DelegationBody`), with the detail payload slimmed from up to
+6.8 MB to under 1 MB and tool outputs fetched per call. Known follow-up:
+record timestamps are naive server-local ISO, so a browser in another
+time zone shows relative times off by the offset (the summary stamp is
+fixed; records are not — changing `to_dict` touches every comparison).
+
 ### What Works (Verified - focused gates)
 - ✅ **B2 permissions: folder-scoped always-allow with the guard
   (an invariant) + the per-project breadth limit, per-delegation
