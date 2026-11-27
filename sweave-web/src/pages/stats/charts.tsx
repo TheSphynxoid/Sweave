@@ -22,7 +22,6 @@ import {
   Bar,
   CartesianGrid,
   ComposedChart,
-  Legend,
   Line,
   Scatter,
   Tooltip,
@@ -35,6 +34,8 @@ import {
   costOf,
   fmt,
   fmtCost,
+  fmtUsd,
+  shortModel,
   fmtTok,
   useMeasuredWidth,
   useReducedMotion,
@@ -69,6 +70,22 @@ const tooltipItemStyle = { color: "var(--color-popover-foreground)" };
 // =====================================================================
 // Trend hero
 // =====================================================================
+type DayRow = { day: string } & StatsCell;
+
+/** Rows sorted by day, with an all-zero row for each missing day in between. */
+export function fillDays(rows: DayRow[]): DayRow[] {
+  const sorted = [...rows].sort((a, b) => a.day.localeCompare(b.day));
+  if (sorted.length < 2) return sorted;
+  const byDay = new Map(sorted.map((r) => [r.day, r]));
+  const out: DayRow[] = [];
+  const end = Date.parse(`${sorted[sorted.length - 1].day}T00:00:00Z`);
+  for (let t = Date.parse(`${sorted[0].day}T00:00:00Z`); t <= end && out.length < 400; t += 86_400_000) {
+    const day = new Date(t).toISOString().slice(0, 10);
+    out.push(byDay.get(day) ?? ({ day, turns: 0, failed: 0, input: 0, output: 0, estimated_cost: 0, unpriced: false } as DayRow));
+  }
+  return out;
+}
+
 export function TrendHero({ rows }: { rows: Array<{ day: string } & StatsCell> }) {
   const [ref, width] = useMeasuredWidth(Math.min(720, typeof window !== "undefined" ? window.innerWidth - 64 : 720));
   const reduced = useReducedMotion();
@@ -76,7 +93,9 @@ export function TrendHero({ rows }: { rows: Array<{ day: string } & StatsCell> }
 
   if (rows.length === 0) return null;
 
-  const data = rows.map((r) => ({
+  // The ledger only has rows for days with turns; fill the quiet days
+  // between first and last with zeros so the x axis is real time.
+  const data = fillDays(rows).map((r) => ({
     day: r.day,
     label: r.day.slice(5), // MM-DD
     input: r.input ?? 0,
@@ -89,6 +108,8 @@ export function TrendHero({ rows }: { rows: Array<{ day: string } & StatsCell> }
   const costMax = Math.max(0, ...data.map((d) => d.cost));
   const showCost = costOverlay && costMax > 0;
   const height = 220;
+  // A line through two points says little; dots show where the data is.
+  const dot = data.length <= 7 ? { r: 3 } : false;
 
   return (
     <section data-testid="stats-sparkline" aria-label="Per-day usage trend" className="space-y-2">
@@ -145,7 +166,7 @@ export function TrendHero({ rows }: { rows: Array<{ day: string } & StatsCell> }
               name="In"
               stroke={C.primary}
               strokeWidth={2}
-              dot={false}
+              dot={dot}
               isAnimationActive={!reduced}
             />
             <Line
@@ -155,7 +176,7 @@ export function TrendHero({ rows }: { rows: Array<{ day: string } & StatsCell> }
               name="Out"
               stroke={C.info}
               strokeWidth={2}
-              dot={false}
+              dot={dot}
               isAnimationActive={!reduced}
             />
             <Scatter
@@ -172,15 +193,10 @@ export function TrendHero({ rows }: { rows: Array<{ day: string } & StatsCell> }
               itemStyle={tooltipItemStyle}
               formatter={(value, name) => {
                 const v = Number(value ?? 0);
-                if (name === "Est. cost") return [`${v.toFixed(4)}`, name];
+                if (name === "Est. cost") return [fmtUsd(v), name];
                 return [fmtTok(v), name];
               }}
               labelFormatter={(l) => `Day ${l}`}
-            />
-            <Legend
-              wrapperStyle={{ fontSize: 10 }}
-              iconSize={10}
-              formatter={(v) => <span className="text-muted-foreground">{v}</span>}
             />
           </ComposedChart>
         </div>
@@ -227,7 +243,7 @@ export function ModelBars({ rows }: { rows: Array<{ model: string } & StatsCell>
             const tok = Math.max(r.input ?? 0, r.output ?? 0);
             const w = Math.max(2, (tok / maxTok) * (barW - 6));
             const full = r.model;
-            const label = full.length > 20 ? `${full.slice(0, 19)}…` : full;
+            const label = shortModel(full);
             const cost = fmtCost(r);
             return (
               <g key={r.model}>
@@ -239,7 +255,7 @@ export function ModelBars({ rows }: { rows: Array<{ model: string } & StatsCell>
                 <rect x={labelW} y={y + 4} width={w} height={rowH - 12} rx={3} className="fill-primary/80">
                   <title>{`${full}: ${fmtTok(tok)} billed tokens`}</title>
                 </rect>
-                <text x={labelW + barW} y={y + rowH / 2 + 3} textAnchor="end" fontSize={9} className="fill-muted-foreground tabular-nums">
+                <text x={labelW + barW + valW} y={y + rowH / 2 + 3} textAnchor="end" fontSize={9} className="fill-muted-foreground tabular-nums">
                   {fmtTok(tok)}
                 </text>
               </g>

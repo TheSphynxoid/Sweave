@@ -85,17 +85,17 @@ describe("StatsCosts", () => {
     const day = await screen.findByTestId("stats-by-day");
     day.querySelector("button")!.click();
     expect(day.textContent).toContain("Est. cost");
-    // Priced day renders $1.0000; unpriced day renders "unpriced", never $0.
-    expect(day.textContent).toContain("$1.0000");
+    // Priced day renders $1.00; unpriced day renders "unpriced", never $0.
+    expect(day.textContent).toContain("$1.00");
     expect(day.textContent).toContain("unpriced");
-    expect(day.textContent).not.toContain("$0.0000");
+    expect(day.textContent).not.toContain("$0");
   });
 
   it("shows the totals Est. cost card (priced)", async () => {
     summaryMock.mockResolvedValue(summary());
     renderPage();
     await waitFor(() => expect(screen.getByTestId("stats-totals")).toBeDefined());
-    expect(screen.getByTestId("stats-totals").textContent).toContain("$2.0000");
+    expect(screen.getByTestId("stats-totals").textContent).toContain("$2.00");
   });
 
   it("shows Free when the estimate is explicit-zero", async () => {
@@ -112,7 +112,7 @@ describe("StatsCosts", () => {
     summaryMock.mockResolvedValue(unp);
     renderPage();
     await waitFor(() => expect(screen.getByTestId("stats-totals").textContent).toContain("unpriced"));
-    expect(screen.getByTestId("stats-totals").textContent).not.toContain("$0.0000");
+    expect(screen.getByTestId("stats-totals").textContent).not.toContain("$0");
   });
 
   it("says a total is partial when some turns are unpriced", async () => {
@@ -122,7 +122,7 @@ describe("StatsCosts", () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("stats-totals")).toBeDefined());
     const text = screen.getByTestId("stats-totals").textContent ?? "";
-    expect(text).toContain("$2.0000");
+    expect(text).toContain("$2.00");
     expect(text).toContain("partial: some turns unpriced");
   });
 
@@ -195,7 +195,7 @@ describe("StatsCosts", () => {
     renderPage();
     const hero = await screen.findByTestId("stats-sparkline");
     expect(hero.querySelector("svg")).not.toBeNull();
-    // Exactly one in + one out line path (single day, no divide-by-zero).
-    expect(hero.querySelectorAll("path").length).toBeGreaterThanOrEqual(2);
+    // One in + one out point, drawn as dots (single day, no divide-by-zero).
+    expect(hero.querySelectorAll("circle").length).toBeGreaterThanOrEqual(2);
   });
 });

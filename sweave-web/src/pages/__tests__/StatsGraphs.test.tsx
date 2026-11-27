@@ -118,7 +118,8 @@ describe("StatsGraphs", () => {
     summaryMock.mockResolvedValue(one);
     renderPage();
     const hero = await screen.findByTestId("stats-sparkline");
-    expect(hero.querySelectorAll("path").length).toBeGreaterThanOrEqual(2);
+    // One point draws no line segment; the in and out series show it as dots.
+    expect(hero.querySelectorAll("circle").length).toBeGreaterThanOrEqual(2);
   });
 
   it("context hint renders the peak-vs-billed callout copy", async () => {

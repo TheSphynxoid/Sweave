@@ -26,7 +26,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity } from "lucide-react";
 import { api } from "@/api/client";
 import { useWS } from "@/context/WSProvider";
-import { cn, fmt, fmtCost, fmtDuration, pct, relativeComputedAt } from "./stats/primitives";
+import { cn, fmt, fmtCost, fmtDuration, fmtTok, pct, relativeComputedAt } from "./stats/primitives";
 import {
   ContextHint,
   DayComposition,
@@ -117,16 +117,23 @@ function tokenCards(t: StatsSummary["totals"]): Card[] {
   const failed = t.turns > 0 ? `${((100 * t.failed) / t.turns).toFixed(1)}% failed` : undefined;
   return [
     { label: "Turns", value: fmt(t.turns), sub: failed },
-    { label: "Input tokens", value: fmt(t.input), sub: "billed across steps" },
-    { label: "Peak context", value: fmt(t.context_input ?? 0), sub: "largest live context" },
+    { label: "Input tokens", value: fmtTok(t.input), sub: "billed across steps", title: fmt(t.input) },
+    {
+      label: "Peak context",
+      value: fmtTok(t.context_input ?? 0),
+      sub: "largest live context",
+      title: fmt(t.context_input ?? 0),
+    },
     {
       label: "Output tokens",
-      value: fmt(t.output),
-      sub: t.reasoning > 0 ? `${fmt(t.reasoning)} reasoning` : undefined,
+      value: fmtTok(t.output),
+      sub: t.reasoning > 0 ? `${fmtTok(t.reasoning)} reasoning` : undefined,
+      title: fmt(t.output),
     },
     {
       label: "Cache read",
-      value: fmt(t.cache_read),
+      value: fmtTok(t.cache_read),
+      title: fmt(t.cache_read),
       sub: pct(t.cache_read, t.input) ? `${pct(t.cache_read, t.input)} of input` : undefined,
     },
     { label: "Est. cost", value: cost.value, sub: cost.sub },
@@ -277,7 +284,7 @@ export function StatsPage() {
             className="rounded-md border border-border/60 bg-muted/40 px-2.5 py-1 text-[11px] tabular-nums text-muted-foreground"
             title={new Date(data.generated_at).toLocaleString()}
           >
-            Last {data.window_days} days · computed {relativeComputedAt(data.generated_at)} ago
+            Last {data.window_days} days · computed {relativeComputedAt(data.generated_at)}
           </span>
         </div>
       </header>

@@ -55,6 +55,31 @@ export function pct(part: number, whole: number): string | undefined {
 export const EST_NONE = "unpriced";
 
 /**
+ * Dollars at a precision that matches the amount: cents from $1 up,
+ * three significant figures below that (a $0.0042 turn stays visible),
+ * so a $38 total reads "$38.51" rather than "$38.5120".
+ */
+export function fmtUsd(v: number): string {
+  if (v >= 1) {
+    return `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  if (v <= 0) return "$0";
+  return `$${Number(v.toPrecision(3))}`;
+}
+
+/**
+ * A model id for a narrow label: the model name without its provider
+ * (rows usually share one, and the full id is in the tooltip), shortened
+ * from the middle so names that share a prefix stay apart.
+ */
+export function shortModel(id: string, max = 22): string {
+  const name = id.includes("/") ? id.slice(id.indexOf("/") + 1) : id;
+  if (name.length <= max) return name;
+  const tail = Math.ceil((max - 1) * 0.5);
+  return `${name.slice(0, max - 1 - tail)}…${name.slice(-tail)}`;
+}
+
+/**
  * Estimated-cost display: Free / $x / unpriced — never $0.
  * Tolerant of pre-1b payloads (missing cost fields read as unpriced,
  * never throw — a shape gap degrades the card, not the page).
@@ -72,9 +97,9 @@ export function fmtCost(cell: StatsCell): { value: string; sub?: string } {
     };
   }
   // Some turns priced, some not: the sum is a floor, and says so.
-  if (cell.unpriced) return { value: `$${est.toFixed(4)}`, sub: "partial: some turns unpriced" };
-  const sub = cell.cost_source === "provider" ? "actual" : "est.";
-  return { value: `$${est.toFixed(4)}`, sub };
+  if (cell.unpriced) return { value: fmtUsd(est), sub: "partial: some turns unpriced" };
+  const sub = cell.cost_source === "provider" ? "provider-reported" : "from model rates";
+  return { value: fmtUsd(est), sub };
 }
 
 /** Resolve a single cell's estimated cost as a number; unpriced → 0. */
