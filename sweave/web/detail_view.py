@@ -450,8 +450,13 @@ def _scope_transcript(
 #: Characters of each tool output the detail payload carries; the rest
 #: is one request away (``GET /api/delegations/{id}/tools/{call_id}``).
 #: A long run's payload was 4-7 MB, mostly tool outputs repeated in
-#: every lifecycle state and again in the transcript.
-TOOL_OUTPUT_PREVIEW_CHARS = 2000
+#: every lifecycle state and again in the transcript. The UI shows a
+#: call's output only once the row is opened, so the preview is short.
+TOOL_OUTPUT_PREVIEW_CHARS = 500
+
+#: ``detail`` keys that repeat output bytes (bash's excerpt, a write's
+#: pre-write capture); the opened row fetches them with the whole call.
+_HEAVY_DETAIL_KEYS = ("output_excerpt", "old_capture")
 
 
 def _preview_tool(entry: dict[str, Any], limit: int) -> None:
@@ -461,6 +466,13 @@ def _preview_tool(entry: dict[str, Any], limit: int) -> None:
         out = entry["result"]
     entry.pop("result", None)  # transcript rows carried the output twice
     entry.pop("args", None)  # ... and the input twice (``input`` stays)
+    detail = entry.get("detail")
+    if isinstance(detail, dict) and any(k in detail for k in _HEAVY_DETAIL_KEYS):
+        entry["detail"] = {k: v for k, v in detail.items() if k not in _HEAVY_DETAIL_KEYS}
+        # bash's excerpt is a clip of the output (flagged below if the
+        # output itself is clipped); a write's capture is data of its own.
+        if "old_capture" in detail:
+            entry["output_truncated"] = True
     if not isinstance(out, str):
         entry["output"] = out
         return
@@ -480,13 +492,22 @@ def slim_detail(
     Drops each timeline row's ``states`` (every lifecycle state with
     its own copy of the output; nothing reads them) and clips outputs
     to ``limit`` chars with ``output_chars`` / ``output_truncated`` so
-    the UI can offer the rest. Mutates and returns ``detail``.
+    the UI can offer the rest. When the trace's timeline has calls, the
+    transcript's copies of the same calls are dropped (``tool_count``
+    keeps their number); the timeline is the one the UI lists. Mutates
+    and returns ``detail``.
     """
-    for entry in detail.get("tool_timeline") or []:
+    timeline = detail.get("tool_timeline") or []
+    for entry in timeline:
         entry.pop("states", None)
         _preview_tool(entry, limit)
     for block in detail.get("transcript") or []:
-        for tool in block.get("tools") or []:
+        tools = block.get("tools") or []
+        if timeline:
+            block["tool_count"] = len(tools)
+            block["tools"] = []
+            continue
+        for tool in tools:
             _preview_tool(tool, limit)
     return detail
 

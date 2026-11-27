@@ -843,6 +843,9 @@ export interface ConversationBlock
   extends Omit<TranscriptBlock, "id" | "role" | "tools"> {
   user_message_id?: string | null;
   tools?: TranscriptBlock["tools"];
+  /** Detail payload only: the turn's call count when its calls were
+   *  dropped because the trace's timeline lists them (2026-11-27). */
+  tool_count?: number;
   failed?: boolean;
   error?: string | null;
 }

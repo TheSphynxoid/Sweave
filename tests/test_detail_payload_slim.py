@@ -73,7 +73,31 @@ def test_slim_detail_drops_states_and_clips_outputs(tmp_path: Path):
     assert rows["c2"]["output_chars"] == 5
 
 
+def test_transcript_drops_calls_the_timeline_already_lists(tmp_path: Path):
+    events = _tool_events("c1", "x") + [{"event": "engine_user_message", "id": "u1"}]
+    _write_trace(tmp_path, "d1", events)
+    detail = slim_detail(
+        render_detail_view(
+            "d1", trace_dir=tmp_path, engine_session_id=_SID, journal_path=_journal(tmp_path)
+        )
+    )
+    block = detail["transcript"][0]
+    assert block["tools"] == [] and block["tool_count"] == 1
+    assert detail["tool_timeline"][0]["callID"] == "c1"
+
+
+def test_bash_excerpt_is_left_for_the_opened_row(tmp_path: Path):
+    _write_trace(tmp_path, "d1", _tool_events("c1", "short"))
+    full = render_detail_view("d1", trace_dir=tmp_path)
+    assert "output_excerpt" in full["tool_timeline"][0]["detail"]
+    row = slim_detail(full)["tool_timeline"][0]
+    assert "output_excerpt" not in row["detail"]
+    assert row["detail"]["command"] == "ls"
+    assert "output_truncated" not in row  # the excerpt repeated a short output
+
+
 def test_transcript_rows_are_clipped_and_not_doubled(tmp_path: Path):
+    """No timeline (opencode-less engine path): the transcript's calls stay, clipped."""
     events = [{"event": "engine_user_message", "id": "u1"}]
     _write_trace(tmp_path, "d1", events)
     detail = slim_detail(
