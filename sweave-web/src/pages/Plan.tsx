@@ -2,25 +2,31 @@
  * Plan page (TRACKING_PLAN Phase A).
  *
  * Read-only board over the Delegation records: Kanban columns by
- * status, a table of the same records, and a bugs lane (failed first,
- * then needs_attention, deduped — see `plan/board.ts`). No backend
+ * status and a table of the same records. "Needs attention" (failed
+ * first, then needs_attention, deduped — see `plan/board.ts`) is a
+ * filter over the board, not a second copy of its cards. No backend
  * change: the page reads the existing ``GET /api/delegations`` shape
  * (same query key as Children, so both surfaces share one cache) and
- * opens the shared M1.9 DetailView modal on row click.
+ * opens the shared DetailView on click.
+ *
+ * Layout (UI pass 2026-11-27): columns that hold cards share the width,
+ * empty ones shrink to a narrow lane, and below `md` the board scrolls
+ * sideways one column at a time instead of stacking five tall lists.
  *
  * Trace ``todo`` parts are deliberately NOT a source here: a
  * full-corpus scan (2026-09-11) found zero across 6,396 traces.
- * User-created tickets land in Phase B.
  */
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle } from "lucide-react";
 import { api } from "@/api/client";
 import { useApp } from "@/context/AppProvider";
 import { useWS } from "@/context/WSProvider";
 import { DetailView } from "@/pages/children/DetailView";
 import { KindPill, StatusPill } from "@/pages/children/LiveTree";
 import { buildPlanBoard, PLAN_COLUMNS } from "@/pages/plan/board";
-import { formatRelativeTime, truncate, cn } from "@/utils/cn";
+import { formatRelativeTime, cn } from "@/utils/cn";
+import { errorSummary, taskTitle } from "@/utils/taskText";
 import type { Delegation } from "@/types";
 
 type PlanView = "kanban" | "table";
@@ -30,6 +36,7 @@ export function PlanPage() {
   const { subscribe } = useWS();
   const qc = useQueryClient();
   const [view, setView] = useState<PlanView>("kanban");
+  const [attentionOnly, setAttentionOnly] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
 
   // Same query key as Children: one cache, both surfaces stay fresh.
@@ -58,10 +65,18 @@ export function PlanPage() {
   }, [subscribe, qc]);
 
   const board = useMemo(() => buildPlanBoard(delegations), [delegations]);
+  const columns = useMemo(() => {
+    if (!attentionOnly) return board.columns;
+    const ids = new Set(board.bugs.map((r) => r.delegation_id));
+    return board.columns.map((c) => ({
+      ...c,
+      items: c.items.filter((r) => ids.has(r.delegation_id)),
+    }));
+  }, [board, attentionOnly]);
 
   if (!activeProject) {
     return (
-      <div className="p-6" data-testid="plan-page">
+      <div className="p-4 sm:p-6" data-testid="plan-page">
         <p className="text-sm text-muted-foreground">
           Activate a project to see its plan board.
         </p>
@@ -70,114 +85,139 @@ export function PlanPage() {
   }
 
   return (
-    <div className="p-6 space-y-4" data-testid="plan-page">
-      <header className="flex items-center justify-between gap-4">
-        <div>
+    <div className="space-y-4 p-4 sm:p-6" data-testid="plan-page">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="text-xl font-semibold">Plan</h1>
           <p className="text-sm text-muted-foreground">
-            Board over delegations · read-only (tickets land in Phase B)
+            Every delegation in this project, by status
             {board.total > board.shown && (
               <span data-testid="plan-cap-note">
-                {" · "}showing {board.shown} of {board.total}
+                {" · "}showing the newest {board.shown} of {board.total}
               </span>
             )}
           </p>
         </div>
-        <div className="flex gap-1 rounded-lg border border-border p-1" role="tablist" aria-label="Plan view">
-          {(["kanban", "table"] as const).map((v) => (
+        <div className="flex flex-wrap items-center gap-2">
+          {board.bugs.length > 0 && (
             <button
-              key={v}
               type="button"
-              role="tab"
-              aria-selected={view === v}
-              data-testid={`plan-view-${v}`}
-              onClick={() => setView(v)}
+              data-testid="plan-attention-filter"
+              aria-pressed={attentionOnly}
+              onClick={() => setAttentionOnly((v) => !v)}
               className={cn(
-                "rounded-md px-3 py-1 text-sm capitalize",
-                view === v
-                  ? "bg-primary/10 text-primary font-medium"
-                  : "text-muted-foreground hover:text-foreground",
+                "inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-sm transition-colors",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                attentionOnly
+                  ? "border-amber-500/60 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                  : "border-border text-muted-foreground hover:text-foreground",
               )}
             >
-              {v}
+              <AlertTriangle size={14} className="shrink-0" />
+              Needs attention
+              <span className="tabular-nums">{board.bugs.length}</span>
             </button>
-          ))}
+          )}
+          <div className="flex gap-1 rounded-lg border border-border p-1" role="tablist" aria-label="Plan view">
+            {(["kanban", "table"] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                role="tab"
+                aria-selected={view === v}
+                data-testid={`plan-view-${v}`}
+                onClick={() => setView(v)}
+                className={cn(
+                  "rounded-md px-3 py-0.5 text-sm",
+                  view === v
+                    ? "bg-primary/10 font-medium text-primary"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {v === "kanban" ? "Board" : "Table"}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
-
-      {board.bugs.length > 0 && (
-        <section aria-label="Needs attention" data-testid="plan-bugs-lane" className="rounded-lg border border-amber-500/30 p-3 space-y-2">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-300">
-            Needs attention ({board.bugs.length})
-          </h2>
-          <ul className="space-y-1">
-            {board.bugs.map((r) => (
-              <PlanRow key={r.delegation_id} record={r} onOpen={setOpenId} />
-            ))}
-          </ul>
-        </section>
-      )}
 
       {board.total === 0 ? (
         <div
           data-testid="plan-empty"
-          className="text-sm text-muted-foreground p-4 border border-dashed border-border rounded"
+          className="rounded border border-dashed border-border p-4 text-sm text-muted-foreground"
         >
           No delegations yet. Chat the orchestrator or submit a task and
           the board fills in.
         </div>
       ) : view === "kanban" ? (
-        <div data-testid="plan-kanban" className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-3">
-          {board.columns.map((col) => (
-            <section
-              key={col.status}
-              data-testid={`plan-col-${col.status}`}
-              aria-label={`${col.status} (${col.items.length})`}
-              className="rounded-lg border border-border p-2 space-y-2 min-h-24"
-            >
-              <h2 className="flex items-center justify-between px-1">
-                <StatusPill status={col.status} />
-                <span className="text-xs text-muted-foreground">{col.items.length}</span>
-              </h2>
-              {col.items.map((r) => (
-                <PlanCard key={r.delegation_id} record={r} onOpen={setOpenId} />
-              ))}
-            </section>
-          ))}
+        <div
+          data-testid="plan-kanban"
+          className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:px-6 md:mx-0 md:snap-none md:overflow-visible md:px-0"
+        >
+          {columns.map((col) => {
+            const empty = col.items.length === 0;
+            return (
+              <section
+                key={col.status}
+                data-testid={`plan-col-${col.status}`}
+                aria-label={`${col.status} (${col.items.length})`}
+                className={cn(
+                  "snap-start space-y-2 rounded-lg border border-border bg-card/40 p-2",
+                  empty
+                    ? "w-40 shrink-0 md:w-32"
+                    : "w-[85vw] max-w-sm shrink-0 md:w-auto md:max-w-none md:min-w-0 md:flex-1",
+                )}
+              >
+                <h2 className="flex items-center justify-between px-1">
+                  <StatusPill status={col.status} />
+                  <span className="text-xs tabular-nums text-muted-foreground">{col.items.length}</span>
+                </h2>
+                {empty ? (
+                  <p className="px-1 py-2 text-xs text-muted-foreground/70">None</p>
+                ) : (
+                  col.items.map((r) => (
+                    <PlanCard key={r.delegation_id} record={r} onOpen={setOpenId} />
+                  ))
+                )}
+              </section>
+            );
+          })}
         </div>
       ) : (
-        <div data-testid="plan-table" className="rounded-lg border border-border overflow-hidden">
+        <div data-testid="plan-table" className="overflow-x-auto rounded-lg border border-border">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border text-left text-xs text-muted-foreground">
                 <th className="px-3 py-2 font-medium">Status</th>
                 <th className="px-3 py-2 font-medium">Agent</th>
                 <th className="px-3 py-2 font-medium">Task</th>
-                <th className="px-3 py-2 font-medium">Updated</th>
+                <th className="hidden px-3 py-2 font-medium sm:table-cell">Updated</th>
               </tr>
             </thead>
             <tbody>
               {PLAN_COLUMNS.flatMap((s) =>
-                board.columns
+                columns
                   .find((c) => c.status === s)!
                   .items.map((r) => (
                     <tr
                       key={r.delegation_id}
                       data-testid={`plan-row-${r.delegation_id}`}
                       onClick={() => setOpenId(r.delegation_id)}
-                      className="border-b border-border last:border-0 hover:bg-muted/50 cursor-pointer"
+                      className="cursor-pointer border-b border-border last:border-0 hover:bg-muted/50"
                     >
-                      <td className="px-3 py-2 whitespace-nowrap">
+                      <td className="whitespace-nowrap px-3 py-2">
                         <StatusPill status={r.status} />
                       </td>
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        <KindPill kind={r.kind} />
-                        <span className="text-xs">{r.agent}</span>
+                      <td className="whitespace-nowrap px-3 py-2">
+                        <span className="inline-flex items-center gap-1.5">
+                          <KindPill kind={r.kind} />
+                          <span className="text-xs">{r.agent}</span>
+                        </span>
                       </td>
-                      <td className="px-3 py-2 text-muted-foreground">
-                        {truncate(r.task, 90)}
+                      <td className="min-w-[16rem] px-3 py-2 text-muted-foreground" title={r.task}>
+                        {taskTitle(r.task, 110)}
                       </td>
-                      <td className="px-3 py-2 whitespace-nowrap text-xs text-muted-foreground">
+                      <td className="hidden whitespace-nowrap px-3 py-2 text-xs text-muted-foreground sm:table-cell">
                         {formatRelativeTime(r.updated_at)}
                       </td>
                     </tr>
@@ -202,52 +242,32 @@ function PlanCard({
   record: Delegation;
   onOpen: (id: string) => void;
 }) {
+  const error = r.status === "failed" && r.error ? errorSummary(r.error, 120) : null;
   return (
     <button
       type="button"
       data-testid={`plan-card-${r.delegation_id}`}
       onClick={() => onOpen(r.delegation_id)}
-      className="w-full text-left rounded-md border border-border p-2 space-y-1 hover:bg-muted/50"
+      className="w-full space-y-1.5 rounded-md border border-border bg-card p-2.5 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
     >
-      <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
+      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <KindPill kind={r.kind} />
-        <span className="truncate">{r.agent}</span>
-        <span className="ml-auto shrink-0">{formatRelativeTime(r.updated_at)}</span>
+        <span className="truncate font-medium text-foreground/80">{r.agent}</span>
+        <span className="ml-auto shrink-0 tabular-nums">{formatRelativeTime(r.updated_at)}</span>
       </div>
-      <p className="text-xs leading-snug line-clamp-3">{truncate(r.task, 140)}</p>
-      {r.status === "failed" && r.error && (
-        <p className="text-[11px] text-amber-700 dark:text-amber-300">
-          {truncate(r.error, 100)}
+      <p className="line-clamp-3 text-xs leading-snug">{taskTitle(r.task, 160)}</p>
+      {error && (
+        <p className="flex items-start gap-1 text-[11px] leading-snug text-muted-foreground">
+          <AlertTriangle size={12} className="mt-px shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="line-clamp-2 break-all">{error}</span>
+        </p>
+      )}
+      {r.needs_attention && r.status !== "failed" && (
+        <p className="flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+          <AlertTriangle size={12} className="shrink-0" />
+          Needs attention
         </p>
       )}
     </button>
-  );
-}
-
-function PlanRow({
-  record: r,
-  onOpen,
-}: {
-  record: Delegation;
-  onOpen: (id: string) => void;
-}) {
-  return (
-    <li>
-      <button
-        type="button"
-        data-testid={`plan-bug-${r.delegation_id}`}
-        onClick={() => onOpen(r.delegation_id)}
-        className="w-full flex items-center gap-2 text-left rounded-md px-2 py-1.5 hover:bg-muted/50"
-      >
-        <StatusPill status={r.status} />
-        <KindPill kind={r.kind} />
-        <span className="text-xs truncate flex-1">{truncate(r.task, 110)}</span>
-        {r.error && (
-          <span className="text-[11px] text-amber-700 dark:text-amber-300 truncate max-w-64">
-            {truncate(r.error, 80)}
-          </span>
-        )}
-      </button>
-    </li>
   );
 }
