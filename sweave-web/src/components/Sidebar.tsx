@@ -13,6 +13,11 @@
  * Nav items are deliberately SEPARATE rounded buttons with a small gap
  * (space-y-1) rather than a margin-less connected toolbar — that is the
  * shadcn / agent-UI convention and reads cleaner at 36px height.
+ *
+ * Below the md breakpoint (a phone) the rail would eat most of the
+ * screen, so the sidebar is a drawer instead: hidden until the topbar's
+ * menu button sets `navOpen`, drawn over the page with a backdrop, and
+ * closed again by navigating, the backdrop, or Escape.
  */
 import { NavLink, useLocation } from "react-router-dom";
 import { type LucideIcon } from "lucide-react";
@@ -27,8 +32,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Command,
+  X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { cn } from "@/utils/cn";
 import { useWS } from "@/context/WSProvider";
 import { useUIStore } from "@/store/ui";
@@ -98,9 +104,27 @@ function NavItem({ item, collapsed }: { item: NavItemDef; collapsed?: boolean })
 }
 
 export function Sidebar() {
-  const [open, setOpen] = useState(true);
+  const [rail, setRail] = useState(true);
   const { state: wsState } = useWS();
   const setCommandOpen = useUIStore((s) => s.setCommandOpen);
+  const navOpen = useUIStore((s) => s.navOpen);
+  const setNavOpen = useUIStore((s) => s.setNavOpen);
+  const location = useLocation();
+  // The drawer is always the full sidebar; the rail toggle is desktop's.
+  const open = rail || navOpen;
+
+  useEffect(() => {
+    setNavOpen(false);
+  }, [location.pathname, setNavOpen]);
+
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setNavOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [navOpen, setNavOpen]);
 
   const connClass =
     wsState === "open"
@@ -110,10 +134,19 @@ export function Sidebar() {
         : "bg-rose-500";
 
   return (
+    <>
+    {navOpen && (
+      <div
+        data-testid="sidebar-backdrop"
+        className="fixed inset-0 z-[55] bg-black/40 md:hidden"
+        onClick={() => setNavOpen(false)}
+      />
+    )}
     <aside
       data-testid="sidebar"
       className={cn(
-        "flex min-h-0 flex-col overflow-hidden border-r border-border bg-sidebar text-sidebar-foreground transition-[width] duration-200 ease-in-out",
+        "min-h-0 flex-col overflow-hidden border-r border-border bg-sidebar text-sidebar-foreground transition-[width] duration-200 ease-in-out md:static md:z-auto md:flex md:shadow-none",
+        navOpen ? "fixed inset-y-0 left-0 z-[60] flex shadow-xl" : "hidden",
         open ? "w-64" : "w-[4.5rem]",
       )}
     >
@@ -130,15 +163,27 @@ export function Sidebar() {
             S
           </div>
         )}
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-7 w-7 shrink-0"
-          aria-label={open ? "Collapse sidebar" : "Expand sidebar"}
-          onClick={() => setOpen(!open)}
-        >
-          {open ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
-        </Button>
+        {navOpen ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 shrink-0"
+            aria-label="Close menu"
+            onClick={() => setNavOpen(false)}
+          >
+            <X size={16} />
+          </Button>
+        ) : (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 shrink-0"
+            aria-label={open ? "Collapse sidebar" : "Expand sidebar"}
+            onClick={() => setRail(!rail)}
+          >
+            {open ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
+          </Button>
+        )}
       </div>
 
       {/* Primary nav first (single list, most-used on top), then the
@@ -195,5 +240,6 @@ export function Sidebar() {
         </div>
       </div>
     </aside>
+    </>
   );
 }
