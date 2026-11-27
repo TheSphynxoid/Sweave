@@ -800,6 +800,14 @@ def build_app() -> FastAPI:
     )
     fastapi.state.auth_enabled = True
     fastapi.add_middleware(SweaveAuthMiddleware)
+    # Compress responses (added last = outermost, so it also covers the
+    # auth middleware's own refusals). Over a remote link (the Linux box
+    # through an SSH tunnel, ~200 KB/s) the uncompressed 1.8 MB bundle
+    # alone took ~9 s per page load. Starlette leaves text/event-stream
+    # uncompressed, and WebSockets do not pass through it.
+    from starlette.middleware.gzip import GZipMiddleware
+
+    fastapi.add_middleware(GZipMiddleware, minimum_size=1024)
     return fastapi
 
 

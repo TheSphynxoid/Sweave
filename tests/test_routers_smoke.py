@@ -110,6 +110,25 @@ def test_api_models(client: TestClient):
         assert isinstance(names, list) and names
 
 
+def test_large_responses_are_gzipped_small_ones_are_not(client: TestClient):
+    """Responses over 1 KB are compressed for a client that accepts gzip
+    (a remote UI over a slow link); tiny ones are not worth it.
+
+    /api/config is the probe because its size comes from the repo's own
+    config pair; /api/models depends on the machine's model registry."""
+    plain = client.get("/api/config", headers={"Accept-Encoding": "identity"})
+    assert plain.status_code == 200
+    assert plain.headers.get("content-encoding") is None
+    assert len(plain.content) > 1024  # the probe is over the threshold
+    big = client.get("/api/config", headers={"Accept-Encoding": "gzip"})
+    assert big.status_code == 200
+    assert big.headers.get("content-encoding") == "gzip"
+    assert big.json() == plain.json()  # the client decodes it transparently
+    small = client.get("/api/version", headers={"Accept-Encoding": "gzip"})
+    assert small.status_code == 200
+    assert small.headers.get("content-encoding") is None
+
+
 def test_api_rules(client: TestClient):
     r = client.get("/api/rules")
     assert r.status_code == 200
