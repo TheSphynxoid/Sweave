@@ -82,7 +82,7 @@ export default function App() {
                     }
                   />
                   <Route
-                    path="children"
+                    path="children/:id?"
                     element={
                       <RouteErrorBoundary label="Children">
                         <ChildrenPage />

@@ -11,6 +11,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import { TurnDelegations } from "@/components/thread/TurnDelegations";
 import { api } from "@/api/client";
 import { useWS } from "@/context/WSProvider";
@@ -19,11 +20,16 @@ import type { Delegation } from "@/types";
 vi.mock("@/api/client", () => ({
   api: {
     listDelegations: vi.fn(),
+    getDelegation: vi.fn(),
     getDelegationDetail: vi.fn(),
     getEscalation: vi.fn(),
     answerEscalation: vi.fn(),
     skipEscalation: vi.fn(),
   },
+}));
+
+vi.mock("@/context/AppProvider", () => ({
+  useApp: () => ({ pushNotification: vi.fn() }),
 }));
 
 const handlers = new Map<string, Array<() => void>>();
@@ -97,7 +103,9 @@ function renderTurn(parentDelegationId: string) {
   });
   return render(
     <QueryClientProvider client={client}>
-      <TurnDelegations parentDelegationId={parentDelegationId} />
+      <MemoryRouter>
+        <TurnDelegations parentDelegationId={parentDelegationId} />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -412,22 +420,22 @@ describe("TurnDelegations", () => {
     expect(screen.queryByTestId("transcript-frozen")).toBeNull();
   });
 
-  it("4b: Open full detail opens the tabbed surface at the Transcript tab", async () => {
-    listMock.mockResolvedValue([
-      child({
-        delegation_id: "d-ask",
-        status: "running",
-        needs_attention: true,
-        output: "intermediate output so far",
-      }),
-    ]);
+  it("4b: Open full detail opens the tabbed surface at its Activity tab", async () => {
+    const asked = child({
+      delegation_id: "d-ask",
+      status: "running",
+      needs_attention: true,
+      output: "intermediate output so far",
+    });
+    listMock.mockResolvedValue([asked]);
+    vi.mocked(api.getDelegation).mockResolvedValue(asked);
     detailMock.mockResolvedValue({
       delegation_id: "d-ask",
       composed_prompt: null,
       tool_timeline: [],
       tokens: null,
       status_timeline: [{ status: "running", source: "harness", ts: "2026-09-09T10:00:05" }],
-      transcript: [{ id: "b1", role: "assistant", text: "intermediate output so far" }],
+      transcript: [{ user_message_id: "b1", text: "intermediate output so far" }],
     });
     renderTurn("chat-abc");
     await screen.findByTestId("turn-delegation-card");
@@ -435,7 +443,8 @@ describe("TurnDelegations", () => {
     fireEvent.click(screen.getByTestId("turn-delegation-open-detail"));
     const modal = await screen.findByTestId("detail-modal");
     expect(modal).toBeTruthy();
-    const transcriptContent = await screen.findByTestId("tabcontent-transcript");
-    expect(transcriptContent.getAttribute("data-state")).toBe("active");
+    // The card's "transcript" affordance maps onto the Activity tab.
+    const activity = await screen.findByTestId("tabcontent-activity");
+    expect(activity.getAttribute("data-state")).toBe("active");
   });
 });

@@ -658,20 +658,10 @@ async def list_delegations(
     elif mode == "false":
         records = [r for r in records if not r.archived]
     records.sort(key=lambda d: d.created_at, reverse=True)
-    rows = [d.to_dict() for d in records]
     # 2026-11-27: each row carries its question's summary, so a list
     # surface needs no per-row escalation request (the Children page
-    # made four per row, and a 404 for each row without one). The
-    # escalation store stays the owner; this is a read projection.
-    esc_store = getattr(state, "escalation_store", None)
-    for row in rows:
-        esc = None
-        if esc_store is not None:
-            try:
-                esc = await esc_store.get(delegation_id=row["delegation_id"])
-            except Exception:  # noqa: BLE001 -- a summary never fails the list
-                esc = None
-        row["escalation"] = _escalation_summary(esc)
+    # made four per row, and a 404 for each row without one).
+    rows = [await _row_with_escalation(d, state) for d in records]
     response: dict = {"delegations": rows}
     if include_archived:
         from sweave.runtime.delegation_archive import (
@@ -694,6 +684,23 @@ async def list_delegations(
 #: Characters of a question the list carries; the full record (options,
 #: batches, permission detail) is ``GET .../escalation``.
 ESCALATION_QUESTION_PREVIEW_CHARS = 300
+
+
+async def _row_with_escalation(record, state: AppState) -> dict:
+    """A record's dict plus its escalation summary (list and single GET).
+
+    The escalation store stays the owner; this is a read projection.
+    """
+    row = record.to_dict()
+    esc = None
+    esc_store = getattr(state, "escalation_store", None)
+    if esc_store is not None:
+        try:
+            esc = await esc_store.get(delegation_id=row["delegation_id"])
+        except Exception:  # noqa: BLE001 -- a summary never fails the read
+            esc = None
+    row["escalation"] = _escalation_summary(esc)
+    return row
 
 
 def _escalation_summary(rec: dict | None) -> dict | None:
@@ -719,7 +726,7 @@ async def get_delegation(
     for store in _all_stores(state):
         rec = store.get(delegation_id)
         if rec is not None:
-            return rec.to_dict()
+            return await _row_with_escalation(rec, state)
     raise HTTPException(404, f"Delegation '{delegation_id}' not found")
 
 

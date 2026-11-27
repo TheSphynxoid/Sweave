@@ -300,6 +300,46 @@ export interface Delegation {
   /** M1.13 step 4 ARCHIVE-not-delete (ruling 2026-09-11); backend exposes the flag on every row. */
   archived?: boolean;
   archived_at?: string | null;
+  /** The record's escalation, summarised by the list route (2026-11-27); null = none. */
+  escalation?: EscalationSummary | null;
+  verdict?: ReviewVerdict | null;
+  review_request?: {
+    reviewer_hint?: string | null;
+    manifest_summary?: string | null;
+    requested_at?: string | null;
+  } | null;
+  review_bundle?: ReviewBundle | null;
+  fix_of?: string | null;
+  fix_round?: number;
+  engine_session_id?: string | null;
+  target_session_id?: string | null;
+}
+
+/** `GET /api/delegations` row summary of an escalation record. */
+export interface EscalationSummary {
+  status: "pending" | "answered" | "skipped" | "timeout";
+  kind: "question" | "escalation" | "permission";
+  audience: "human" | "orchestrator";
+  /** First 300 chars; the full record is `GET .../escalation`. */
+  question: string;
+  created_at: string | null;
+}
+
+export interface ReviewVerdict {
+  decision: string;
+  comments?: string | null;
+  confidence?: number | null;
+  reviewer?: string | null;
+  decided_at?: string | null;
+  gotcha_hits?: string[];
+  fix_assignee?: string | null;
+}
+
+export interface ReviewBundle {
+  path: string | null;
+  bytes?: number | null;
+  truncated?: boolean;
+  scope?: string | null;
 }
 
 /**
@@ -360,10 +400,27 @@ export interface DelegationDetail {
   tool_timeline: ToolTimelineEntry[];
   tokens: Tokens | null;
   status_timeline: StatusChange[];
-  /** Additive read path (rescoped 2a). Absent until the backend
-   *  thread lands; readers treat undefined/empty as "no transcript
-   *  projected yet" and degrade to the frozen-state copy. */
-  transcript?: TranscriptBlock[] | null;
+  /** Engine journal blocks, one per turn (wire shape: `user_message_id`,
+   *  no `id`/`role`). Absent/empty = nothing projected (opencode turns,
+   *  pre-change records); readers degrade to the frozen-state copy. */
+  transcript?: ConversationBlock[] | null;
+  /** False when the trace names no turn the journal knows, so the
+   *  transcript is the whole engine session (2026-11-27). */
+  transcript_scoped?: boolean;
+  engine_session_id?: string | null;
+  estimate_vs_actual?: {
+    estimate: { tokens?: number; seconds?: number } | null;
+    actual: { tokens: (Tokens & { context_input?: number }) | null; seconds: number | null };
+  } | null;
+  price?: {
+    model: string | null;
+    estimated_cost: number | null;
+    free: boolean | null;
+    source: string;
+  } | null;
+  verdict?: ReviewVerdict | null;
+  review_bundle?: ReviewBundle | null;
+  fix_rounds?: Array<{ delegation_id: string; agent: string; status: DelegationStatus; fix_round: number }>;
 }
 
 export interface ComposedPrompt {
@@ -386,8 +443,14 @@ export interface ToolTimelineEntry {
   title?: string | null;
   input?: unknown;
   time?: { start?: number; end?: number } | null;
-  states: Array<Record<string, unknown>>;
-  started_at: string | null;
+  /** Dropped from the detail payload (2026-11-27): every lifecycle
+   *  state repeated the output. */
+  states?: Array<Record<string, unknown>>;
+  started_at?: string | null;
+  /** Full output length; with `output_truncated` the payload carries a
+   *  preview and `api.getDelegationToolCall` the rest. */
+  output_chars?: number;
+  output_truncated?: boolean;
   /**
    * TOOL_CARDS step 2: additive per-tool detail (see {@link ToolRowDetail}).
    * The detail-view builder projects it from the latest tool state so the

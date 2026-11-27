@@ -20,6 +20,7 @@ import type {
   ArchivedProjectSummary,
   Delegation,
   DelegationDetail,
+  ToolTimelineEntry,
   EscalationRecord,
   HarnessInfo,
   ModelsConfig,
@@ -390,6 +391,17 @@ class ApiClient {
   async getDelegationDetail(delegationId: string): Promise<DelegationDetail> {
     const r = await this.client.get<DelegationDetail>(
       `/delegations/${encodeURIComponent(delegationId)}/detail`,
+    );
+    return r.data;
+  }
+
+  /** One tool call with its whole output (the detail carries a preview). */
+  async getDelegationToolCall(
+    delegationId: string,
+    callId: string,
+  ): Promise<ToolTimelineEntry> {
+    const r = await this.client.get<ToolTimelineEntry>(
+      `/delegations/${encodeURIComponent(delegationId)}/tools/${encodeURIComponent(callId)}`,
     );
     return r.data;
   }

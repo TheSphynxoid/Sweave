@@ -162,3 +162,5 @@ def test_list_rows_carry_their_question_summary(client: TestClient, monkeypatch)
     assert esc["question"].startswith("Which database?")
     assert len(esc["question"]) <= 300
     assert rows[quiet["delegation_id"]]["escalation"] is None
+    one = client.get(f"/api/delegations/{asked['delegation_id']}").json()
+    assert one["escalation"] == esc  # the single read carries the same summary

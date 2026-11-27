@@ -6,8 +6,8 @@
  * first, then needs_attention, deduped — see `plan/board.ts`) is a
  * filter over the board, not a second copy of its cards. No backend
  * change: the page reads the existing ``GET /api/delegations`` shape
- * (same query key as Children, so both surfaces share one cache) and
- * opens the shared DetailView on click.
+ * (same query key as Children, so both surfaces share one cache); a
+ * click opens the record on the Children page (`/children/:id`).
  *
  * Layout (UI pass 2026-11-27): columns that hold cards share the width,
  * empty ones shrink to a narrow lane, and below `md` the board scrolls
@@ -18,12 +18,12 @@
  * full-corpus scan (2026-09-11) found zero across 6,396 traces.
  */
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import { api } from "@/api/client";
 import { useApp } from "@/context/AppProvider";
 import { useWS } from "@/context/WSProvider";
-import { DetailView } from "@/pages/children/DetailView";
 import { KindPill, StatusPill } from "@/pages/children/LiveTree";
 import { buildPlanBoard, PLAN_COLUMNS } from "@/pages/plan/board";
 import { formatRelativeTime, cn } from "@/utils/cn";
@@ -38,7 +38,9 @@ export function PlanPage() {
   const qc = useQueryClient();
   const [view, setView] = useState<PlanView>("kanban");
   const [attentionOnly, setAttentionOnly] = useState(false);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const navigate = useNavigate();
+  // A record opens on the Children page, which owns the detail view.
+  const setOpenId = (id: string) => navigate(`/children/${id}`);
 
   // Same query key as Children: one cache, both surfaces stay fresh.
   const { data: delegations = [] } = useQuery<Delegation[]>({
@@ -228,10 +230,6 @@ export function PlanPage() {
             </tbody>
           </table>
         </div>
-      )}
-
-      {openId && (
-        <DetailView delegationId={openId} onClose={() => setOpenId(null)} />
       )}
     </div>
   );
