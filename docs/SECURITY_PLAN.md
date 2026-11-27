@@ -34,6 +34,7 @@ marked so.
 | A4 | Request bodies capped (10 MiB, 413) | default | `sweave/web/auth.py` | `tests/test_api_auth.py` | ✅ |
 | A5 | Binding beyond loopback is an explicit, documented weaker posture (no TLS, no multi-user auth) | default | server startup | — | ⚠️ documented, no warning on bind |
 | A6 | `/api/version` reveals nothing sensitive (versions only; a commit stamp is fine, paths are not) | invariant | version route | — | ❓ re-check when the commit stamp lands |
+| A7 | Gzip (responses over 1 KB, added 2026-11-27) never compresses a secret next to attacker-chosen text (BREACH): the auth token travels only in request headers/cookies, never in a response body | invariant | `sweave/web/server.py` middleware stack, `sweave/web/auth.py` | `tests/test_routers_smoke.py` pins the compression, not the property | ⚠️ holds by construction; no test asserts the token is absent from bodies |
 
 ## B. Input, path and process safety
 
@@ -41,6 +42,7 @@ marked so.
 |---|---|---|---|---|---|
 | B1 | Every caller-supplied id is validated before it reaches a path or argv (traversal, separators, drive letters, ADS, reserved names, leading dashes) | invariant | `sweave/security.py` validators | `tests/test_security_identifiers.py` | ✅ |
 | B2 | Trace paths have one writer (`TraceLog.path_for`) | invariant | `sweave/runtime/trace_log.py` | security tests | ✅ |
+| B5 | `GET /api/delegations/{id}/tools/{call_id}` (2026-11-27) validates both ids and reads only that delegation's own trace and engine turn; an unknown call is a 404 | invariant | `sweave/web/routers/delegations.py` (`_full_detail`), B1 validators | `tests/test_detail_payload_slim.py` | ✅ |
 | B3 | Subprocess calls use argv lists, never shell strings built from input (except the agent `bash` tool, governed by C/D) | invariant | runtime, harness | — | ❓ needs a sweep |
 | B4 | Config and project-file parsing is safe (`yaml.safe_load`, no pickle/eval of user data) | invariant | `sweave/config/` | — | ❓ needs a sweep |
 

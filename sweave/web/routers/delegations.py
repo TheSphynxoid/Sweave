@@ -658,7 +658,21 @@ async def list_delegations(
     elif mode == "false":
         records = [r for r in records if not r.archived]
     records.sort(key=lambda d: d.created_at, reverse=True)
-    response: dict = {"delegations": [d.to_dict() for d in records]}
+    rows = [d.to_dict() for d in records]
+    # 2026-11-27: each row carries its question's summary, so a list
+    # surface needs no per-row escalation request (the Children page
+    # made four per row, and a 404 for each row without one). The
+    # escalation store stays the owner; this is a read projection.
+    esc_store = getattr(state, "escalation_store", None)
+    for row in rows:
+        esc = None
+        if esc_store is not None:
+            try:
+                esc = await esc_store.get(delegation_id=row["delegation_id"])
+            except Exception:  # noqa: BLE001 -- a summary never fails the list
+                esc = None
+        row["escalation"] = _escalation_summary(esc)
+    response: dict = {"delegations": rows}
     if include_archived:
         from sweave.runtime.delegation_archive import (
             archived_project_aggregates,
@@ -675,6 +689,27 @@ async def list_delegations(
             all_records, index=getattr(state, "archive_index", None)
         )
     return response
+
+
+#: Characters of a question the list carries; the full record (options,
+#: batches, permission detail) is ``GET .../escalation``.
+ESCALATION_QUESTION_PREVIEW_CHARS = 300
+
+
+def _escalation_summary(rec: dict | None) -> dict | None:
+    """The list row's view of a delegation's escalation record, or None."""
+    if not rec:
+        return None
+    question = str(rec.get("question") or "")
+    if len(question) > ESCALATION_QUESTION_PREVIEW_CHARS:
+        question = question[: ESCALATION_QUESTION_PREVIEW_CHARS - 1] + "…"
+    return {
+        "status": rec.get("status"),
+        "kind": rec.get("kind") or "question",
+        "audience": rec.get("audience") or "human",
+        "question": question,
+        "created_at": rec.get("created_at"),
+    }
 
 
 @router.get("/api/delegations/{delegation_id}")
@@ -720,7 +755,40 @@ async def get_delegation_detail(
     USAGE_LEDGER Phase 0: the additive ``price`` key rides the same
     fold (record ``model`` + sidecar meta via the state's config
     manager; missing model/rates degrade to nulls, never a 500).
+
+    2026-11-27: tool outputs ride as previews (``slim_detail``): the
+    full payload of a long run was 4-7 MB. The rest of one output is
+    ``GET /api/delegations/{id}/tools/{call_id}``.
     """
+    from sweave.web.detail_view import slim_detail
+
+    return slim_detail(_full_detail(delegation_id, state))
+
+
+@router.get("/api/delegations/{delegation_id}/tools/{call_id}")
+async def get_delegation_tool_call(
+    delegation_id: str, call_id: str, state: AppState = Depends(get_state)
+):
+    """One tool call of a delegation, with its whole output.
+
+    The detail payload carries outputs clipped to a preview; this is
+    the rest, fetched when a row is expanded. 404 when the delegation's
+    trace and transcript have no call with that id.
+    """
+    try:
+        require_safe_identifier(call_id, field="call_id")
+    except UnsafeIdentifier as e:
+        raise HTTPException(400, str(e)) from e
+    from sweave.web.detail_view import find_tool_call
+
+    found = find_tool_call(_full_detail(delegation_id, state), call_id)
+    if found is None:
+        raise HTTPException(404, f"no tool call '{call_id}' in '{delegation_id}'")
+    return found
+
+
+def _full_detail(delegation_id: str, state: AppState) -> dict:
+    """The unslimmed detail fold for one delegation (both routes above)."""
     # 2026-10-02 security pass: the id reaches a filesystem path via
     # TraceLog.path_for; Starlette path params admit backslashes and
     # absolute paths, so a traversal-shaped id is a 400 here — not a

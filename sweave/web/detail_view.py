@@ -53,6 +53,13 @@ sections the UI detail view patches into place (and the same data the
   payload, never a second surface). Degrades to ``None`` for
   opencode turns / pre-change records / unknown sessions — never
   an empty promise, never a crash.
+* ``transcript_scoped`` -- 2026-11-27: True when the transcript was
+  narrowed to this delegation's own turns (the trace's
+  ``engine_user_message`` ids). A chat turn shares its engine session
+  with every other turn of the conversation, so the unscoped journal
+  showed each turn the whole conversation. False = the trace names no
+  turn the journal knows (failed before the engine answered, pre-v3
+  traces): the whole session is shown, and the UI says so.
 * ``price`` -- USAGE_LEDGER Phase 0: the shared
   ``sweave/stats/pricing.py`` projection (summed ``tokens_used`` x
   sidecar rates, provider cost wins on key-presence). Additive, nulls
@@ -389,6 +396,7 @@ def render_detail_view(
         )
     except Exception:  # noqa: BLE001 — the fold must never raise
         transcript = None
+    transcript, transcript_scoped = _scope_transcript(transcript, events)
 
     return {
         "delegation_id": delegation_id,
@@ -397,6 +405,7 @@ def render_detail_view(
         # (engine journal). Additive key; pre-change delegations
         # carry None (content absent, never a crash).
         "transcript": transcript,
+        "transcript_scoped": transcript_scoped,
         "tool_timeline": list(tool_timeline.values()),
         "tokens": tokens,
         "status_timeline": status_timeline,
@@ -414,3 +423,87 @@ def render_detail_view(
         "fix_rounds": [dict(f) for f in fix_rounds] if fix_rounds else [],
         "price": _render_price(events=events, model=model, meta_entry=meta_entry),
     }
+
+
+def _scope_transcript(
+    transcript: list[dict[str, Any]] | None, events: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]] | None, bool]:
+    """Narrow the journal's blocks to the turns this delegation ran.
+
+    The trace's ``engine_user_message`` events name them. When none of
+    those ids is in the journal, every block is kept (unscoped) rather
+    than showing nothing.
+    """
+    if not transcript:
+        return transcript, False
+    ids = {
+        ev.get("id")
+        for ev in events
+        if ev.get("event") == "engine_user_message" and isinstance(ev.get("id"), str)
+    }
+    own = [b for b in transcript if b.get("user_message_id") in ids]
+    if own:
+        return own, True
+    return transcript, False
+
+
+#: Characters of each tool output the detail payload carries; the rest
+#: is one request away (``GET /api/delegations/{id}/tools/{call_id}``).
+#: A long run's payload was 4-7 MB, mostly tool outputs repeated in
+#: every lifecycle state and again in the transcript.
+TOOL_OUTPUT_PREVIEW_CHARS = 2000
+
+
+def _preview_tool(entry: dict[str, Any], limit: int) -> None:
+    """Clip one tool entry's output in place, recording the full size."""
+    out = entry.get("output")
+    if out is None and isinstance(entry.get("result"), str):
+        out = entry["result"]
+    entry.pop("result", None)  # transcript rows carried the output twice
+    entry.pop("args", None)  # ... and the input twice (``input`` stays)
+    if not isinstance(out, str):
+        entry["output"] = out
+        return
+    entry["output_chars"] = len(out)
+    if len(out) > limit:
+        entry["output"] = out[:limit]
+        entry["output_truncated"] = True
+    else:
+        entry["output"] = out
+
+
+def slim_detail(
+    detail: dict[str, Any], *, limit: int = TOOL_OUTPUT_PREVIEW_CHARS
+) -> dict[str, Any]:
+    """The detail payload the UI loads: tool outputs as previews.
+
+    Drops each timeline row's ``states`` (every lifecycle state with
+    its own copy of the output; nothing reads them) and clips outputs
+    to ``limit`` chars with ``output_chars`` / ``output_truncated`` so
+    the UI can offer the rest. Mutates and returns ``detail``.
+    """
+    for entry in detail.get("tool_timeline") or []:
+        entry.pop("states", None)
+        _preview_tool(entry, limit)
+    for block in detail.get("transcript") or []:
+        for tool in block.get("tools") or []:
+            _preview_tool(tool, limit)
+    return detail
+
+
+def find_tool_call(detail: dict[str, Any], call_id: str) -> dict[str, Any] | None:
+    """One tool call from an unslimmed detail: the trace's timeline row
+    first (it has the error and title), else the journal's transcript row."""
+    for entry in detail.get("tool_timeline") or []:
+        if entry.get("callID") == call_id:
+            found = {k: v for k, v in entry.items() if k != "states"}
+            return found
+    for block in detail.get("transcript") or []:
+        for tool in block.get("tools") or []:
+            if tool.get("callID") == call_id:
+                found = dict(tool)
+                if found.get("output") is None and found.get("result") is not None:
+                    found["output"] = found["result"]
+                found.pop("result", None)
+                return found
+    return None
