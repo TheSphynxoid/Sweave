@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { fmtUsd, relativeComputedAt, shortModel } from "@/pages/stats/primitives";
-import { fillDays } from "@/pages/stats/charts";
+import { fillDays, windowRange } from "@/pages/stats/charts";
 import type { StatsCell } from "@/types";
 
 describe("fmtUsd", () => {
@@ -44,7 +44,15 @@ describe("fillDays", () => {
     expect(out[3].input).toBe(5);
   });
 
-  it("leaves a single day alone", () => {
+  it("leaves a single day alone without a range", () => {
     expect(fillDays([cell("2026-11-25", 5)])).toHaveLength(1);
+  });
+
+  it("spans the whole window when given one", () => {
+    const range = windowRange("2026-11-27T02:37:22+00:00", 7);
+    expect(range).toEqual({ from: "2026-11-21", to: "2026-11-27" });
+    const out = fillDays([cell("2026-11-26", 5)], range);
+    expect(out).toHaveLength(7);
+    expect(out[5]).toMatchObject({ day: "2026-11-26", input: 5 });
   });
 });

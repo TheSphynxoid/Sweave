@@ -33,6 +33,7 @@ import {
   ModelBars,
   OutcomeDonut,
   TrendHero,
+  windowRange,
 } from "./stats/charts";
 import { SplitTable } from "./stats/tables";
 import type { StatsSummary } from "@/types";
@@ -298,7 +299,7 @@ export function StatsPage() {
           <CardRow testId="stats-totals" title="Tokens and cost" cards={tokenCards(t)} />
           {activity && <CardRow testId="stats-activity" title="Activity" cards={activity} />}
 
-          <TrendHero rows={data.by_day} />
+          <TrendHero rows={data.by_day} range={windowRange(data.generated_at, data.window_days)} />
 
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             <ModelBars rows={data.by_model} />

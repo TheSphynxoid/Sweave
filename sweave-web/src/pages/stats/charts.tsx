@@ -72,21 +72,43 @@ const tooltipItemStyle = { color: "var(--color-popover-foreground)" };
 // =====================================================================
 type DayRow = { day: string } & StatsCell;
 
-/** Rows sorted by day, with an all-zero row for each missing day in between. */
-export function fillDays(rows: DayRow[]): DayRow[] {
+const DAY_MS = 86_400_000;
+
+/**
+ * Rows sorted by day, with an all-zero row for each missing day. The
+ * span is `range` (the summary's window) when given, else first to last
+ * row; rows outside the range are kept.
+ */
+export function fillDays(rows: DayRow[], range?: { from: string; to: string }): DayRow[] {
   const sorted = [...rows].sort((a, b) => a.day.localeCompare(b.day));
-  if (sorted.length < 2) return sorted;
+  const first = [range?.from, sorted[0]?.day].filter(Boolean).sort()[0];
+  const last = [range?.to, sorted[sorted.length - 1]?.day].filter(Boolean).sort().reverse()[0];
+  if (!first || !last || first === last) return sorted;
   const byDay = new Map(sorted.map((r) => [r.day, r]));
   const out: DayRow[] = [];
-  const end = Date.parse(`${sorted[sorted.length - 1].day}T00:00:00Z`);
-  for (let t = Date.parse(`${sorted[0].day}T00:00:00Z`); t <= end && out.length < 400; t += 86_400_000) {
+  const end = Date.parse(`${last}T00:00:00Z`);
+  for (let t = Date.parse(`${first}T00:00:00Z`); t <= end && out.length < 400; t += DAY_MS) {
     const day = new Date(t).toISOString().slice(0, 10);
     out.push(byDay.get(day) ?? ({ day, turns: 0, failed: 0, input: 0, output: 0, estimated_cost: 0, unpriced: false } as DayRow));
   }
   return out;
 }
 
-export function TrendHero({ rows }: { rows: Array<{ day: string } & StatsCell> }) {
+/** The window's first and last day, from the summary's own stamp (server-local date). */
+export function windowRange(generatedAt: string, days: number): { from: string; to: string } | undefined {
+  const to = generatedAt.slice(0, 10);
+  const t = Date.parse(`${to}T00:00:00Z`);
+  if (!Number.isFinite(t) || !(days > 0)) return undefined;
+  return { from: new Date(t - (days - 1) * DAY_MS).toISOString().slice(0, 10), to };
+}
+
+export function TrendHero({
+  rows,
+  range,
+}: {
+  rows: Array<{ day: string } & StatsCell>;
+  range?: { from: string; to: string };
+}) {
   const [ref, width] = useMeasuredWidth(Math.min(720, typeof window !== "undefined" ? window.innerWidth - 64 : 720));
   const reduced = useReducedMotion();
   const [costOverlay, setCostOverlay] = useState(true);
@@ -94,8 +116,8 @@ export function TrendHero({ rows }: { rows: Array<{ day: string } & StatsCell> }
   if (rows.length === 0) return null;
 
   // The ledger only has rows for days with turns; fill the quiet days
-  // between first and last with zeros so the x axis is real time.
-  const data = fillDays(rows).map((r) => ({
+  // of the window with zeros so the x axis is real time.
+  const data = fillDays(rows, range).map((r) => ({
     day: r.day,
     label: r.day.slice(5), // MM-DD
     input: r.input ?? 0,

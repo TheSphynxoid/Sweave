@@ -469,7 +469,10 @@ def build_summary(
 
     return {
         "window_days": days,
-        "generated_at": moment.isoformat(),
+        # With its UTC offset: a naive stamp is read as the *browser's*
+        # local time, so a UI in another zone showed "computed 59m ago"
+        # for a summary built a second earlier. A naive moment is local.
+        "generated_at": moment.astimezone().isoformat(),
         "totals": _final_cell(totals),
         "by_day": _rows(by_day, "day"),
         "by_model": _rows(by_model, "model"),

@@ -195,7 +195,7 @@ describe("StatsCosts", () => {
     renderPage();
     const hero = await screen.findByTestId("stats-sparkline");
     expect(hero.querySelector("svg")).not.toBeNull();
-    // One in + one out point, drawn as dots (single day, no divide-by-zero).
-    expect(hero.querySelectorAll("circle").length).toBeGreaterThanOrEqual(2);
+    // In and out still draw over the window's quiet days (no divide-by-zero).
+    expect(hero.querySelectorAll("path, circle").length).toBeGreaterThanOrEqual(2);
   });
 });

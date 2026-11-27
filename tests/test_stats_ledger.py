@@ -128,6 +128,17 @@ def test_wall_seconds_completed_only():
     assert out["totals"]["turns"] == 2
 
 
+def test_generated_at_carries_its_utc_offset():
+    """A naive stamp is parsed as the browser's local time, so a UI in
+    another zone mislabelled a fresh summary as an hour old."""
+    from sweave.stats.ledger import build_summary
+
+    out = build_summary([], tokens_reader=lambda _d: [], days=0)
+    stamp = datetime.fromisoformat(out["generated_at"])
+    assert stamp.tzinfo is not None
+    assert abs((datetime.now().astimezone() - stamp).total_seconds()) < 60
+
+
 def test_never_raises_on_garbage():
     from sweave.stats.ledger import build_summary
 
