@@ -122,7 +122,7 @@ export function TrendHero({
     label: r.day.slice(5), // MM-DD
     input: r.input ?? 0,
     output: r.output ?? 0,
-    peak: r.context_input ?? 0,
+    peak: r.context_input || null, // no marker on a quiet day
     cost: costOf(r),
     unpriced: (r.unpriced ?? costOf(r) <= 0) && costOf(r) <= 0,
   }));

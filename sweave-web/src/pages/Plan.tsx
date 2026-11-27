@@ -261,7 +261,7 @@ function PlanCard({
       {error && (
         <p className="flex items-start gap-1 text-[11px] leading-snug text-muted-foreground">
           <AlertTriangle size={12} className="mt-px shrink-0 text-amber-600 dark:text-amber-400" />
-          <span className="line-clamp-2 break-all">{error}</span>
+          <span className="line-clamp-2 break-words">{error}</span>
         </p>
       )}
       {r.needs_attention && r.status !== "failed" && (
