@@ -19,9 +19,18 @@ Scopes:
   ``/dev/null``-vs-file sections and marked — new files are the
   most common uncommitted specialist output and must not read as
   "nothing to review") plus ``git diff --stat <base>`` for the
-  file list. Base is the first resolvable of the configured base
-  branch then ``main``/``master``.
-* ``paths`` — in-tree delegation (no worktree) WITH
+  file list. Base is the record's ``base_commit`` when it resolves
+  (the tree's HEAD when the work started), else the first resolvable
+  of the configured base branch then ``main``/``master``.
+* ``commits`` — in-tree delegation (no worktree) with a recorded
+  ``base_commit`` (v17): ``git diff <base_commit>`` in the project dir
+  (everything since the work started: committed + staged + unstaged)
+  plus untracked files, and the commit list ``<base>..HEAD``. Other
+  work landing in the same tree in that window shows too (flagged in
+  the header, never hidden). Before v17 an in-tree bundle diffed
+  against HEAD, so work the specialist had committed was invisible:
+  dogfood run 2's bundle held no diff at all.
+* ``paths`` — in-tree delegation (no worktree, no base commit) WITH
   ``manifest.files_touched``: ``git diff HEAD -- <files>`` in the
   project dir (missing files are skipped, never fatal).
 * ``unscoped`` — in-tree WITHOUT file list: ``git status
@@ -143,6 +152,44 @@ def _resolve_base(cwd: Path, preferred: str | None = None) -> str | None:
     return None
 
 
+def head_commit(cwd: Path) -> str | None:
+    """The full HEAD sha of the repo at *cwd*, or None (not a repo,
+    unborn branch, git missing). Never raises."""
+    ok, out = _git(cwd, "rev-parse", "--verify", "--quiet", "HEAD")
+    sha = out.strip()
+    return sha if ok and sha else None
+
+
+def _resolves(cwd: Path, commit: str | None) -> bool:
+    if not commit:
+        return False
+    ok, _ = _git(cwd, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}")
+    return ok
+
+
+def _commit_list(cwd: Path, base: str) -> list[str]:
+    _, log = _git(cwd, "log", "--oneline", "--no-decorate", f"{base}..HEAD")
+    return [line for line in log.splitlines() if line.strip()]
+
+
+def _files_from_stat(stats: str) -> list[str]:
+    # ` a/b | 12 +++---` — the path is the first `|`-separated field.
+    return [line.split("|")[0].strip() for line in stats.splitlines() if "|" in line]
+
+
+def _with_untracked(cwd: Path, diff: str, files: list[str]) -> str:
+    # Untracked files are invisible to ``git diff``; append them as
+    # marked sections (new files are the most common uncommitted
+    # specialist output).
+    extra, extra_files = _untracked_sections(cwd)
+    if extra:
+        diff += ("\n" if diff and not diff.endswith("\n") else "") + extra
+        for rel in extra_files:
+            if rel not in files:
+                files.append(rel)
+    return diff
+
+
 def build_review_bundle(
     *,
     delegation_id: str,  # noqa: ARG001 — kept for call-site clarity
@@ -150,6 +197,7 @@ def build_review_bundle(
     manifest_files: list[str] | None,
     project_dir: Path | None = None,
     base_branch: str | None = None,
+    base_commit: str | None = None,
     max_bytes: int = MAX_BUNDLE_BYTES,
 ) -> dict[str, Any]:
     """Build the review material for one delegation.
@@ -157,39 +205,33 @@ def build_review_bundle(
     Returns a dict with ``scope`` (worktree/paths/unscoped/
     missing:<reason>), ``diff`` (redacted body, may be ""), ``files``
     (from ``--stat`` or the manifest list), ``stats`` (raw stat text),
-    ``redactions`` (count), ``truncated`` (bool), and ``base``
-    (resolved base branch or None). Pure computation — no disk
-    writes (the runner persists the artifact).
+    ``redactions`` (count), ``truncated`` (bool), ``base`` (the base
+    commit or branch, or None) and ``commits`` (``<base>..HEAD``
+    one-liners; empty when there is no base commit). Pure computation
+    — no disk writes (the runner persists the artifact).
     """
     files: list[str] = []
     stats = ""
     base: str | None = None
+    commits: list[str] = []
 
     wt = Path(worktree_path) if worktree_path else None
     if wt is not None and wt.is_dir() and _is_repo(wt):
-        base = _resolve_base(wt, preferred=base_branch)
+        if _resolves(wt, base_commit):
+            base = base_commit
+            commits = _commit_list(wt, base)
+        else:
+            base = _resolve_base(wt, preferred=base_branch)
         if base is None:
             return {
                 "scope": "missing:no-base", "diff": "", "files": [],
                 "stats": "", "redactions": 0, "truncated": False,
-                "base": None,
+                "base": None, "commits": [],
             }
         _, stats = _git(wt, "diff", "--stat", base)
         _, diff = _git(wt, "diff", base)
-        for line in stats.splitlines():
-            # ` a/b | 12 +++---` — last `|`-separated field is the
-            # graph; the path is the first field.
-            if "|" in line:
-                files.append(line.split("|")[0].strip())
-        # Untracked files are invisible to the diff above; append
-        # them as marked sections (new files are the most common
-        # uncommitted specialist output).
-        extra, extra_files = _untracked_sections(wt)
-        if extra:
-            diff += ("\n" if diff and not diff.endswith("\n") else "") + extra
-            for rel in extra_files:
-                if rel not in files:
-                    files.append(rel)
+        files = _files_from_stat(stats)
+        diff = _with_untracked(wt, diff, files)
         scope = "worktree"
     elif wt is not None:
         return {
@@ -207,7 +249,15 @@ def build_review_bundle(
                 "base": None,
             }
         touched = [f for f in (manifest_files or []) if f]
-        if touched:
+        if _resolves(repo, base_commit):
+            base = base_commit
+            commits = _commit_list(repo, base)
+            _, stats = _git(repo, "diff", "--stat", base)
+            _, diff = _git(repo, "diff", base)
+            files = _files_from_stat(stats)
+            diff = _with_untracked(repo, diff, files)
+            scope = "commits"
+        elif touched:
             _, diff = _git(repo, "diff", "HEAD", "--", *touched)
             _, stats = _git(repo, "diff", "--stat", "HEAD", "--", *touched)
             files = list(touched)
@@ -237,6 +287,7 @@ def build_review_bundle(
         "redactions": redactions,
         "truncated": truncated,
         "base": base,
+        "commits": commits,
     }
 
 
@@ -250,6 +301,7 @@ def artifact_header(
     stats: str,
     redactions: int,
     truncated: bool,
+    commits: list[str] | None = None,
 ) -> str:
     """Human-readable header prepended to the stored ``.diff`` file."""
     lines = [
@@ -260,11 +312,17 @@ def artifact_header(
         f"# redactions: {redactions}",
         f"# truncated: {truncated}",
         "#",
-        "# scopes: worktree = worktree-vs-base; paths = manifest "
+        "# scopes: worktree = worktree-vs-base; commits = the project "
+        "tree vs the commit the work started from (other work in the "
+        "same tree in that window shows too); paths = manifest "
         "files vs HEAD; unscoped = worktree-wide vs HEAD (may "
         "include unrelated user changes — shown, never hidden).",
         "",
     ]
+    if commits:
+        lines.append(f"# commits since base ({len(commits)}) --")
+        lines.extend(f"# {c}" for c in commits)
+        lines.append("")
     if stats.strip():
         lines.append("# --stat --")
         lines.extend(f"# {s}" for s in stats.splitlines())
@@ -291,6 +349,7 @@ def write_bundle_artifact(
         stats=bundle.get("stats", ""),
         redactions=bundle.get("redactions", 0),
         truncated=bundle.get("truncated", False),
+        commits=bundle.get("commits") or [],
     )
     content = header + bundle.get("diff", "")
     data = content.encode("utf-8", errors="replace")

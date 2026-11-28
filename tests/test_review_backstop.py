@@ -127,7 +127,7 @@ async def test_backstop_spawns_reviewer_parented_to_target(tmp_path: Path):
     assert sub["agent"] == "reviewer"
     assert sub["parent_task_id"] == impl.delegation_id
     assert sub["project_name"] == "demo"
-    assert sub["manifest"]["source"] == "review_backstop"
+    assert sub["reason"].startswith("review backstop for")
     assert "sweave/x/backend" in sub["task"]
     # Persisted where cancel will find it (the incident's lesson).
     rec = store.get(sub["parent_task_id"])
@@ -357,7 +357,7 @@ async def test_child_settling_after_its_turn_ended_gets_a_reviewer(tmp_path: Pat
     assert sub["agent"] == "reviewer"
     assert sub["parent_task_id"] == impl.delegation_id
     assert sub["parent_session_id"] == session.id
-    assert sub["manifest"]["source"] == "review_backstop"
+    assert sub["reason"].startswith("review backstop for")
 
 
 @pytest.mark.asyncio

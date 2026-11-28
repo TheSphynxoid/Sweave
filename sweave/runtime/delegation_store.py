@@ -80,7 +80,7 @@ from sweave.timestamps import parse_stamp, stamp
 logger = logging.getLogger(__name__)
 
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 SCHEMA_VERSION_PREP = 1  # M1.prep records
 SCHEMA_VERSION_V2 = 2  # M1.1 records
 SCHEMA_VERSION_V3 = 3  # M1.6 records
@@ -97,6 +97,7 @@ SCHEMA_VERSION_V13 = 13  # M2.2 follow-up records (fix_of + fix_round)
 SCHEMA_VERSION_V14 = 14  # session handoff records (target_session_id + report)
 SCHEMA_VERSION_V15 = 15  # session tree records (detached_at)
 SCHEMA_VERSION_V16 = 16  # concurrent-tools Step 2 records (joined_in_turn_at)
+SCHEMA_VERSION_V17 = 17  # review packet records (base_commit + reason)
 
 # Status transitions (closed set; JobRunner enforces them):
 #   queued   -> running
@@ -269,8 +270,12 @@ class Manifest(TypedDict, total=False):
 
     * ``files_touched`` — list of repo-relative paths the specialist
       created or modified.
-    * ``intent`` — free-text summary of what the work was supposed to do
-      (for the R2 resolution skill's diff3 + manifest payload).
+    * ``intent`` — the specialist's own summary of what the work does
+      (for the R2 resolution skill's diff3 + manifest payload). Not the
+      delegator's reason for handing the work off: that is
+      ``Delegation.reason`` (v17). Before v17 the defer paths wrote the
+      reason here, and the review brief read it as the task (dogfood
+      run 2, 2026-11-26).
     * ``confidence`` — 0.0–1.0 self-rated confidence in the result. None
       means the specialist declined to rate.
     * ``breaking_change`` — True if the work should be reviewed extra
@@ -312,8 +317,10 @@ class ReviewRequest(TypedDict, total=False):
       defer to (e.g. ``"reviewer"``).
     * ``diff_ref`` — ``{worktree_path, branch, pr_url}`` pointer at
       the finished work.
-    * ``manifest_summary`` — the finishing specialist's manifest
-      intent, when present.
+    * ``manifest_summary`` — pre-v17 records only: it copied
+      ``manifest.intent``, which then held the delegator's reason, not a
+      summary. New requests leave it out; the review brief reads the
+      record's ``task`` / ``output`` / ``reason`` directly.
     * ``confidence`` — the finishing specialist's manifest
       confidence, when present.
     * ``requested_at`` — ISO timestamp of the review transition.
@@ -510,6 +517,16 @@ class Delegation:
     # Timestamp pattern matches the sibling stamp fields (isoformat in
     # both directions).
     joined_in_turn_at: datetime | None = None
+    # v17 (review packet, 2026-11-29). ``base_commit``: HEAD of the tree
+    # the delegation works in (its worktree, else the project dir), taken
+    # once when the work starts; the review bundle diffs against it, so
+    # committed work is reviewed too. One writer:
+    # ``JobRunner._record_base_commit``. ``reason``: why the delegator
+    # handed the work off (the defer ``reason``), written at submit. It
+    # used to ride in ``manifest.intent``; the manifest is the
+    # specialist's self-report.
+    base_commit: str | None = None
+    reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -561,8 +578,10 @@ class Delegation:
             d = _migrate_v13_to_v14(d)
         if schema_version < SCHEMA_VERSION_V15:
             d = _migrate_v14_to_v15(d)
-        if schema_version < SCHEMA_VERSION:
+        if schema_version < SCHEMA_VERSION_V16:
             d = _migrate_v15_to_v16(d)
+        if schema_version < SCHEMA_VERSION:
+            d = _migrate_v16_to_v17(d)
         # Always normalise to the current version on the record. The
         # migration step brings the field set up; this stamps the
         # version so the in-memory object matches what a fresh record
@@ -770,6 +789,34 @@ def _migrate_v15_to_v16(d: dict[str, Any]) -> dict[str, Any]:
     the ``joined`` endpoint existed — default None.
     """
     d.setdefault("joined_in_turn_at", None)
+    return d
+
+
+#: ``manifest.source`` values only the delegating side ever wrote (the
+#: defer paths and the review backstop). A manifest carrying one is a
+#: delegator's reason, not a specialist's report.
+DELEGATOR_MANIFEST_SOURCES = frozenset({"orchestrator_defer", "review_backstop"})
+
+
+def _migrate_v16_to_v17(d: dict[str, Any]) -> dict[str, Any]:
+    """Bring a v16 record forward to the v17 field set (review packet).
+
+    ``base_commit`` was never captured: None (the bundle keeps its
+    pre-v17 scopes). A manifest the delegating side wrote
+    (``{intent, source}`` with a delegator source) moves to ``reason``
+    and the manifest is cleared, so ``manifest`` means the specialist's
+    self-report on every record.
+    """
+    d.setdefault("base_commit", None)
+    d.setdefault("reason", None)
+    manifest = d.get("manifest")
+    if isinstance(manifest, dict) and manifest.get("source") in DELEGATOR_MANIFEST_SOURCES:
+        if d.get("reason") is None and manifest.get("intent"):
+            d["reason"] = str(manifest["intent"])
+        rest = {
+            k: v for k, v in manifest.items() if k not in {"intent", "source"}
+        }
+        d["manifest"] = rest or None
     return d
 
 

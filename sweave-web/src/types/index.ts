@@ -292,6 +292,10 @@ export interface Delegation {
   pr_url: string | null;
   parent_task_id: string | null;
   manifest: Record<string, unknown> | null;
+  /** v17: the delegator's reason for handing the work off (it used to ride in manifest.intent). */
+  reason?: string | null;
+  /** v17: the tree's HEAD when the work started; the review bundle diffs against it. */
+  base_commit?: string | null;
   depth: number;
   chain_root_id: string | null;
   coordination_tokens: number;
@@ -305,7 +309,6 @@ export interface Delegation {
   verdict?: ReviewVerdict | null;
   review_request?: {
     reviewer_hint?: string | null;
-    manifest_summary?: string | null;
     requested_at?: string | null;
   } | null;
   review_bundle?: ReviewBundle | null;

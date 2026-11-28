@@ -221,6 +221,18 @@ test("fire-and-forget (blocking false) still returns queued:, no polls, no joine
   });
 });
 
+test("the defer reason is posted as `reason`, never as a manifest (v17)", async () => {
+  const stub = childStub({ blocking: false, statuses: ["done"] });
+  await withStub(stub.handler, async (seen) => {
+    await callDefer(
+      { target: "backend", task: "build it", reason: "big build", blocking: false },
+      rc(),
+    );
+    assert.equal(seen[0].body.reason, "big build");
+    assert.equal(seen[0].body.manifest, undefined);
+  });
+});
+
 test("abort mid-wait propagates AbortError; no joined POST", async () => {
   const stub = childStub({ blocking: true, statuses: ["running", "running", "running"] });
   await withStub(stub.handler, async (seen) => {

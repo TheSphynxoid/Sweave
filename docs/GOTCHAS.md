@@ -728,6 +728,24 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
    controls that keep the active-project fallback for top-level submits and an
    explicit pin winning).
 
+7. **`manifest` is the specialist's report; the delegator's reason is
+   `reason` (v17, 2026-11-29).** Until v17 every defer path wrote
+   `manifest = {intent: <defer reason>, source: ...}`, while the type
+   said "specialist self-report". The review request then copied
+   `manifest.intent` as `manifest_summary`, and the reviewer brief and
+   the UI showed the delegator's reason as the task's summary. Dogfood
+   run 2's reviewer had to dump `delegations.json` to find the real
+   task. Write a delegator's text to `reason` (submit `reason=`, route
+   body `reason`, engine and MCP send `reason`); never to `manifest`.
+   The migration recognises old delegator manifests by
+   `DELEGATOR_MANIFEST_SOURCES`.
+
+   Companion: **an in-place delegation's review needs `base_commit`.**
+   Without it the in-tree bundle diffs against HEAD, so work the
+   specialist committed shows as no diff at all. `base_commit` has one
+   writer, `JobRunner._record_base_commit`, at tree resolution, and it
+   is kept across retries.
+
 ## Lifecycle & engine contracts
 
 
@@ -1944,6 +1962,9 @@ writes, or subprocess env in the engine.
     count only goes up, because a failed rollup reads as zero.
 
 ## Linux and the remote box (2026-11-25)
+
+**The box `ns564357` stops after 2026-11-29.** The facts below still
+hold for any Linux host. Nothing should plan on that machine.
 
 The first non-Windows run (Ubuntu 26.04, `ns564357` over Tailscale, user
 `sweave`, home `/data/sweave`) failed 156 tests that pass on the laptop.

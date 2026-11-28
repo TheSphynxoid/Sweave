@@ -93,7 +93,7 @@ The cost is a symptom: steps × history, and the step count came from
 1–3. The engine's history handling is the same for every role. The
 implementer, which had a real brief, took 252 steps.
 
-### The fix: rework the review step (proposed)
+### The fix: rework the review step (built 2026-11-29, measured in run 3)
 
 | # | Change | Owner |
 |---|---|---|
@@ -101,6 +101,12 @@ implementer, which had a real brief, took 252 steps.
 | R2 | **One meaning for the manifest.** The orchestrator's delegation reason and the implementer's report become separate fields. The report says what was done and how it was verified (gates run) | the delegation record schema |
 | R3 | **A bounded review question.** Check the implementer's claims and the plan's review focus (if the task names one) against the diff. Done = every claim and focus item has a finding, then file the verdict. The generic dimensions apply to the diff, not the codebase | the backstop brief (`_build_review_task`) + the reviewer charter |
 | R4 | The terminal action: the `verdict` tool | done (`aab3ce3`) |
+
+R1–R3 are built: v17 `base_commit` + `reason`, bundle scope `commits`,
+`sweave/runtime/review.py` `build_review_brief`, the reviewer charter.
+What would show it failed: run 3's reviewer still spends more than ~30
+steps orienting, or still re-checks findings after its checklist is
+done.
 
 With this, a review's length tracks the size of the change and of its
 claims, not the size of the codebase. A large change still gets a long

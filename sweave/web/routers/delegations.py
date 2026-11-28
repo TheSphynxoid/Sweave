@@ -92,6 +92,9 @@ class TaskSubmitV2(BaseModel):
     parent_task_id: Optional[str] = None
     # M1.1: optional specialist self-report; generation is M1.6 scope.
     manifest: Optional[Manifest] = None
+    # v17: the delegator's reason for handing the work off (the defer
+    # ``reason``). Its own field: it used to ride in ``manifest.intent``.
+    reason: Optional[str] = None
     # M2.0: optional caller-supplied estimate (record only — no
     # enforcement, no calibration). Unknown keys are ignored (lenient:
     # a strict shape here would 422 whole submits on LLM-supplied
@@ -445,11 +448,7 @@ async def submit_task_v2(
                 parent=parent,
                 target=agent,
                 task=request.task,
-                reason=(
-                    request.manifest.get("intent", "")
-                    if isinstance(request.manifest, dict)
-                    else ""
-                ),
+                reason=request.reason or "",
             )
         except ChainError as e:
             # Incident 2026-09-11 (a re-dispatch refused because the
@@ -510,6 +509,7 @@ async def submit_task_v2(
         project_name=project_name,
         parent_task_id=request.parent_task_id,
         manifest=request.manifest,
+        reason=request.reason,
         depth=new_delegation.depth if new_delegation else 0,
         chain_root_id=new_delegation.chain_root_id if new_delegation else None,
         coordination_tokens=new_delegation.coordination_tokens if new_delegation else 0,

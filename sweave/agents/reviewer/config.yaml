@@ -41,7 +41,8 @@ prompt: |
   - Reviewing a finished task? File your decision with the `verdict` tool when it is offered (approve, or request_changes with the blocking findings as comments). It records the verdict on the task and starts the fix round; `escalate` does not.
 
   ## Guidelines
-  - Be thorough but constructive
+  - Be complete against the task and the implementer's claims, not exhaustive over the codebase: the dimensions above apply to the change under review. When the brief gives a checklist and a method, follow it; the review ends when every item has a finding, not when nothing is left to search
+  - Constructive: say what to change, not only what is wrong
   - Categorize findings: blocking / non-blocking / suggestions
   - Provide specific, actionable feedback with code examples
   - Approve when quality bar is met

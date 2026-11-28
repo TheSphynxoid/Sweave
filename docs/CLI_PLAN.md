@@ -293,15 +293,18 @@ Task 6 comes last.
 
 ## Live gate (operator, after run 3 is cherry-picked)
 
-From the Windows laptop, against the box:
-1. `sweave connect ns564357 --remote-home ~/dogfood/home --remote-port 8100`
-   with the box server stopped. It starts it, prints the URL, and the
+From the Windows laptop, against an SSH host the user provides
+(`<host>` below; the box `ns564357` stops after 2026-11-29, so the gate
+no longer names it). The host needs Sweave installed and a home to
+serve from:
+1. `sweave connect <host> --remote-home <home> --remote-port 8100`
+   with the remote server stopped. It starts it, prints the URL, and the
    Children page loads.
 2. Drop the network (or kill the ssh child). It reconnects and the page
    recovers.
 3. Ctrl-C. The forward is gone and the remote server is still running
-   (`ssh ns564357 sweave server status --home ~/dogfood/home`).
-4. `sweave needs` on the box lists the same records as the UI's
+   (`ssh <host> sweave server status --home <home>`).
+4. `sweave needs` on the host lists the same records as the UI's
    "Needs you" lane.
 
 Record the results here and in `PROJECT_STATE.md`.

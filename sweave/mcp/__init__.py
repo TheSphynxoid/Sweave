@@ -338,7 +338,7 @@ async def _defer(ctx: Any, params: types.CallToolRequestParams) -> types.CallToo
         "parent_task_id": caller_delegation_id,
     }
     if reason:
-        body["manifest"] = {"intent": reason, "source": "orchestrator_defer"}
+        body["reason"] = reason
     if estimate is not None:
         body["estimate"] = estimate
     if blocking is not None:

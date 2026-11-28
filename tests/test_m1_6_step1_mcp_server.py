@@ -209,9 +209,10 @@ async def test_defer_submits_child_via_v2_tasks_with_parent_link(
     assert body["agent"] == "backend"
     assert body["task"] == "Write a hello.py that prints OK"
     assert body["parent_task_id"] == "del-parent-xyz"
-    # The reason is recorded as a manifest.intent hint (R6 dispatch
-    # training signal).
-    assert body["manifest"]["intent"] == "minimal reproducible task"
+    # The reason is the record's own ``reason`` field (v17); the
+    # manifest is the specialist's self-report, never the delegator's.
+    assert body["reason"] == "minimal reproducible task"
+    assert "manifest" not in body
 
 
 @pytest.mark.asyncio

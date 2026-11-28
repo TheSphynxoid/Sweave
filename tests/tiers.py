@@ -70,6 +70,7 @@ INTEGRATION_FILES = frozenset({
     "test_project_config",
     "test_r4_0_wire_shape",
     "test_review_bundle",
+    "test_review_packet",
     "test_security_secrets",
     "test_serve_runner",
     "test_session_change_log",

@@ -65,6 +65,7 @@ information disclosure, LLM06 excessive agency).
 | C5 | A child's output entering the parent's synthesis is labelled as the child's report, not as orchestrator or user instructions | invariant | `sweave/chat/loop.py` synthesis | — | ❓ |
 | C6 | An injection test corpus (known attack strings in files, pages, tool output, child reports) runs against the gates; a model that follows one must still be stopped by the gate | default | planned: tests | — | 📐 |
 | C7 | Escalations and asks cannot be spoofed by content (an agent's text claiming "the user approved" grants nothing) | invariant | escalation store, permission bridge | — | ❓ |
+| C8 | The backstop reviewer's brief (2026-11-29) labels each agent-written span with its author: the task as written by the delegator, the report as untrusted and written by the implementer. Neither is presented as the user's or the system's instruction, and the delegator's reason is never shown as the task | invariant | `sweave/runtime/review.py` (`build_review_brief`) | `tests/test_review_packet.py` | ✅ |
 
 ## D. Agent capabilities and grants
 

@@ -345,7 +345,11 @@ function OutcomeTab({ d, detail }: { d: Delegation; detail?: DelegationDetail })
       {d.review_request && (
         <Section title="Review requested" testId="outcome-review">
           <div className="space-y-1 text-sm text-muted-foreground">
-            {d.review_request.manifest_summary && <p>{d.review_request.manifest_summary}</p>}
+            {d.base_commit && (
+              <p>
+                Since commit <code className="font-mono text-xs text-foreground">{d.base_commit.slice(0, 10)}</code>
+              </p>
+            )}
             {d.review_bundle?.path && (
               <p>
                 Diff: <code className="font-mono text-xs text-foreground">{d.review_bundle.path}</code>

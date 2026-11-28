@@ -58,8 +58,27 @@ round itself and reaches the session's next orchestrator turn once;
 a task submitted without a model records the one it ran on; text from
 separate model steps is separated in the recorded output; a compact
 run makes no scratch folder and a second `/compact` is refused.
-Open with the user: review cost and the orchestrator's solo
-exploration (`docs/DOGFOOD_OPEN_QUESTIONS.md`).
+
+Review step reworked (2026-11-29, run-2 point 5; root cause in
+`docs/DOGFOOD_OPEN_QUESTIONS.md` Q1). The reviewer used to get the
+delegator's reason as "the task", no diff and no end. Now:
+- the record carries `reason` (the delegator's) apart from `manifest`
+  (the specialist's self-report), with migration v16 -> v17;
+- the record carries `base_commit` (the tree's HEAD when the work
+  starts), and the review bundle diffs against it, so committed
+  in-place work is reviewed (scope `commits`);
+- the brief (`sweave/runtime/review.py` `build_review_brief`) carries
+  the task, the implementer's report (untrusted), where the change is,
+  and a checklist method that ends with `verdict`.
+
+Run 3 measures whether this holds. The orchestrator's solo exploration
+(Q2) is ruled "measure first".
+
+Where runs happen: the Linux box `ns564357` stops after 2026-11-29.
+Run 3 and later run on the local laptop setup. Runs 1–2's evidence
+(traces, engine journals, records) is archived outside the repo on the
+operator's laptop. The `sweave connect` live gate uses another SSH host
+the user provides.
 
 ### UI/UX pass (2026-11-27)
 Stats (readable numbers and costs, the summary stamp carries its UTC

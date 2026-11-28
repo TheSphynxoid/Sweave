@@ -413,9 +413,6 @@ class DelegationManager:
         caller (JobRunner integration in step 3) is responsible for
         persisting via the per-project store.
         """
-        manifest: dict[str, Any] | None = None
-        if reason:
-            manifest = {"intent": reason, "source": "orchestrator_defer"}
         return Delegation(
             agent=target,
             task=task,
@@ -424,7 +421,7 @@ class DelegationManager:
             depth=depth,
             chain_root_id=chain_root_id,
             coordination_tokens=coordination_tokens,
-            manifest=manifest,
+            reason=reason or None,
         )
 
     @classmethod

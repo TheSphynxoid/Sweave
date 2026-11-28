@@ -55,6 +55,7 @@ from sweave.runtime.delegation_store import (
 from sweave.runtime.handoff_types import HANDOFF_KIND
 from sweave.runtime.review_bundle import (
     build_review_bundle,
+    head_commit,
     write_bundle_artifact,
 )
 from sweave.runtime.trace_log import TraceLog
@@ -85,9 +86,11 @@ def build_review_request(delegation: Delegation) -> dict[str, Any]:
     Pure function (producer seam, tested directly): reviewer hint is
     the ``reviewer`` role; the diff pointer comes from the
     delegation's own ``worktree_path``/``branch``/``pr_url``; the
-    manifest summary + confidence ride along when the finishing
-    specialist reported them. No verdict payload (ruling 4 — M2.2
-    owns the contract + conformance check).
+    specialist's self-rated confidence rides along when it reported
+    one. No verdict payload (ruling 4 — M2.2 owns the contract +
+    conformance check). No ``manifest_summary`` (v17): it copied
+    ``manifest.intent``, which held the delegator's reason; the review
+    brief reads ``task`` / ``output`` / ``reason`` off the record.
     """
     manifest = delegation.manifest
     manifest = manifest if isinstance(manifest, dict) else {}
@@ -98,7 +101,6 @@ def build_review_request(delegation: Delegation) -> dict[str, Any]:
             "branch": delegation.branch,
             "pr_url": delegation.pr_url,
         },
-        "manifest_summary": manifest.get("intent"),
         "confidence": manifest.get("confidence"),
         "requested_at": stamp(),
     }
@@ -791,6 +793,7 @@ class JobRunner:
         parent_session_id: str | None = None,
         project_name: str | None = None,
         manifest: Any = None,
+        reason: str | None = None,
         parent_task_id: str | None = None,
         depth: int = 0,
         chain_root_id: str | None = None,
@@ -820,6 +823,8 @@ class JobRunner:
           this to detect loops). None means orchestrator-initiated.
         * ``manifest`` is a self-report the specialist fills in via
           prompt convention. Stored as-is; M1.1 does not generate.
+        * ``reason`` is the delegator's reason for handing the work off
+          (v17; it used to ride in ``manifest.intent``).
         * A ``ChildSession`` entry is written to the parent session
           (bridge) so the UI v1 Children tab keeps rendering.
 
@@ -865,6 +870,7 @@ class JobRunner:
             project_name=project_name,
             parent_task_id=parent_task_id,
             manifest=manifest,
+            reason=(reason or None),
             depth=depth,
             chain_root_id=chain_root_id,
             coordination_tokens=coordination_tokens,
@@ -2136,6 +2142,9 @@ class JobRunner:
                         )
                     except Exception:  # noqa: BLE001
                         pass
+                    await self._record_base_commit(
+                        delegation, store, trace, project_dir
+                    )
                     if not await self._capture_task_snapshot(
                         delegation,
                         trace,
@@ -2916,6 +2925,41 @@ class JobRunner:
                 return
             await asyncio.sleep(poll_interval)
 
+    async def _record_base_commit(
+        self,
+        delegation: Delegation,
+        store: Any,
+        trace: TraceLog,
+        project_dir: Path | None,
+    ) -> None:
+        """Record the commit the work starts from (v17 ``base_commit``).
+
+        The one writer of the field: HEAD of the tree the delegation
+        works in (its worktree, else the project dir), taken once, when
+        the tree is resolved and before the specialist runs. A retry
+        keeps the first value, so the review covers every attempt. The
+        review bundle diffs against it, so work the specialist commits
+        is reviewed too. Not a repo: stays None (the bundle keeps its
+        older scopes). Never raises.
+        """
+        if delegation.kind == "chat" or delegation.base_commit:
+            return
+        tree = delegation.worktree_path or project_dir
+        if not tree:
+            return
+        try:
+            sha = await asyncio.to_thread(head_commit, Path(tree))
+        except Exception:  # noqa: BLE001
+            sha = None
+        if not sha:
+            return
+        delegation.base_commit = sha
+        try:
+            await store.update(delegation.delegation_id, base_commit=sha)
+            trace.append("base_commit", {"commit": sha, "tree": str(tree)})
+        except Exception:  # noqa: BLE001
+            pass
+
     async def _capture_review_bundle(
         self, delegation: Delegation, store: Any, trace: TraceLog
     ) -> None:
@@ -2943,6 +2987,7 @@ class JobRunner:
                     else None
                 ),
                 project_dir=project_dir,
+                base_commit=delegation.base_commit,
             )
             if bundle["scope"].startswith("missing"):
                 await store.update(

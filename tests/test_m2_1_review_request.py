@@ -110,7 +110,8 @@ async def test_success_to_review_carries_populated_request():
     assert rec.review_request["diff_ref"] == {
         "worktree_path": "/w", "branch": "feat-x", "pr_url": "http://pr/1",
     }
-    assert rec.review_request["manifest_summary"] == "add the endpoint"
+    # v17: no manifest_summary (it copied the delegator's reason).
+    assert "manifest_summary" not in rec.review_request
     assert rec.review_request["confidence"] == 0.7
     assert rec.review_request["requested_at"]
 
@@ -153,7 +154,7 @@ def test_build_review_request_without_manifest():
     assert req["diff_ref"] == {
         "worktree_path": "/w", "branch": "b", "pr_url": None,
     }
-    assert req["manifest_summary"] is None
+    assert "manifest_summary" not in req
     assert req["confidence"] is None
     assert req["requested_at"]
 

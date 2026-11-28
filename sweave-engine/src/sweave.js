@@ -396,7 +396,7 @@ export async function callDefer(args, runCtx) {
     };
   }
   const body = { task, agent: target, parent_task_id: caller };
-  if (a.reason) body.manifest = { intent: a.reason, source: "orchestrator_defer" };
+  if (a.reason) body.reason = a.reason;
   if (a.estimate !== undefined) body.estimate = a.estimate;
   if (a.blocking !== undefined) body.blocking = a.blocking;
   let childId = "?";

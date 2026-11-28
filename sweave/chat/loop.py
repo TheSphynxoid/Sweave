@@ -255,34 +255,15 @@ def _is_reviewer_agent(agent_name: Any) -> bool:
     return is_reviewer_agent(agent_name)
 
 
-def _build_review_task(target: Any, request: dict[str, Any]) -> str:
+def _build_review_task(
+    target: Any, request: dict[str, Any], project_dir: Any = None
+) -> str:
     """Compose the reviewer brief for one uncovered review target.
+    One owner: :func:`sweave.runtime.review.build_review_brief` (the
+    review packet: task, report, where the change is, the method)."""
+    from sweave.runtime.review import build_review_brief
 
-    Points at the diff (branch/worktree/PR from the review_request)
-    and the original task; the reviewer reports blocking /
-    non-blocking findings in its final summary (the verdict
-    endpoint records them structurally).
-    """
-    diff = request.get("diff_ref") or {}
-    branch = diff.get("branch") or "(no branch)"
-    worktree = diff.get("worktree_path") or "(no worktree)"
-    pr_url = diff.get("pr_url") or "(no PR)"
-    summary = request.get("manifest_summary") or getattr(target, "task", "")
-    return (
-        f"[review backstop for {getattr(target, 'task_id', '?')}] "
-        f"Review this finished work.\n\n"
-        f"Original task: {summary}\n"
-        f"Branch: {branch}\n"
-        f"Worktree: {worktree}\n"
-        f"PR: {pr_url}\n\n"
-        f"Verify correctness, security, and scope against the task; "
-        f"report blocking vs non-blocking findings with file "
-        f"references in your final summary. When you are done, file "
-        f"your decision with the `verdict` tool (approve, or "
-        f"request_changes with the blocking findings as comments): "
-        f"that is what starts the fix. Commit nothing, merge "
-        f"nothing — review only."
-    )
+    return build_review_brief(target, request, project_dir)
 
 
 def direct_worktree_task_id(session_id: str) -> str:
@@ -3547,7 +3528,12 @@ class ChatLoop:
             return
         self._review_backstop_claims.add(target_id)
         try:
-            brief = _build_review_task(target, request)
+            # Re-read: the review bundle pointer lands on the stored
+            # record during the review transition.
+            current = store.get(target_id) or target
+            brief = _build_review_task(
+                current, request, getattr(store, "project_dir", None)
+            )
             reason = f"review backstop for {target_id} (uncovered review_request)"
             try:
                 checked = manager.validate(
@@ -3572,7 +3558,7 @@ class ChatLoop:
                     parent_task_id=target_id,
                     parent_session_id=session_id,
                     project_name=getattr(target, "project_name", None),
-                    manifest={"intent": reason, "source": "review_backstop"},
+                    reason=reason,
                     depth=checked.depth,
                     chain_root_id=checked.chain_root_id,
                     coordination_tokens=checked.coordination_tokens,
