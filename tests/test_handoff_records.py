@@ -19,6 +19,7 @@ from sweave.runtime.handoff_types import (
     HandoffArtifact,
     HandoffReport,
 )
+from sweave.timestamps import stamp
 
 
 def test_constants():
@@ -71,8 +72,8 @@ def test_handoff_record_round_trips_report():
     )
     data = d.to_dict()
     assert data["report"]["artifacts"] == [{"kind": "branch", "ref": "feat/x"}]
-    assert data["report"]["reported_at"] == "2026-11-04T12:00:00"
-    assert data["report_seen_at"] == "2026-11-04T13:00:00"
+    assert data["report"]["reported_at"] == stamp(datetime(2026, 11, 4, 12, 0, 0))
+    assert data["report_seen_at"] == stamp(datetime(2026, 11, 4, 13, 0, 0))
     back = Delegation.from_dict(data)
     assert back.report == d.report
     assert back.report_seen_at == d.report_seen_at

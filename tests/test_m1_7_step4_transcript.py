@@ -39,6 +39,7 @@ from sweave.chat.transcript import (
 )
 from sweave.memory.backends import MemoryEntry
 from sweave.projects import Session
+from sweave.timestamps import stamp
 
 # ---------------------------------------------------------------------------
 # Session field tests
@@ -61,7 +62,7 @@ def test_session_to_dict_roundtrip_preserves_recall_and_snapshot():
         last_git_snapshot="abc123",
     )
     d = s.to_dict()
-    assert d["last_memory_recall_ts"] == now.isoformat()
+    assert d["last_memory_recall_ts"] == stamp(now)
     assert d["last_git_snapshot"] == "abc123"
     s2 = Session.from_dict(d)
     assert s2.last_memory_recall_ts == now

@@ -28,6 +28,7 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from sweave import timestamps
 from sweave.runtime.delegation_store import (
     Manifest,
     is_join_settled,
@@ -994,7 +995,7 @@ def _joined_response(rec: Any, *, created: bool) -> dict:
         "delegation_id": rec.delegation_id,
         "joined_in_turn": True,
         "created": created,
-        "joined_in_turn_at": stamp.isoformat() if stamp is not None else None,
+        "joined_in_turn_at": timestamps.stamp(stamp) if stamp is not None else None,
     }
 
 
@@ -1361,7 +1362,6 @@ async def record_verdict(
                 f"delegation '{delegation_id}' is in status '{rec.status}'; "
                 "only 'review' can carry a verdict",
             )
-        from datetime import datetime as _dt
         await store.update(
             delegation_id,
             verdict={
@@ -1369,7 +1369,7 @@ async def record_verdict(
                 "comments": verdict.comments,
                 "confidence": verdict.confidence,
                 "reviewer": verdict.reviewer,
-                "decided_at": _dt.now().isoformat(),
+                "decided_at": timestamps.stamp(),
                 "gotcha_hits": list(verdict.gotcha_hits),
                 "output_claims_checked": verdict.output_claims_checked,
                 "fix_assignee": verdict.fix_assignee,

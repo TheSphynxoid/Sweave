@@ -13,6 +13,7 @@ from sweave.runtime.locking import (
     atomic_write_json_sync,
     atomic_write_text_sync,
 )
+from sweave.timestamps import parse_stamp, stamp
 
 #: Session storage schema v2 (lazy-load split): ``{id}.json`` carries the
 #: session meta (everything EXCEPT messages); bodies live in
@@ -78,7 +79,7 @@ class Message:
             "id": self.id,
             "role": self.role,
             "content": self.content,
-            "timestamp": self.timestamp.isoformat(),
+            "timestamp": stamp(self.timestamp),
             "agent": self.agent,
             "tool_name": self.tool_name,
             "tool_args": self.tool_args,
@@ -92,7 +93,7 @@ class Message:
             id=data["id"],
             role=data["role"],
             content=data["content"],
-            timestamp=datetime.fromisoformat(data["timestamp"]),
+            timestamp=parse_stamp(data["timestamp"]),
             agent=data.get("agent"),
             tool_name=data.get("tool_name"),
             tool_args=data.get("tool_args"),
@@ -140,8 +141,8 @@ class ChildSession:
             "task": self.task,
             "worktree_path": str(self.worktree_path) if self.worktree_path else None,
             "status": self.status,
-            "created_at": self.created_at.isoformat(),
-            "completed_at": self.completed_at.isoformat() if self.completed_at else None,
+            "created_at": stamp(self.created_at),
+            "completed_at": stamp(self.completed_at) if self.completed_at else None,
             "output": self.output,
             "error": self.error,
             "delegation_id": self.delegation_id,
@@ -156,8 +157,8 @@ class ChildSession:
             task=data["task"],
             worktree_path=Path(data["worktree_path"]) if data.get("worktree_path") else None,
             status=data.get("status", "running"),
-            created_at=datetime.fromisoformat(data["created_at"]),
-            completed_at=datetime.fromisoformat(data["completed_at"]) if data.get("completed_at") else None,
+            created_at=parse_stamp(data["created_at"]),
+            completed_at=parse_stamp(data["completed_at"]) if data.get("completed_at") else None,
             output=data.get("output", ""),
             error=data.get("error"),
             # M1.1: optional on read; legacy JSON files predate the field.
@@ -300,8 +301,8 @@ class Session:
             "id": self.id,
             "project_name": self.project_name,
             "name": self.name,
-            "created_at": self.created_at.isoformat(),
-            "updated_at": self.updated_at.isoformat(),
+            "created_at": stamp(self.created_at),
+            "updated_at": stamp(self.updated_at),
             "status": self.status,
             "current_agent": self.current_agent,
             "mode": self.mode,
@@ -310,7 +311,7 @@ class Session:
             "handoff_of": self.handoff_of,
             "handoff_origin": self.handoff_origin,
             "handoff_detached_at": (
-                self.handoff_detached_at.isoformat() if self.handoff_detached_at else None
+                stamp(self.handoff_detached_at) if self.handoff_detached_at else None
             ),
             "handoff_policy": self.handoff_policy,
             "context": self.context,
@@ -325,7 +326,7 @@ class Session:
             "orchestrator_session_id": self.orchestrator_session_id,
             "specialist_sessions": dict(self.specialist_sessions),
             "last_memory_recall_ts": (
-                self.last_memory_recall_ts.isoformat()
+                stamp(self.last_memory_recall_ts)
                 if self.last_memory_recall_ts is not None
                 else None
             ),
@@ -348,7 +349,7 @@ class Session:
         # and carry message_count instead.
         last_recall_raw = data.get("last_memory_recall_ts")
         last_recall = (
-            datetime.fromisoformat(last_recall_raw)
+            parse_stamp(last_recall_raw)
             if isinstance(last_recall_raw, str)
             else last_recall_raw
         )
@@ -360,8 +361,8 @@ class Session:
             id=data["id"],
             project_name=data["project_name"],
             name=data["name"],
-            created_at=datetime.fromisoformat(data["created_at"]),
-            updated_at=datetime.fromisoformat(data["updated_at"]),
+            created_at=parse_stamp(data["created_at"]),
+            updated_at=parse_stamp(data["updated_at"]),
             status=data.get("status", "active"),
             current_agent=data.get("current_agent"),
             mode=mode,
@@ -370,7 +371,7 @@ class Session:
             handoff_of=data.get("handoff_of"),
             handoff_origin=data.get("handoff_origin"),
             handoff_detached_at=(
-                datetime.fromisoformat(data["handoff_detached_at"])
+                parse_stamp(data["handoff_detached_at"])
                 if isinstance(data.get("handoff_detached_at"), str)
                 else None
             ),
@@ -457,8 +458,8 @@ class Project:
             "name": self.name,
             "path": str(self.path),
             "description": self.description,
-            "created_at": self.created_at.isoformat(),
-            "updated_at": self.updated_at.isoformat(),
+            "created_at": stamp(self.created_at),
+            "updated_at": stamp(self.updated_at),
             "default_harness": self.default_harness,
             "memory_bank": self.memory_bank,
             "model_overrides": self.model_overrides,
@@ -474,8 +475,8 @@ class Project:
             name=data["name"],
             path=Path(data["path"]),
             description=data.get("description", ""),
-            created_at=datetime.fromisoformat(data["created_at"]),
-            updated_at=datetime.fromisoformat(data["updated_at"]),
+            created_at=parse_stamp(data["created_at"]),
+            updated_at=parse_stamp(data["updated_at"]),
             default_harness=_migrate_default_harness(data.get("default_harness")),
             memory_bank=data.get("memory_bank", ""),
             model_overrides=data.get("model_overrides", {}),

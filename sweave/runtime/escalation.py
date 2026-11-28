@@ -59,6 +59,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Union
 
+from sweave.timestamps import stamp
+
 logger = logging.getLogger(__name__)
 
 
@@ -191,7 +193,7 @@ async def read_record_resilient(
 
 
 def _now_iso() -> str:
-    return _now().isoformat()
+    return stamp(_now())
 
 
 async def _emit_via(emitter: EventEmitter | None, event: str, data: dict[str, Any]) -> None:
@@ -382,8 +384,8 @@ class EscalationStore:
             "kind": kind,
             "audience": audience,
             "status": "pending",
-            "created_at": now.isoformat(),
-            "deadline_at": deadline.isoformat() if deadline else None,
+            "created_at": stamp(now),
+            "deadline_at": stamp(deadline) if deadline else None,
             "answered_at": None,
             "response": None,
             "escalation_timeout_seconds": effective_timeout,

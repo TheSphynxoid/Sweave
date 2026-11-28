@@ -16,6 +16,7 @@ from sweave.runtime.subagent_store import (
     SubAgentRun,
     SubAgentRunStore,
 )
+from sweave.timestamps import stamp
 
 # ---- Construction & basic lifecycle -------------------------------------
 
@@ -153,7 +154,7 @@ def test_to_dict_serialises_datetimes():
     r = SubAgentRun(agent="a", started_at=datetime(2026, 8, 29, 12, 0))
     d = r.to_dict()
     assert d["agent"] == "a"
-    assert d["started_at"] == "2026-08-29T12:00:00"
+    assert d["started_at"] == stamp(datetime(2026, 8, 29, 12, 0))
     assert d["finished_at"] is None
     assert d["status"] == "running"
 
@@ -164,7 +165,7 @@ def test_to_dict_after_finish():
     r.status = "done"
     d = r.to_dict()
     assert d["status"] == "done"
-    assert d["finished_at"] == "2026-08-29T12:05:00"
+    assert d["finished_at"] == stamp(datetime(2026, 8, 29, 12, 5))
 
 
 # ---- Defaults -------------------------------------------------------------

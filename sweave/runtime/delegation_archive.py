@@ -27,6 +27,7 @@ from typing import Any
 
 from sweave.runtime.delegation_store import Delegation
 from sweave.runtime.locking import atomic_write_json_sync
+from sweave.timestamps import stamp
 
 logger = logging.getLogger(__name__)
 
@@ -240,8 +241,8 @@ def _aggregate_group(records: list[Delegation]) -> dict[str, Any]:
         "total": len(records),
         "by_status": by_status,
         "by_kind": by_kind,
-        "archived_at": first_archived.isoformat() if first_archived else None,
-        "last_created_at": px.isoformat() if px else None,
+        "archived_at": stamp(first_archived) if first_archived else None,
+        "last_created_at": stamp(px) if px else None,
         "source": "store",
     }
 

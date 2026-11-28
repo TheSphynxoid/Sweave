@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from sweave.timestamps import stamp
+
 # ---------------------------------------------------------------------------
 # Endpoint: POST /api/delegations/{child_id}/joined
 # ---------------------------------------------------------------------------
@@ -84,7 +86,7 @@ def test_joined_success_marks_once(joined_client):
     ts = store.get("child-joined-1").joined_in_turn_at
     assert ts is not None
     first_iso = body["joined_in_turn_at"]
-    assert first_iso == ts.isoformat()
+    assert first_iso == stamp(ts)
     # Idempotent: second call does NOT re-write the timestamp.
     r2 = client.post(
         "/api/delegations/child-joined-1/joined",

@@ -78,6 +78,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from sweave.timestamps import parse_stamp
+
 
 def _read_trace_events(trace_dir: Path, delegation_id: str) -> list[dict[str, Any]]:
     """Read every line of a trace file. Bad lines are skipped (the
@@ -118,7 +120,7 @@ def _parse_ts(value: Any) -> datetime | None:
         return value
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value)
+            return parse_stamp(value)
         except ValueError:
             return None
     return None

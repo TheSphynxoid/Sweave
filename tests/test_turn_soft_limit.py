@@ -406,7 +406,9 @@ async def test_soft_question_names_the_open_bash_command(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_soft_question_survives_tz_aware_stamps(tmp_path: Path):
     """Reviewer N2: an aware ts made `now - ts` raise TypeError, so the
-    question was never filed. Unreadable start -> fall back, still ask."""
+    question was never filed. Unreadable start -> fall back, still ask.
+    Trace stamps carry their offset since 2026-11-28 (sweave.timestamps),
+    so an aware trace stamp is now read, not skipped."""
     from datetime import UTC
 
     store = EscalationStore(base_dir=tmp_path / "esc", timeout_seconds=None)
@@ -423,7 +425,9 @@ async def test_soft_question_survives_tz_aware_stamps(tmp_path: Path):
         ],
     )
     assert runner._turn_elapsed(d) is None
-    assert runner._last_pulse(trace) is None
+    pulse = runner._last_pulse(trace)
+    assert pulse is not None and pulse[1] == "tool.started bash"
+    assert pulse[0] >= 479
     assert await runner._ask_soft_limit(d, trace, budget=14400.0) is True
     rec = await store.get(delegation_id=d.delegation_id)
     assert "Keep waiting or stop it?" in str(rec.get("question") or "")

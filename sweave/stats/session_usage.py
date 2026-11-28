@@ -69,6 +69,8 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any
 
+from sweave.timestamps import parse_stamp, stamp
+
 
 def _num(value: Any) -> float:
     if isinstance(value, bool):
@@ -118,7 +120,7 @@ def _created_of(rec: Any) -> datetime | None:
         return created
     if isinstance(created, str):
         try:
-            return datetime.fromisoformat(created)
+            return parse_stamp(created)
         except ValueError:
             return None
     return None
@@ -657,5 +659,5 @@ def build_session_usage(
         "prompt_composition": _prompt_composition(ordered, _full),
         "tools": _tool_breakdown(members, _full),
         "items": items,
-        "generated_at": (now or datetime.now()).isoformat(),
+        "generated_at": stamp(now or datetime.now()),
     }

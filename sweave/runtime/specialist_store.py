@@ -52,6 +52,7 @@ from sweave.agents.loader import AgentDefinition, load_seed_agents
 from sweave.engine.protocol import ENGINE_HARNESS_NAME
 from sweave.harness.base import ModelRef, model_ref_to_wire
 from sweave.runtime.locking import atomic_write_json_sync
+from sweave.timestamps import parse_stamp, stamp
 
 # Re-exported from sweave.harness.base for backward compatibility
 # (M1.4+M1.5 step 1: ModelRef + model_ref_to_wire became the harness
@@ -306,7 +307,7 @@ class Specialist:
         d = asdict(self)
         for k in ("created_at", "updated_at"):
             if d[k] is not None:
-                d[k] = d[k].isoformat()
+                d[k] = stamp(d[k])
         return d
 
     @classmethod
@@ -316,7 +317,7 @@ class Specialist:
         for k in ("created_at", "updated_at"):
             v = d.get(k)
             if isinstance(v, str):
-                d[k] = datetime.fromisoformat(v)
+                d[k] = parse_stamp(v)
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         kwargs = {k: v for k, v in d.items() if k in known}
         return cls(**kwargs)

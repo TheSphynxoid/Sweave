@@ -55,10 +55,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime
 from typing import Any
 
 from fastapi import WebSocket
+
+from sweave.timestamps import stamp
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +111,7 @@ class WSEventBus:
         envelope = {
             "event": event,
             "data": data,
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": stamp(),
         }
         try:
             payload = json.dumps(envelope)

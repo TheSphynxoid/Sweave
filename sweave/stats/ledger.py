@@ -56,6 +56,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from sweave.timestamps import parse_stamp
+
 
 def _num(value: Any) -> float:
     """Best-effort number coercion (bool excluded — True is not 1 here)."""
@@ -72,7 +74,7 @@ def _day_of(record: Any) -> str | None:
         return created.date().isoformat()
     if isinstance(created, str):
         try:
-            return datetime.fromisoformat(created).date().isoformat()
+            return parse_stamp(created).date().isoformat()
         except ValueError:
             return None
     return None
@@ -83,12 +85,12 @@ def _wall_seconds(record: Any) -> float | None:
     end = getattr(record, "completed_at", None)
     if isinstance(start, str):
         try:
-            start = datetime.fromisoformat(start)
+            start = parse_stamp(start)
         except ValueError:
             start = None
     if isinstance(end, str):
         try:
-            end = datetime.fromisoformat(end)
+            end = parse_stamp(end)
         except ValueError:
             end = None
     if isinstance(start, datetime) and isinstance(end, datetime):
@@ -394,7 +396,7 @@ def build_summary(
             day = None
         if day is not None and days > 0:
             try:
-                age = (moment.date() - datetime.fromisoformat(day).date()).days
+                age = (moment.date() - parse_stamp(day).date()).days
             except ValueError:
                 age = 0
             if age < 0 or age >= days:

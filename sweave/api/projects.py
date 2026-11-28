@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sweave.projects import project_manager
+from sweave.timestamps import stamp
 
 
 @dataclass
@@ -77,8 +78,8 @@ async def list_projects() -> list[dict]:
             "name": p.name,
             "path": str(p.path),
             "description": p.description,
-            "created_at": p.created_at.isoformat(),
-            "updated_at": p.updated_at.isoformat(),
+            "created_at": stamp(p.created_at),
+            "updated_at": stamp(p.updated_at),
             "memory_bank": p.memory_bank,
             "active": active and active.name == p.name,
         }
@@ -196,8 +197,8 @@ def _session_summary(s) -> dict:
         "direct_branch": getattr(s, "direct_branch", None),
         "handoff_of": getattr(s, "handoff_of", None),
         "handoff_origin": getattr(s, "handoff_origin", None),
-        "created_at": s.created_at.isoformat(),
-        "updated_at": s.updated_at.isoformat(),
+        "created_at": stamp(s.created_at),
+        "updated_at": stamp(s.updated_at),
         "message_count": s.message_count,
         "revision": getattr(s, "revision", 0),
         "child_count": len(s.children),

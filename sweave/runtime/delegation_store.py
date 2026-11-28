@@ -75,6 +75,7 @@ from typing import Any, TypedDict
 
 from sweave.runtime.handoff_types import HANDOFF_KIND, HandoffReport
 from sweave.runtime.locking import atomic_write_json
+from sweave.timestamps import parse_stamp, stamp
 
 logger = logging.getLogger(__name__)
 
@@ -517,7 +518,7 @@ class Delegation:
             "report_seen_at", "detached_at", "joined_in_turn_at",
         ):
             if d[k] is not None:
-                d[k] = d[k].isoformat()
+                d[k] = stamp(d[k])
         d["report"] = self.report.to_dict() if self.report is not None else None
         return d
 
@@ -575,7 +576,7 @@ class Delegation:
         ):
             v = d.get(k)
             if isinstance(v, str):
-                d[k] = datetime.fromisoformat(v)
+                d[k] = parse_stamp(v)
         if isinstance(d.get("report"), dict):
             d["report"] = HandoffReport.from_dict(d["report"])
         # Drop unknown fields silently so a future version with extra

@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from sweave.timestamps import parse_stamp, stamp
+
 HANDOFF_KIND = "handoff"
 REPORT_STATUSES = ("completed", "partial", "abandoned")
 ARTIFACT_KINDS = ("branch", "pr", "file", "delegation")
@@ -60,14 +62,14 @@ class HandoffReport:
             "open_questions": list(self.open_questions),
             "cost": dict(self.cost),
             "reported_by": self.reported_by,
-            "reported_at": self.reported_at.isoformat(),
+            "reported_at": stamp(self.reported_at),
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> HandoffReport:
         raw_at = data.get("reported_at")
         if isinstance(raw_at, str):
-            reported_at = datetime.fromisoformat(raw_at)
+            reported_at = parse_stamp(raw_at)
         elif isinstance(raw_at, datetime):
             reported_at = raw_at
         else:

@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
+from sweave.timestamps import stamp
+
 MAX_RUNS = 500
 
 # Closed sets (kept as Literal types so static checkers catch typos).
@@ -68,8 +70,8 @@ class SubAgentRun:
             "status": self.status,
             "parent_session_id": self.parent_session_id,
             "project_name": self.project_name,
-            "started_at": self.started_at.isoformat(),
-            "finished_at": self.finished_at.isoformat() if self.finished_at else None,
+            "started_at": stamp(self.started_at),
+            "finished_at": stamp(self.finished_at) if self.finished_at else None,
             "output_summary": self.output_summary,
         }
         return d

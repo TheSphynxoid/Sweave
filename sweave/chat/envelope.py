@@ -40,8 +40,9 @@ epoch and the fingerprint worthless.
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime
 from typing import Any
+
+from sweave.timestamps import stamp
 
 #: Fields whose change constitutes a new system context, in a fixed
 #: order (the hash must be stable across processes and runs).
@@ -147,7 +148,7 @@ def build_turn_envelope(
         "engine_session_id": engine_session_id,
     }
     envelope["context_epoch"] = context_epoch(envelope)
-    envelope["resolved_at"] = datetime.now().isoformat()
+    envelope["resolved_at"] = stamp()
     return envelope
 
 

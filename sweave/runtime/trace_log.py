@@ -23,11 +23,11 @@ import asyncio
 import json
 import os
 import threading
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from sweave.security import require_safe_identifier
+from sweave.timestamps import stamp
 
 # Event type vocabulary (free-form strings; we don't enforce a closed set
 # but a few common ones are documented here for reference).
@@ -42,7 +42,7 @@ from sweave.security import require_safe_identifier
 
 
 def _now_iso() -> str:
-    return datetime.now().isoformat()
+    return stamp()
 
 
 class TraceLog:

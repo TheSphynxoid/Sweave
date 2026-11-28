@@ -47,10 +47,10 @@ instead of a second list, columns that fit their cards, phone layout),
 the sidebar as a drawer below `md`, gzip for responses over 1 KB, and
 the Children redesign: a split view at `/children/:id` over one detail
 surface (`DelegationBody`), with the detail payload slimmed from up to
-6.8 MB to under 1 MB and tool outputs fetched per call. Known follow-up:
-record timestamps are naive server-local ISO, so a browser in another
-time zone shows relative times off by the offset (the summary stamp is
-fixed; records are not — changing `to_dict` touches every comparison).
+6.8 MB to under 1 MB and tool outputs fetched per call. Record stamps
+now carry their UTC offset on disk and on the wire (`sweave/timestamps.py`,
+2026-11-28), so a browser in another time zone shows the right relative
+times; in memory they stay naive server-local.
 
 ### What Works (Verified - focused gates)
 - ✅ **B2 permissions: folder-scoped always-allow with the guard

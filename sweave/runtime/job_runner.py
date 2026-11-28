@@ -59,6 +59,7 @@ from sweave.runtime.review_bundle import (
 )
 from sweave.runtime.trace_log import TraceLog
 from sweave.stats.run_watch import shorten_command
+from sweave.timestamps import parse_stamp, stamp
 from sweave.workspace.snapshots import WorktreeSnapshotStore
 
 if TYPE_CHECKING:
@@ -99,7 +100,7 @@ def build_review_request(delegation: Delegation) -> dict[str, Any]:
         },
         "manifest_summary": manifest.get("intent"),
         "confidence": manifest.get("confidence"),
-        "requested_at": datetime.now().isoformat(),
+        "requested_at": stamp(),
     }
 
 
@@ -1535,9 +1536,9 @@ class JobRunner:
             if not isinstance(ev, dict) or ev.get("event") not in PULSE_EVENTS:
                 continue
             try:
-                ts = datetime.fromisoformat(str(ev.get("ts", "")))
+                ts = parse_stamp(str(ev.get("ts", "")))
                 age = (now - ts).total_seconds()
-            except (ValueError, TypeError):  # TypeError: a tz-aware stamp
+            except (ValueError, TypeError):
                 continue
             if age < 0:
                 continue

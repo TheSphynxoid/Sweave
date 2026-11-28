@@ -27,6 +27,7 @@ from datetime import datetime
 from typing import Any
 
 from sweave.stats.session_usage import _created_of, _limit_of, _session_members
+from sweave.timestamps import parse_stamp, stamp
 
 #: Terminal statuses: a delegation in one of these has ended.
 _ENDED = frozenset({"done", "failed", "review", "cancelled", "canceled"})
@@ -61,7 +62,7 @@ def _parse_ts(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        return datetime.fromisoformat(value)
+        return parse_stamp(value)
     except ValueError:
         return None
 
@@ -287,7 +288,7 @@ def fold_run(
             list(open_calls.values())[-1][1] if open_calls and not ended else None
         ),
         "last_event": last_event,
-        "last_event_ts": last_ts.isoformat() if last_ts else None,
+        "last_event_ts": stamp(last_ts) if last_ts else None,
         "idle_seconds": int((reference - last_ts).total_seconds()) if last_ts else None,
         "wall_seconds": int((last_ts - first_ts).total_seconds()) if first_ts and last_ts else None,
         "tripped": tripped,
@@ -346,6 +347,6 @@ def build_watch(
         out.append(row)
     return {
         "session_id": session_id,
-        "generated_at": (now or datetime.now()).isoformat(),
+        "generated_at": stamp(now or datetime.now()),
         "delegations": out,
     }

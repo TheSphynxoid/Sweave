@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from sweave.runtime.delegation_store import Delegation
+from sweave.timestamps import stamp
 
 TITLE_MAX_CHARS = 80
 
@@ -84,7 +85,7 @@ def list_conversations(
                 "harness": harness_of(conversation_id),
                 "latest_status": latest.status,
                 "task_count": len(tasks),
-                "last_activity": _activity(latest).isoformat(),
+                "last_activity": stamp(_activity(latest)),
                 "earlier": False,
             }
         )

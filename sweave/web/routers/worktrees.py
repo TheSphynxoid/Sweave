@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 
 from sweave.security import UnsafeIdentifier
+from sweave.timestamps import stamp
 from sweave.web.deps import get_state
 from sweave.web.state import AppState
 
@@ -21,7 +22,7 @@ async def list_worktrees(state: AppState = Depends(get_state)):
                 "branch": wt.branch,
                 "task_id": wt.task_id,
                 "agent": wt.agent_name,
-                "created_at": wt.created_at.isoformat(),
+                "created_at": stamp(wt.created_at),
                 "pr_url": wt.pr_url,
             }
             for wt in worktrees

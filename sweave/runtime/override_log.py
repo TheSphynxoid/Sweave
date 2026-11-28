@@ -20,11 +20,11 @@ import asyncio
 import json
 import logging
 import threading
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from sweave.runtime.locking import atomic_write_json  # noqa: F401  (re-exported)
+from sweave.timestamps import stamp
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +122,7 @@ def make_override_entry(
     ``{ts, project, session_id, task, routed_agent, routed_model, user_agent, source}``.
     """
     return {
-        "ts": datetime.now().isoformat(),
+        "ts": stamp(),
         "project": project,
         "session_id": session_id,
         "task": task,

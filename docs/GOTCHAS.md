@@ -1380,12 +1380,15 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
    server-local ISO (`2026-11-26T01:23:35`); `Date.parse` treats a
    string without an offset as the *browser's* zone. With the box
    on UTC and a laptop one hour east, the stats page said
-   "computed 59m ago" for a fresh summary. The summary stamp now
-   carries its offset (`build_summary`); delegation records do not
-   (changing `Delegation.to_dict` touches every Python comparison
-   that parses them back), so relative times and live run timers
-   are off by the zone difference when browser and server differ.
-   New payload stamps: emit `.astimezone().isoformat()`.
+   "computed 59m ago" for a fresh summary. Fixed 2026-11-28:
+   `sweave/timestamps.py` owns what a stamp means. Writers use
+   `stamp(dt)` (adds the server's UTC offset); readers use
+   `parse_stamp(s)` (back to naive server-local, so in-memory
+   comparisons with `datetime.now()` are unchanged; old naive
+   strings still parse). New stamp on disk or on the wire: use
+   `stamp()`, never `.isoformat()` on a naive datetime. Internal
+   state that is hashed or never shown (change-log keys, undo
+   state, snapshots) keeps `.isoformat()` on purpose.
 
 ## Opencode harness & wire protocol
 

@@ -74,6 +74,7 @@ from sweave.runtime.handoff_types import HANDOFF_KIND
 from sweave.runtime.specialist_runtime import SpecialistRuntime, write_policy_for_mode
 from sweave.runtime.specialist_store import Specialist, parse_model_ref
 from sweave.security import slugify
+from sweave.timestamps import stamp
 from sweave.workspace.snapshots import (
     DEFAULT_LEDGER_BYTE_BUDGET,
     SnapshotBudgetExceeded,
@@ -214,7 +215,7 @@ class _ActiveTurn:
             "delegation_id": self.delegation_id,
             "status": "running",
             "phase": phase,
-            "started_at": self.registered_at.isoformat(),
+            "started_at": stamp(self.registered_at),
             "stream_text": self.stream_text,
             "thinking_text": self.thinking_text,
             "round": self.round,
