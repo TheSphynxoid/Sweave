@@ -61,64 +61,54 @@ the underlying condition and fix that, slowly. Candidates the user
 raised: carry tool results to the reviewer; use the diff system.
 Options B and D are set aside.
 
-### The underlying condition (measured on trace `2de699f7e17f`)
+### Root cause (trace `2de699f7e17f` and the run-2 records)
 
-Each step re-sends the whole history. So a result costs
-*its size × the steps that follow it*, and nothing ever leaves the
-history. That makes the cost quadratic in review length.
+The reviewer was handed nothing it could use. It rebuilt the review
+from scratch, and then had no rule for when it was finished.
 
-- This model gives 168M against the measured 177M.
-- Total tool output was only ~820 KB (~200K tokens). The 177M is that
-  content re-read, not new content.
+1. **Wrong task text.** The brief's "Original task" was
+   `manifest.intent`. That field holds the orchestrator's *reason for
+   delegating* ("…a specialist should own end-to-end"), not the task.
+   The real task was on the record: the plan's line ranges, the
+   constraints, the review focus. The brief did not include it, so the
+   reviewer dumped `delegations.json` (32 KB) to find it.
+   This is referent drift (A2): `intent` means two things.
+2. **No diff address.** `diff_ref` was all null. The work ran in place
+   on a branch, with no worktree and no branch recorded on the
+   delegation. The bundle file `.sweave/reviews/<id>.diff` is 307
+   bytes and has no diff in it. (An earlier note here said the
+   bundle's diff was already there. That was wrong.) The reviewer had
+   to find the commits through `git log` and split them by hand.
+3. **No stopping rule.** The charter lists six generic dimensions
+   (performance, supply chain, docs…) and says "be thorough". The
+   brief never says what is being claimed, so nothing defines done.
+   The reviewer's own todo list marked its planned review finished at
+   step 459. It then spent 453 more steps, one `grep` each with little
+   reasoning text, fact-checking every sentence of its summary, far
+   outside the diff.
+4. **No way to end.** It had no `verdict` tool. That is fixed on master
+   (`aab3ce3`).
 
-Where the cost came from:
+The cost is a symptom: steps × history, and the step count came from
+1–3. The engine's history handling is the same for every role. The
+implementer, which had a real brief, took 252 steps.
 
-| Source | Share of the re-read cost |
-|---|---|
-| Results that entered in steps 0–30 (orientation) | 31% |
-| — of which: a 32 KB dump of the implementer's record | 4% |
-| — of which: the plan, the spec, and the diff re-split per file and read again (the bundle's diff `.sweave/reviews/<id>.diff` was already read) | most of the rest |
-| Old reasoning text | 17% |
+### The fix: rework the review step (proposed)
 
-The steps themselves: 573 of the 930 were one `grep` each. Each was
-cheap in output but paid for the full history.
-
-Simulation: keep a result verbatim for K steps, then replace it with a
-one-line pointer (what it was, where to re-read it).
-
-| Variant | Modelled input | vs as run |
+| # | Change | Owner |
 |---|---|---|
-| as run | 170M | 100% |
-| pointer after 100 steps | 67M | 39% |
-| pointer after 25 steps | 55M | 32% |
-| pointer after 10 steps | 52M | 31% |
-| pointer after 25 + old reasoning dropped | 28M | 16% |
+| R1 | **Review packet from the record.** It holds the target's real task text; its commit range (base at start, head at finish), addressed by git rather than copied; and the diff stat. It is written into the bundle and the brief | `build_review_request` (job_runner), the one writer. The record must capture the base commit at start |
+| R2 | **One meaning for the manifest.** The orchestrator's delegation reason and the implementer's report become separate fields. The report says what was done and how it was verified (gates run) | the delegation record schema |
+| R3 | **A bounded review question.** Check the implementer's claims and the plan's review focus (if the task names one) against the diff. Done = every claim and focus item has a finding, then file the verdict. The generic dimensions apply to the diff, not the codebase | the backstop brief (`_build_review_task`) + the reviewer charter |
+| R4 | The terminal action: the `verdict` tool | done (`aab3ce3`) |
 
-The simulation assumes no re-reads. A real run would buy some back.
-The low sensitivity to K means K can be generous.
+With this, a review's length tracks the size of the change and of its
+claims, not the size of the codebase. A large change still gets a long
+review, which is right, and nothing caps it.
 
-**Why this answers "a static budget is blind":** the per-step history
-becomes bounded by the *working set* (the last K steps plus the
-reviewer's own notes), not by everything read so far. A massive review
-costs roughly linear in its length, not quadratic, and nothing caps
-its depth.
-
-It is also A1's own lesson. The history holds *copies* of things that
-already have an address (a file on disk, the bundle's diff). The
-mechanism replaces a stale copy with its address.
-
-### The candidates, re-framed
-
-| # | Mechanism | What it removes | Notes |
-|---|---|---|---|
-| M1 | **Stale-result pointers** in the engine's provider view (every role, not only the reviewer). Output that has no address (a probe's run) is saved to the scratch folder first, so every pointer can be followed | the quadratic term (~⅔ here) | Owner: the engine's history assembly. The journal stays complete; the provider view is a projection of it (A3). Pointers are applied in batches, not every step, so the prompt prefix stays cacheable between batches |
-| M2 | **A structured review bundle from Sweave.** It holds facts Sweave *witnessed*: the diff split per file and addressable, the diff stat, the plan section the task named, which tests the implementer ran and their exit codes as recorded in the trace | most of orientation (steps 0–30) and duplicate reads | Only witnessed facts, never the implementer's narrative. Run 2's real bug was a wrong test that passed, so the reviewer must still read the tests; it just doesn't have to rediscover where they are |
-| M3 | Old reasoning dropped from the provider view | 17% | Provider-dependent; check what each provider expects back |
-| — | Carrying the implementer's tool *results* (its greps, its reads) | little | They answer the implementer's questions, not the reviewer's. They are copies again, and they would weaken the review's independence |
-
-**Open for the user:** M1 first (general, measured), then M2? And
-should M1 apply to every role from the start, or to the reviewer first
-as a trial?
+The stale-result view (pointers in place of old tool results) is a
+general engine efficiency for every role. It is not the fix for this
+finding, so it is parked.
 
 ## Q2. When should the orchestrator stop exploring and delegate? (run-2 finding 3)
 
