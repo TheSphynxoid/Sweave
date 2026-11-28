@@ -11,7 +11,7 @@
  *   - /chat (M1.9 step 2)
  *   - /children (M1.9 step 3)
  *   - /plan (TRACKING_PLAN Phase A: read-only board over delegations)
- *   - /delegations/:id (R4.1 step 3 scaffold; R4.3 fills in)
+ *   - /children/:id (the delegation detail; /delegations/:id forwards here)
  *   - /memory, /agents, /settings (R4.1 step 3 scaffolds; R4.4 fills in)
  *   - /stats (usage ledger: totals + splits over records + traces)
  */
@@ -27,7 +27,7 @@ import { PlanPage } from "@/pages/Plan";
 import { MemoryPage } from "@/pages/Memory";
 import { AgentsPage } from "@/pages/Agents";
 import { SettingsPage } from "@/pages/Settings";
-import { DelegationDetailPage } from "@/pages/DelegationDetail";
+import { DelegationRedirect } from "@/pages/children/DelegationRedirect";
 import { ConversationPage } from "@/pages/conversation/ConversationView";
 import { NotFoundPage } from "@/pages/NotFound";
 import { ThemeProvider } from "@/lib/theme/ThemeProvider";
@@ -111,22 +111,11 @@ export default function App() {
                       </RouteErrorBoundary>
                     }
                   />
-                  {/* R4.1 step 3: designed scaffolds for the
-                        surfaces whose feature work ships in
-                        R4.3 (delegation detail) and R4.4 (memory
-                        + agents + settings). The scaffolds are
-                        honest: real layout, real empty state, a
-                        "Pending R4.X" badge. Memory/Agents/Settings
-                        content lands in R4.4; delegation detail in
-                        R4.3. */}
-                  <Route
-                    path="delegations/:id"
-                    element={
-                      <RouteErrorBoundary label="Delegation">
-                        <DelegationDetailPage />
-                      </RouteErrorBoundary>
-                    }
-                  />
+                  {/* R4.1 step 3: designed scaffolds for memory,
+                        agents and settings (R4.4). */}
+                  {/* Retired scaffold (2026-11-28): forwards to the
+                      Children detail so old links keep working. */}
+                  <Route path="delegations/:id" element={<DelegationRedirect />} />
                   <Route
                     path="memory"
                     element={

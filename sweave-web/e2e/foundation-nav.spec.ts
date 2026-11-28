@@ -160,15 +160,10 @@ test.describe("R4.1 scaffold presence", () => {
     }
   });
 
-  test("delegation detail scaffold shows the route id", async ({ page }) => {
+  test("the retired delegation address forwards to the Children detail", async ({ page }) => {
     await page.goto(`${SPA}/delegations/abc-123`);
-    await expect(page.getByTestId("page-delegation-detail")).toBeVisible();
-    await expect(page.getByTestId("page-delegation-detail-id")).toHaveText(
-      "abc-123",
-    );
-    await expect(page.getByTestId("scaffold-delegation-badge")).toHaveText(
-      "Pending R4.3",
-    );
+    await expect(page).toHaveURL(/\/children\/abc-123$/);
+    await expect(page.getByTestId("children-page")).toBeVisible();
   });
 });
 

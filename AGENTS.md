@@ -308,7 +308,7 @@ read that whole group first.
 python start_server.py 8100 127.0.0.1   # from repo root; logs web.log / web_err.log
 python stop_server.py                   # ditto
 python run.py --check                   # 16 endpoint tests, throwaway home + free port (SPA mounted from sweave-web/dist)
-cd sweave-web && npm test                # vitest unit suite (572 tests / 66 files, 2026-11-27)
+cd sweave-web && npm test                # vitest unit suite (569 tests / 66 files, 2026-11-28)
 cd sweave-web && npm run test:e2e        # Playwright e2e (CI gate; needs chromium binary)
 python -m pytest tests -n auto -q        # default: unit + integration, parallel (~2124 tests; ~40s on the box)
 python -m pytest tests -n auto -m unit   # fast tier only (~1213 tests, ~35s)

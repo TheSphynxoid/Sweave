@@ -72,7 +72,7 @@ describe("ConversationView", () => {
     const block = screen.getByTestId("conversation-block-1");
     expect(marker.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(marker.textContent).toContain("Task d2");
-    expect(marker.querySelector("a")?.getAttribute("href")).toBe("/delegations/d2");
+    expect(marker.querySelector("a")?.getAttribute("href")).toBe("/children/d2");
     expect(get).toHaveBeenCalledWith("s1", "eng_a");
   });
 

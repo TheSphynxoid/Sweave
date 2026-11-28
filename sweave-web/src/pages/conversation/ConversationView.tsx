@@ -40,7 +40,7 @@ function TaskMarker({ task }: { task: ConversationTask }) {
       className="flex items-center gap-2 border-l-2 border-primary/60 pl-2 text-xs text-muted-foreground"
     >
       <span className="font-semibold uppercase tracking-wide text-[10px]">task</span>
-      <Link to={`/delegations/${encodeURIComponent(task.delegation_id)}`} className="truncate text-foreground hover:underline">
+      <Link to={`/children/${encodeURIComponent(task.delegation_id)}`} className="truncate text-foreground hover:underline">
         {task.title}
       </Link>
       <span className="text-[10px] uppercase tracking-wide">{task.status}</span>
