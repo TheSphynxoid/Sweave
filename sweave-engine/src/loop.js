@@ -418,7 +418,7 @@ export function toolDefsFor(body) {
   const exec = EXEC_TOOL_DEFS.filter((d) => execNames.has(d.name));
   const sweave = sweaveToolsFor(
     body.role === "orchestrator" ? "orchestrator" : "specialist",
-    { handoffId: body.handoff_id || null },
+    { handoffId: body.handoff_id || null, reviewTarget: body.review_target || null },
   );
   return { exec, sweave, all: [...exec, ...sweave] };
 }

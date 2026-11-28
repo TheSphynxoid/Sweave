@@ -40,6 +40,7 @@ from sweave.security import (
     require_safe_identifier,
 )
 from sweave.web.deps import get_state
+from sweave.web.routers.mcp import _check_mcp_token
 from sweave.web.state import AppState
 
 logger = logging.getLogger(__name__)
@@ -1362,49 +1363,168 @@ async def record_verdict(
                 f"delegation '{delegation_id}' is in status '{rec.status}'; "
                 "only 'review' can carry a verdict",
             )
-        await store.update(
-            delegation_id,
-            verdict={
-                "decision": verdict.decision,
-                "comments": verdict.comments,
-                "confidence": verdict.confidence,
-                "reviewer": verdict.reviewer,
-                "decided_at": timestamps.stamp(),
-                "gotcha_hits": list(verdict.gotcha_hits),
-                "output_claims_checked": verdict.output_claims_checked,
-                "fix_assignee": verdict.fix_assignee,
-            },
-        )
-        if state.event_bus is not None:
-            await state.event_bus.publish(
-                "delegation.verdict_recorded",
-                {
-                    "delegation_id": delegation_id,
-                    "decision": verdict.decision,
-                    "reviewer": verdict.reviewer,
-                    "agent": rec.agent,
-                    "task_id": rec.task_id,
-                },
-            )
-        from sweave.runtime.trace_log import TraceLog
-
-        trace = TraceLog(delegation_id, base_dir=state.traces_dir)
-        trace.append(
-            "verdict_recorded",
-            {
-                "decision": verdict.decision,
-                "reviewer": verdict.reviewer,
-            },
-        )
-        trace.close()
-        out = store.get(delegation_id).to_dict()  # type: ignore[union-attr]
-        out["fix_round_spawned"] = None
-        out["fix_proposed"] = None
-        out["fix_rejected"] = None
-        if verdict.decision == "request_changes":
-            await _resolve_fix_outcome(state, store, rec, verdict, out)
-        return out
+        return await _record_verdict(state, store, rec, verdict)
     raise HTTPException(404, f"Delegation '{delegation_id}' not found")
+
+
+async def _record_verdict(state: AppState, store: Any, rec: Any, verdict: VerdictIn) -> dict:
+    """Record *verdict* on *rec* (already checked to be in ``review``)
+    and resolve the fix round. One writer for both callers: the human /
+    automation route above and the reviewer's tool route
+    (``POST /api/mcp/verdict``)."""
+    delegation_id = rec.delegation_id
+    await store.update(
+        delegation_id,
+        verdict={
+            "decision": verdict.decision,
+            "comments": verdict.comments,
+            "confidence": verdict.confidence,
+            "reviewer": verdict.reviewer,
+            "decided_at": timestamps.stamp(),
+            "gotcha_hits": list(verdict.gotcha_hits),
+            "output_claims_checked": verdict.output_claims_checked,
+            "fix_assignee": verdict.fix_assignee,
+        },
+    )
+    if state.event_bus is not None:
+        await state.event_bus.publish(
+            "delegation.verdict_recorded",
+            {
+                "delegation_id": delegation_id,
+                "decision": verdict.decision,
+                "reviewer": verdict.reviewer,
+                "agent": rec.agent,
+                "task_id": rec.task_id,
+            },
+        )
+    from sweave.runtime.trace_log import TraceLog
+
+    trace = TraceLog(delegation_id, base_dir=state.traces_dir)
+    trace.append(
+        "verdict_recorded",
+        {
+            "decision": verdict.decision,
+            "reviewer": verdict.reviewer,
+        },
+    )
+    trace.close()
+    out = store.get(delegation_id).to_dict()  # type: ignore[union-attr]
+    out["fix_round_spawned"] = None
+    out["fix_proposed"] = None
+    out["fix_rejected"] = None
+    if verdict.decision == "request_changes":
+        await _resolve_fix_outcome(state, store, rec, verdict, out)
+    return out
+
+
+class McpVerdictIn(BaseModel):
+    """The reviewer's ``verdict`` tool call. The caller never names the
+    target: it is derived from the caller's own record
+    (:func:`sweave.runtime.review.review_target_of`). Loose types on
+    purpose: a bad value answers a ``rejected:`` line, never a 422."""
+
+    model_config = {"extra": "ignore"}
+
+    caller_delegation_id: Any = None
+    decision: Any = None
+    comments: Any = ""
+    confidence: Any = None
+    fix_assignee: Any = None
+
+
+#: The longest verdict comment a reviewer may file (the human route has
+#: no cap; an agent's comment rides into prompts and the UI).
+VERDICT_COMMENTS_MAX_CHARS = 20_000
+
+
+@router.post("/api/mcp/verdict", dependencies=[Depends(_check_mcp_token)])
+async def mcp_verdict(body: McpVerdictIn, state: AppState = Depends(get_state)) -> dict:
+    """A reviewer files its verdict on the task it was started to review.
+
+    Slash-commands run 2 finding 1 (2026-11-26): the verdict route had no
+    agent tool, so the reviewer escalated to an orchestrator whose turn
+    had ended and the verdict was never read. Answers one contract line
+    (``verdict:`` or ``rejected:``), like the handoff tool routes.
+    """
+    return {"text": await _verdict_line(state, body)}
+
+
+async def _verdict_line(state: AppState, body: McpVerdictIn) -> str:
+    from sweave.runtime.review import review_target_of
+
+    caller_id = body.caller_delegation_id
+    try:
+        caller_id = require_safe_identifier(caller_id, field="caller_delegation_id")
+    except UnsafeIdentifier:
+        return (
+            "rejected: no delegation identity on this turn (runtime wiring — "
+            "end your turn and report it; do not invent an id)"
+        )
+    if body.decision not in ("approve", "request_changes"):
+        return (
+            "rejected: 'decision' must be approve or request_changes "
+            "— fix the call and retry"
+        )
+    comments = body.comments if isinstance(body.comments, str) else ""
+    comments = comments.strip()[:VERDICT_COMMENTS_MAX_CHARS]
+    if body.decision == "request_changes" and not comments:
+        return (
+            "rejected: request_changes needs comments naming the blocking "
+            "findings — fix the call and retry"
+        )
+    confidence = body.confidence
+    if isinstance(confidence, bool) or not isinstance(confidence, int | float):
+        confidence = None
+    elif not 0.0 <= float(confidence) <= 1.0:
+        confidence = None
+    assignee = body.fix_assignee if isinstance(body.fix_assignee, str) else None
+    for store in _all_stores(state):
+        caller = store.get(caller_id)
+        if caller is None:
+            continue
+        target, rejection = review_target_of(caller, store)
+        if rejection is not None:
+            return rejection
+        verdict = VerdictIn(
+            decision=body.decision,
+            comments=comments,
+            confidence=confidence,
+            reviewer=f"{caller.agent} ({caller.delegation_id})",
+            fix_assignee=(assignee.strip() or None) if assignee else None,
+        )
+        try:
+            out = await _record_verdict(state, store, target, verdict)
+        except HTTPException as exc:
+            return f"rejected: {exc.detail}"
+        return _verdict_text(target, body.decision, out)
+    return (
+        "rejected: no delegation identity on this turn (runtime wiring — "
+        "end your turn and report it; do not invent an id)"
+    )
+
+
+def _verdict_text(target: Any, decision: str, out: dict) -> str:
+    head = f"verdict: {decision} recorded on {target.delegation_id} ({target.agent})"
+    if decision == "approve":
+        return f"{head}; the human promotes it. End your turn with your summary."
+    spawned = out.get("fix_round_spawned")
+    proposed = out.get("fix_proposed")
+    refused = out.get("fix_rejected")
+    if isinstance(spawned, dict) and spawned:
+        tail = (
+            f"fix round {spawned.get('fix_round', '?')} started "
+            f"({spawned.get('delegation_id', '?')}, agent {spawned.get('agent', '?')})"
+        )
+    elif isinstance(proposed, dict) and proposed:
+        tail = (
+            f"fix round {proposed.get('fix_round', '?')} proposed "
+            f"(agent {proposed.get('agent', '?')}); the human starts it"
+        )
+    elif refused:
+        tail = f"no fix round: {refused}"
+    else:
+        tail = "no fix round"
+    return f"{head}; {tail}. End your turn with your summary."
 
 
 def _effective_review_fix(state: AppState, project_name: str | None) -> tuple[str, int]:

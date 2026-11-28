@@ -21,6 +21,7 @@
 //   ask_human        -> Human answer: | Human answers: |
 //                       Question <status> — proceed with best judgment.
 //   escalate         -> escalated: | rejected: | error:
+//   verdict          -> verdict: | rejected: | error:
 //   list_specialists -> plain text lines | (no specialists available)
 //
 // Join-settled statuses mirror JOIN_SETTLED_STATUSES
@@ -206,8 +207,31 @@ export const REPORT_BACK_TOOL_DEF = {
   },
 };
 
-export function sweaveToolsFor(role, { handoffId = null } = {}) {
-  if (role !== "orchestrator") return SWEAVE_TOOL_DEFS.filter((t) => t.name === "escalate");
+// The reviewer's verdict (slash-commands run 2 finding 1). Offered only
+// on a run whose request carries review_target: a reviewer started on
+// a finished task. The server derives the judged record from the
+// caller's own record; review_target only decides the offer.
+export const VERDICT_TOOL_DEF = {
+  name: "verdict",
+  description:
+    "File your review decision on the finished task you were started to review. approve, or request_changes with the blocking findings as comments (that starts the fix round). Call it once, at the end. Returns `verdict:` or `rejected: <reason>`.",
+  parameters: {
+    type: "object",
+    properties: {
+      decision: { type: "string", enum: ["approve", "request_changes"] },
+      comments: { type: "string", description: "The findings: blocking first, with file references. Required for request_changes." },
+      confidence: { type: "number", description: "0 to 1, optional." },
+    },
+    required: ["decision"],
+  },
+};
+
+export function sweaveToolsFor(role, { handoffId = null, reviewTarget = null } = {}) {
+  if (role !== "orchestrator") {
+    const defs = SWEAVE_TOOL_DEFS.filter((t) => t.name === "escalate");
+    if (typeof reviewTarget === "string" && reviewTarget) defs.push(VERDICT_TOOL_DEF);
+    return defs;
+  }
   // No escalate: from the orchestrator it would be a notice to itself.
   const defs = [...SWEAVE_TOOL_DEFS.filter((t) => t.name !== "escalate"), ...HANDOFF_TOOL_DEFS];
   if (typeof handoffId === "string" && handoffId) defs.push(REPORT_BACK_TOOL_DEF);
@@ -632,6 +656,26 @@ export async function callEscalate(args, runCtx) {
   }
 }
 
+export async function callVerdict(args, runCtx) {
+  const a = args || {};
+  const caller = runCtx.delegationId;
+  if (!caller) return noIdentity();
+  const body = {
+    caller_delegation_id: caller.trim(),
+    decision: a.decision,
+    comments: typeof a.comments === "string" ? a.comments : "",
+  };
+  if (typeof a.confidence === "number") body.confidence = a.confidence;
+  try {
+    const data = await post("/api/mcp/verdict", body, runCtx.signal);
+    const text = String(data.text || "error: empty response");
+    return { ok: text.startsWith("verdict:"), text };
+  } catch (e) {
+    rethrowAbort(e);
+    return { ok: false, text: `error: ${e}` };
+  }
+}
+
 /**
  * Permission ask round-trip: POST /api/engine/permission (create only,
  * returns the live escalation immediately) then poll
@@ -710,6 +754,8 @@ export async function callSweaveTool(name, args, runCtx) {
       return callHandOff(args, runCtx);
     case "report_back":
       return callReportBack(args, runCtx);
+    case "verdict":
+      return callVerdict(args, runCtx);
     default:
       return { ok: false, text: `rejected: unknown sweave tool: ${name}` };
   }

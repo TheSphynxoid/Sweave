@@ -45,11 +45,21 @@ Plan of record `docs/CLI_PLAN.md` (user ruling 2026-11-28): the CLI
 pass — one CLI client, `sweave server start|stop|status|logs`,
 `sweave needs|answer|done`, `sweave watch --session`,
 `sweave connect <ssh-host>` (SSH-only; a proxy / Sweave-served remote
-access is deferred), and an audit of the existing commands. It waits
-for the provider's weekly limit reset. The slash-commands UI task
-moves to run 4. Open before launch: the slash-commands run-2 findings
-1 (a reviewer's verdict has no reader) and 4 (review cost), see the
-plan's Risks.
+access is deferred), an audit of the existing commands, and the
+`sweave-harness` skill brought up to date with the CLI. It waits for
+the provider's weekly limit reset. The slash-commands UI task moves to
+run 4.
+
+Fixed on master before run 3 (2026-11-28, from slash-commands run 2):
+a reviewer started on a finished task files its decision with the new
+`verdict` tool (`POST /api/mcp/verdict`; the judged record is the
+caller's own parent, `sweave/runtime/review.py`), which starts the fix
+round itself and reaches the session's next orchestrator turn once;
+a task submitted without a model records the one it ran on; text from
+separate model steps is separated in the recorded output; a compact
+run makes no scratch folder and a second `/compact` is refused.
+Open with the user: review cost and the orchestrator's solo
+exploration (`docs/DOGFOOD_OPEN_QUESTIONS.md`).
 
 ### UI/UX pass (2026-11-27)
 Stats (readable numbers and costs, the summary stamp carries its UTC

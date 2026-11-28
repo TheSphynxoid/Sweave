@@ -123,6 +123,20 @@ def validate_worktree_policy(value: Any) -> str:
     return clean
 
 
+def model_ref_string(ref: ModelRef | None) -> str:
+    """The record spelling of a model ref: ``provider/model_id[+variant]``
+    (the inverse of :func:`parse_model_ref`); ``""`` for none."""
+    if not ref:
+        return ""
+    provider = ref.get("provider")
+    model_id = ref.get("model_id")
+    variant = ref.get("variant")
+    text = f"{provider}/{model_id}" if provider and model_id else (model_id or "")
+    if variant and provider and model_id:
+        text = f"{text}+{variant}"
+    return text
+
+
 def parse_model_ref(raw: str | dict | None) -> ModelRef | None:
     """Coerce a string-or-dict to a :class:`ModelRef`.
 

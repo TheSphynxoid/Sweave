@@ -140,6 +140,7 @@ def test_mcp_toolset_includes_escalate(monkeypatch):
         "escalate",
         "hand_off",
         "report_back",
+        "verdict",
     }
 
 

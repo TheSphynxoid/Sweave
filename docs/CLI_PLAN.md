@@ -221,6 +221,17 @@ Task 6 comes last.
   - `DESIGN.md` §4 (a CLI row).
   - `docs/GOTCHAS.md` (anything that bit).
   - `docs/SECURITY_PLAN.md` rows (below).
+  - **The shipped skill `sweave/skills/sweave-harness/SKILL.md`**
+    (user requirement, 2026-11-28): it is what agents read about
+    Sweave itself, so it must describe the CLI as it is after this
+    pass. That means which commands an agent may use to inspect state
+    (`sweave delegation <id>`, `sweave session <id>`, `sweave log`,
+    `sweave needs`) instead of reading state files (run-2 finding 2
+    dug through `escalations/*.json`), and which it must not use
+    (`answer`, `done`, `server stop`, and `connect` are the human's).
+    Extend the drift guard in `tests/test_engine_context.py` so the
+    skill's command list is checked against the CLI's registered
+    commands.
 
 ## Security register rows (same change, AGENTS.md)
 
@@ -228,7 +239,7 @@ Task 6 comes last.
 |---|---|---|---|
 | A8 | `sweave connect` binds its local forward to loopback only and refuses another local host | invariant | Task 5 test |
 | A9 | The CLI never puts the auth token in argv, a log line or a file of its own; `connect` holds the remote token in memory only | invariant | Task 1 + Task 5 tests (the fake ssh records argv) |
-| B6 | `sweave server` pid/log paths are derived from the home, never from request or remote input; `connect` passes host and options as argv, never through a shell string built on the local side | invariant | Task 2 + Task 5 tests |
+| B7 | `sweave server` pid/log paths are derived from the home, never from request or remote input; `connect` passes host and options as argv, never through a shell string built on the local side | invariant | Task 2 + Task 5 tests |
 
 ## Explicit non-goals
 
@@ -259,15 +270,18 @@ Task 6 comes last.
 
 ## Risks
 
-- **Run-2 findings 1 and 4 are still open.**
-  - Finding 1: a backstop reviewer's "fix requested" has no reader. If
-    run 3's reviewer requests a fix, the orchestrator will not see it.
-    The operator handles it as in run 2.
+- **Run-2 finding 1 is fixed on master (2026-11-28); finding 4 is
+  open.**
+  - Finding 1: the reviewer now files a `verdict`, which starts the fix
+    round itself and reaches the next orchestrator turn. Run 3 is the
+    first live test of it: record whether the reviewer used `verdict`
+    and whether the fix round ran.
   - Finding 4: the reviewer spent ~70% of run 2's input and the weekly
     budget. Run 3 is larger (six tasks), so it may hit the limit before
-    it finishes.
-  - Operator options: split run 3 into 3a (Tasks 1–4) and 3b (Tasks 5–6);
-    or fix finding 1 on master first. Choose before launching.
+    it finishes. The review-cost question (and the orchestrator's long
+    solo exploration, run-2 finding 3) is with the user
+    (`docs/DOGFOOD_OPEN_QUESTIONS.md`). If it is not settled before
+    launch, split run 3 into 3a (Tasks 1–4) and 3b (Tasks 5–6).
 - **Process tests on Windows and Linux.** The fake server and fake ssh
   must work on both. The repo is Windows-first, and the run happens on
   the Linux box.

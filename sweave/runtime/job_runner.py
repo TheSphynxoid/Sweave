@@ -2329,6 +2329,22 @@ class JobRunner:
                     except Exception:  # noqa: BLE001
                         pass
 
+                # A task submitted without a model (the review backstop,
+                # fix rounds) runs on the specialist's own model; record
+                # it so the record names what ran and stats can price it
+                # (slash-commands run 2: the backstop reviewer had no
+                # model, so its cost read as unknown).
+                if not delegation.model and model_ref is None:
+                    from sweave.runtime.specialist_store import model_ref_string
+
+                    resolved = model_ref_string(getattr(specialist, "model_ref", None))
+                    if resolved:
+                        try:
+                            await store.update(delegation.delegation_id, model=resolved)
+                            delegation.model = resolved
+                        except Exception:  # noqa: BLE001 — a label, never fail the run
+                            pass
+
                 async def _attempt():
                     # One attempt: same tree, resumed session on
                     # re-runs (nothing is re-created — worktree +

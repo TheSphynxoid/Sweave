@@ -245,13 +245,14 @@ def _is_stale_session_error(error_text: str) -> bool:
 
 
 def _is_reviewer_agent(agent_name: Any) -> bool:
-    """True when an agent name is the reviewer role (seed ``reviewer``
-    or a ``reviewer-*`` custom). Name-shaped heuristic for the
-    review-backstop coverage check — the verdict/fix_of links are
-    the primary signals, this catches reviewer children that never
-    filed either."""
-    name = str(agent_name or "").strip().lower()
-    return name == "reviewer" or name.startswith(("reviewer-", "reviewer_"))
+    """True when an agent name is the reviewer role. Name-shaped
+    heuristic for the review-backstop coverage check — the
+    verdict/fix_of links are the primary signals, this catches
+    reviewer children that never filed either. One owner:
+    :func:`sweave.runtime.review.is_reviewer_agent`."""
+    from sweave.runtime.review import is_reviewer_agent
+
+    return is_reviewer_agent(agent_name)
 
 
 def _build_review_task(target: Any, request: dict[str, Any]) -> str:
@@ -276,7 +277,10 @@ def _build_review_task(target: Any, request: dict[str, Any]) -> str:
         f"PR: {pr_url}\n\n"
         f"Verify correctness, security, and scope against the task; "
         f"report blocking vs non-blocking findings with file "
-        f"references in your final summary. Commit nothing, merge "
+        f"references in your final summary. When you are done, file "
+        f"your decision with the `verdict` tool (approve, or "
+        f"request_changes with the blocking findings as comments): "
+        f"that is what starts the fix. Commit nothing, merge "
         f"nothing — review only."
     )
 
@@ -1301,6 +1305,7 @@ class ChatLoop:
         handoff_owed_to = (
             await service.owed_report_origin(session.id) if service is not None else None
         )
+        verdict_store, review_verdicts = await self._unseen_review_verdicts(session)
         bank_id: str | None = None
         if self.memory_bank_id_resolver is not None:
             try:
@@ -1321,10 +1326,75 @@ class ChatLoop:
             synthesis_budget=self.synthesis_token_cap,
             handoff_reports=handoff_reports,
             handoff_owed_to=handoff_owed_to,
+            review_verdicts=review_verdicts,
         )
         rendered = self._turn_handoff_ids.setdefault(session.id, [])
         rendered += [i for i in composed.handoff_report_ids if i not in rendered]
+        if composed.review_verdict_ids and verdict_store is not None:
+            pending = self.__dict__.setdefault("_turn_verdict_ids", {})
+            seen = pending.setdefault(session.id, (verdict_store, []))[1]
+            seen += [i for i in composed.review_verdict_ids if i not in seen]
         return composed
+
+    async def _unseen_review_verdicts(self, session: Any) -> tuple[Any, list]:
+        """``(store, records)``: verdicts filed on this session's work that
+        no successful turn has shown yet (slash-commands run 2 finding 1:
+        a backstop reviewer files after the turn that started the work has
+        ended, so its verdict has no other way back to the orchestrator).
+
+        Belongs to the session = the record's chain root, or its parent, is
+        one of the session's chat turns. Shown = ``verdict["seen_at"]``,
+        written only by :meth:`_consume_review_verdicts`. Never raises.
+        """
+        try:
+            stores = getattr(self, "delegation_stores", None)
+            if stores is None:
+                return None, []
+            project_dir = (
+                self.project_dir_resolver(session.project_name)
+                if session.project_name and self.project_dir_resolver is not None
+                else None
+            )
+            store = await stores.for_project(project_dir or Path.home() / ".sweave")
+            records = store.list()
+            turns = {
+                r.delegation_id
+                for r in records
+                if getattr(r, "kind", "task") == "chat"
+                and getattr(r, "parent_session_id", None) == session.id
+            }
+            unseen = [
+                r
+                for r in records
+                if isinstance(getattr(r, "verdict", None), dict)
+                and not r.verdict.get("seen_at")
+                and (
+                    getattr(r, "chain_root_id", None) in turns
+                    or getattr(r, "parent_task_id", None) in turns
+                )
+            ]
+            return store, unseen
+        except Exception:  # noqa: BLE001 — a missing section never fails a turn
+            logger.exception("ChatLoop: reading review verdicts failed for %s", session.id)
+            return None, []
+
+    async def _consume_review_verdicts(self, session_id: str, *, success: bool) -> None:
+        """Stamp the verdicts this turn showed as seen — only on success
+        (the handoff-report rule: a failed turn shows them again)."""
+        pending = self.__dict__.get("_turn_verdict_ids") or {}
+        store, ids = pending.pop(session_id, (None, []))
+        if not success or not ids or store is None:
+            return
+        for delegation_id in ids:
+            try:
+                rec = store.get(delegation_id)
+                if rec is None or not isinstance(rec.verdict, dict):
+                    continue
+                await store.update(
+                    delegation_id, verdict={**rec.verdict, "seen_at": stamp()}
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception("ChatLoop: marking verdict %s seen failed", delegation_id)
 
     async def _consume_handoff_reports(self, session_id: str, *, success: bool) -> None:
         """Mark the handoff reports this turn rendered as seen — only on success.
@@ -2128,6 +2198,24 @@ class ChatLoop:
 
         delegation_id = f"compact-{uuid.uuid4().hex[:12]}"
         lock = await self._lock_for(session_id)
+        if lock.locked():
+            # A compaction is not a turn, so _ensure_idle cannot see one
+            # already running; without this a second /compact waited on
+            # the lock for up to the turn budget (slash-commands run 2).
+            raise TurnActiveError(
+                f"Session '{session_id}' is already compacting",
+                snapshot={
+                    "session_id": session_id,
+                    "delegation_id": None,
+                    "status": "running",
+                    "phase": "compacting",
+                    "started_at": None,
+                    "stream_text": "",
+                    "thinking_text": "",
+                    "pending_question": False,
+                    "tools": [],
+                },
+            )
         async with lock:
             # Re-check under the lock: a turn may have started between
             # the guard and the acquisition.
@@ -5443,6 +5531,7 @@ class ChatLoop:
         self._release_chat_chain(delegation_id, store)
         if turn_final:
             await self._consume_handoff_reports(session_id, success=final_status == "done")
+            await self._consume_review_verdicts(session_id, success=final_status == "done")
             await self._refresh_handoff_cost(session_id)
         await self._emit(
             "delegation.status_changed",

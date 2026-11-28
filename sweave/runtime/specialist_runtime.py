@@ -381,6 +381,19 @@ class _ToolActivityProbe:
         return getattr(self._inner, name)
 
 
+def _review_metadata(specialist: Any, delegation: Any) -> dict[str, str]:
+    """``{"review_target": <parent id>}`` for a reviewer started on a
+    finished task, else ``{}``. Decides only whether the engine offers
+    the ``verdict`` tool; the route decides what it may judge
+    (:func:`sweave.runtime.review.review_target_of`)."""
+    if getattr(specialist, "is_orchestrator", False):
+        return {}
+    from sweave.runtime.review import offers_verdict
+
+    target = offers_verdict(delegation)
+    return {"review_target": target} if target else {}
+
+
 def _handoff_metadata(specialist: Any, delegation: Any) -> dict[str, str]:
     """``{"handoff_id": …}`` for an orchestrator chat turn in a session
     started by a handoff, else ``{}``.
@@ -1248,19 +1261,9 @@ class SpecialistRuntime:
                 return None, "engine harness not registered"
 
             used_ref = model_ref or specialist.model_ref
-            if used_ref is not None:
-                _provider = used_ref.get("provider")
-                _model_id = used_ref.get("model_id")
-                _variant = used_ref.get("variant")
-                model_str = (
-                    f"{_provider}/{_model_id}"
-                    if _provider and _model_id
-                    else (_model_id or "")
-                )
-                if _variant and _provider and _model_id:
-                    model_str = f"{model_str}+{_variant}"
-            else:
-                model_str = ""
+            from sweave.runtime.specialist_store import model_ref_string
+
+            model_str = model_ref_string(used_ref)
 
             # Session binding: the caller's getter is the ONLY source
             # (Session.specialist_sessions[name] — see _ensure_session).
@@ -1351,7 +1354,11 @@ class SpecialistRuntime:
             # rendering) degrades to no-scratch, never a dead turn.
             scratch: Any = None
             try:
-                scratch = ensure_scratch_folder(delegation.delegation_id)
+                # A compact-only run runs no tools and writes nothing:
+                # no scratch folder (each /compact used to leave an
+                # empty one behind; 196 on the box after run 2).
+                if not isinstance(compact, dict):
+                    scratch = ensure_scratch_folder(delegation.delegation_id)
             except Exception as scratch_err:  # noqa: BLE001 — degraded, not dead
                 logger.warning(
                     "SpecialistRuntime: scratch folder setup failed for "
@@ -1469,6 +1476,7 @@ class SpecialistRuntime:
                     **self._permissions_run_fields(project_dir),
                     **self._limits_run_fields(project_dir),
                     **_handoff_metadata(specialist, delegation),
+                    **_review_metadata(specialist, delegation),
                     **(
                         {"write_scope": str(worktree_path)}
                         if specialist.is_orchestrator and mode == "direct"

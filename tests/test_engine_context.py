@@ -354,6 +354,7 @@ _EXPECTED_RESULT_PREFIXES = (
     "timeout:",
     "escalated:",
     "reported:",
+    "verdict:",
     "rejected:",
     "error:",
     "Human answer:",

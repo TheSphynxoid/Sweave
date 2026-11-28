@@ -193,6 +193,7 @@ RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "turn_id",
     "mode",
     "handoff_id",
+    "review_target",
     "context_limit",
     "history_fraction",
     "folder_scope",
@@ -274,6 +275,8 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("bad:write_scope (must be a string when present)")
     if "handoff_id" in body and not isinstance(body["handoff_id"], str):
         raise ValueError("bad:handoff_id (must be a string when present)")
+    if "review_target" in body and not isinstance(body["review_target"], str):
+        raise ValueError("bad:review_target (must be a string when present)")
     if "role" in body and body["role"] not in (ROLE_ORCHESTRATOR, ROLE_SPECIALIST):
         raise ValueError("bad:role (must be orchestrator|specialist when present)")
     if "max_retries" in body and (

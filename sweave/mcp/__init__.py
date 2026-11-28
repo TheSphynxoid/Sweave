@@ -596,6 +596,39 @@ async def _escalate(ctx: Any, params: types.CallToolRequestParams) -> types.Call
     )
 
 
+async def _verdict(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+    """A reviewer files its decision on the finished task it reviews.
+
+    The server derives the judged record from the caller's own record
+    (``sweave.runtime.review.review_target_of``) and answers one
+    contract line: ``verdict:`` or ``rejected:``.
+    """
+    args = params.arguments or {}
+    caller_delegation_id = args.get("caller_delegation_id")
+    if not isinstance(caller_delegation_id, str) or not caller_delegation_id.strip():
+        return _result_text(
+            "rejected: 'caller_delegation_id' is required "
+            "(your delegation id; set it in the tool call)",
+            is_error=True,
+        )
+    _caller_rejection = _caller_id_rejection(caller_delegation_id)
+    if _caller_rejection:
+        return _result_text(_caller_rejection, is_error=True)
+    body: dict[str, Any] = {
+        "caller_delegation_id": caller_delegation_id.strip(),
+        "decision": args.get("decision"),
+        "comments": args.get("comments") or "",
+    }
+    if isinstance(args.get("confidence"), int | float):
+        body["confidence"] = args["confidence"]
+    try:
+        data = await _http_post("/api/mcp/verdict", body, _token_from_env_or_file())
+    except Exception as e:
+        return _result_text(f"error: {e}", is_error=True)
+    text = str(data.get("text") or "error: empty response")
+    return _result_text(text, is_error=not text.startswith("verdict:"))
+
+
 def _handoff_text(data: dict[str, Any]) -> types.CallToolResult:
     """The server's single contract line; ``rejected:`` lines are errors."""
     text = str(data.get("text") or "error: empty response")
@@ -881,6 +914,35 @@ async def _list_tools_handler(
                     "required": ["message", "caller_delegation_id"],
                 },
             ),
+            types.Tool(
+                name="verdict",
+                description=(
+                    "Reviewers only: file your decision on the finished "
+                    "task you were started to review. approve, or "
+                    "request_changes with the blocking findings as "
+                    "comments (that starts the fix round). Call it once, "
+                    "at the end. Returns `verdict:` or `rejected:`."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "decision": {
+                            "type": "string",
+                            "enum": ["approve", "request_changes"],
+                        },
+                        "comments": {
+                            "type": "string",
+                            "description": "Findings, blocking first, with file references.",
+                        },
+                        "confidence": {"type": "number"},
+                        "caller_delegation_id": {
+                            "type": "string",
+                            "description": "Your delegation id (the reviewer's).",
+                        },
+                    },
+                    "required": ["decision", "caller_delegation_id"],
+                },
+            ),
         ]
     )
 
@@ -911,6 +973,8 @@ async def _call_tool_dispatcher(
         return await _hand_off(ctx, params)
     if params.name == "report_back":
         return await _report_back(ctx, params)
+    if params.name == "verdict":
+        return await _verdict(ctx, params)
     return _result_text(f"unknown tool: {params.name}", is_error=True)
 
 

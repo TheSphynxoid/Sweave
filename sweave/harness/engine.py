@@ -53,6 +53,9 @@ from sweave.platform import creationflags_no_window
 
 logger = logging.getLogger(__name__)
 
+#: What separates the text of two model steps in a turn's recorded output.
+STEP_GAP = "\n\n"
+
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
@@ -692,6 +695,12 @@ class SweaveEngineProcess:
             handoff_id = message.metadata.get("handoff_id")
             if isinstance(handoff_id, str) and handoff_id:
                 body["handoff_id"] = handoff_id
+            # Reviewer verdict (slash-commands run 2 finding 1): set on
+            # a reviewer started on a finished task; the engine then
+            # offers the verdict tool. Additive; older sidecars ignore it.
+            review_target = message.metadata.get("review_target")
+            if isinstance(review_target, str) and review_target:
+                body["review_target"] = review_target
             # Manual compaction (slash-commands Task 1, additive): the
             # caller's ``compact`` dict ({focus?}) rides the run body
             # verbatim — protocol.py validates the shape (focus <= 2000)
@@ -707,6 +716,11 @@ class SweaveEngineProcess:
                     success=False, output="", error=f"engine bad_request: {e}"
                 )
             output_parts: list[str] = []
+            # Text from separate model steps (a tool call or a step
+            # boundary in between) is separated by a blank line in the
+            # recorded output; concatenated, the steps ran together
+            # ("…sections:Now the tests…", slash-commands run 2).
+            step_gap = False
             # No-rotation invariant: the turn's prompt id names the unit
             # a later /revert rewrites (protocol v3). Captured from the
             # `done` event into the result metadata — the runtime traces
@@ -766,6 +780,14 @@ class SweaveEngineProcess:
                         kind = event.get("event")
                         if kind == "token":
                             text = event.get("text", "")
+                            if step_gap and text.strip() and output_parts:
+                                joined_tail = output_parts[-1]
+                                if not joined_tail.endswith(STEP_GAP):
+                                    output_parts.append(
+                                        "\n" if joined_tail.endswith("\n") else STEP_GAP
+                                    )
+                            if text.strip():
+                                step_gap = False
                             output_parts.append(text)
                             if on_chunk is not None:
                                 try:
@@ -809,6 +831,7 @@ class SweaveEngineProcess:
                             "tool.completed",
                             "tool.failed",
                         ):
+                            step_gap = True
                             # Frozen-vocabulary trace parity with the
                             # opencode adapter: identical event names so
                             # `sweave log` and DetailView work unchanged.
@@ -856,6 +879,8 @@ class SweaveEngineProcess:
                             "loop_repeat_asked",
                             "loop_repeat_answered",
                         ):
+                            if kind == "step.boundary":
+                                step_gap = True
                             # Frozen-vocabulary trace parity with the
                             # opencode adapter: identical event names so
                             # `sweave log` and DetailView work unchanged.

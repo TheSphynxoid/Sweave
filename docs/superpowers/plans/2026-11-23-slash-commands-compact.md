@@ -267,6 +267,17 @@ Findings:
    hands its verdict back. Fix direction: the verdict rides the next
    turn's children report like a deferred child's result, and a "fix
    requested" may need to start a follow-up turn itself.
+   **Fixed on master (2026-11-28).** The root cause was one layer
+   down: the M2.2 verdict route (with `direct` fix rounds) existed, but
+   no agent tool reached it, so the reviewer could only `escalate`. A
+   reviewer started on a finished task is now offered a `verdict`
+   tool (engine and MCP; `POST /api/mcp/verdict`). The judged record
+   is the caller's own parent (`sweave/runtime/review.py`), so a
+   reviewer judges only what it was started on. `request_changes`
+   starts the fix round itself (no orchestrator turn needed), and the
+   session's next orchestrator turn gets a "Review verdicts since your
+   last turn" block, once. Finding 2 goes with it; the skill says to
+   use `verdict`, not `escalate`, for the outcome.
 2. **Missing result → the orchestrator digs through files.** In the
    fix turn it read `escalation.py` and `server.py` to learn where
    escalations are stored, then globbed `sweave/escalations/*.json`,
@@ -300,7 +311,10 @@ Findings:
    `sweave/web/events.py` vocabulary header (Task 4 will look there);
    each `/compact` leaves a `/tmp/sweave/compact-*` scratch folder with
    no reaper (196 on the box), which belongs with the scratch-lifecycle
-   follow-up. Fixed in `8a5f7c1`: the focus cap is a route 400; an
+   follow-up. **Fixed on master (2026-11-28):** a second `/compact`
+   is refused (409, phase `compacting`), and a compact-only run makes
+   no scratch folder. Still open: the `GET …/turn` visibility, the
+   timeout orphan, and the events vocabulary header. Fixed in `8a5f7c1`: the focus cap is a route 400; an
    engine failure or a run with no terminal event fails the record; the
    edit path saves the command record before the save; the compact
    suite pins `SWEAVE_MOCK_OPENCODE` off.

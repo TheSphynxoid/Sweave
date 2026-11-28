@@ -1,13 +1,13 @@
 ---
 name: sweave-harness
-description: How to use the Sweave delegation tools (defer, ask_human, escalate, hand_off, report_back, list_specialists) — their result prefixes, statuses, error remedies, and the never-poll rule.
+description: How to use the Sweave delegation tools (defer, ask_human, escalate, verdict, hand_off, report_back, list_specialists) — their result prefixes, statuses, error remedies, and the never-poll rule.
 ---
 
 # Sweave delegation tools
 
 Plain-text tool results. The first token decides what happened. Ok
 prefixes: `queued:`, `done:`, `failed:`, `timeout:`, `escalated:`,
-`reported:`, `Human answer:`, `Human answers:`, `Question `, plus
+`reported:`, `verdict:`, `Human answer:`, `Human answers:`, `Question `, plus
 `list_specialists`' plain list. Failure prefixes: `rejected:` and
 `error:`.
 
@@ -73,6 +73,7 @@ the human's call.
 | `report_back` | `reported: <id> (delivered to the session that handed off; do not call report_back again)` | `rejected:`, `error:` |
 | `ask_human` | `Human answer: <answer>`; batch of 2+: `Human answers:\n1) Q: … A: …`; unresolved: `Question <status> — proceed with best judgment.` | `rejected:`, `error:` |
 | `escalate` | `escalated: <id> (to orchestrator; your turn continues — state the block in your summary too)` | `rejected:`, `error:` |
+| `verdict` | `verdict: <decision> recorded on <id> (<agent>); …` then the fix outcome (`fix round N started (<fix id>, agent <a>)`, `fix round N proposed …; the human starts it`, or `no fix round: <reason>`) | `rejected:`, `error:` |
 | `list_specialists` | one `<name> -- <description>` per line, or `(no specialists available)` | `error:` |
 | unknown tool name | — | `rejected: unknown sweave tool: <name>` |
 
@@ -80,6 +81,24 @@ the human's call.
 say so in your reply and end your turn — no other tool call is needed.
 `escalated:` from `escalate` is a non-blocking notice to the
 orchestrator: your turn continues; state the block in your summary too.
+
+## verdict: a reviewer's decision
+
+Offered only to a reviewer started on a finished task (the task sits
+in `review`). Call it **once, at the end**: `decision` is `approve`
+or `request_changes`; `request_changes` needs `comments` naming the
+blocking findings with file references. The verdict is recorded on
+the task you were started on — you never name it, and you cannot
+judge any other record. A `request_changes` verdict starts the fix
+round (or proposes it for the human, per the project's review
+setting); the orchestrator's next turn sees the verdict. Approving
+does not promote: promote stays the human's call.
+
+Use `verdict`, not `escalate`, for the review outcome: an escalation
+reaches only an orchestrator turn that is still running. A
+`rejected:` line says why (not a reviewer, the task is no longer in
+review, a verdict is already on record) — then give the verdict in
+your final summary instead and end your turn.
 
 ## Error remedies
 

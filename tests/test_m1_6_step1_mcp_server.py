@@ -344,7 +344,9 @@ async def test_tools_list_exposes_both_tools(monkeypatch):
     # The expected set is the superset; future additions (R4+)
     # update this test, not the other way around.
     names = {t.name for t in result.tools}
-    assert names == {"list_specialists", "defer", "ask_human", "escalate", "hand_off", "report_back"}
+    assert names == {
+        "list_specialists", "defer", "ask_human", "escalate", "hand_off", "report_back", "verdict",
+    }
     # The defer schema requires caller_delegation_id (orchestrator
     # contract; nothing about the chain link is optional).
     defer_tool = next(t for t in result.tools if t.name == "defer")
@@ -471,7 +473,10 @@ async def test_mcp_server_stdio_round_trip(monkeypatch, tmp_path: Path):
                     tools = await session.list_tools()
                     tool_names = {t.name for t in tools.tools}
                     # M1.9 step 3 added ask_human; M1.11 adds escalate.
-                    assert tool_names == {"list_specialists", "defer", "ask_human", "escalate", "hand_off", "report_back"}
+                    assert tool_names == {
+                        "list_specialists", "defer", "ask_human", "escalate",
+                        "hand_off", "report_back", "verdict",
+                    }
                     # tools/call over the wire (the -32602 pin): the
                     # no-arg tool works with and without arguments.
                     for arguments in (None, {}):

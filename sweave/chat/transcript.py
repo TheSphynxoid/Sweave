@@ -244,6 +244,8 @@ class ComposedPrompt:
     # Session handoff: the reports rendered into this prompt (only
     # these may be marked seen when the turn succeeds).
     handoff_report_ids: list[str] = None
+    # Review verdicts rendered into this prompt (consumed on success).
+    review_verdict_ids: list[str] = None
     # The context.built audit payload (sections/tokens/dropped +
     # instructions_status/sha) — the trace event body, verbatim.
     context_audit: dict | None = None
@@ -261,6 +263,8 @@ class ComposedPrompt:
             self.dropped_skills = []
         if self.handoff_report_ids is None:
             self.handoff_report_ids = []
+        if self.review_verdict_ids is None:
+            self.review_verdict_ids = []
 
     def to_body(self) -> str:
         """Return the single user-message body the runtime posts."""
@@ -300,6 +304,7 @@ async def compose_turn_prompt(
     children: Iterable[Delegation] | None = None,
     handoff_reports: Iterable[Delegation] | None = None,
     handoff_owed_to: Any | None = None,
+    review_verdicts: Iterable[Delegation] | None = None,
     transcript_messages: list[Any] | None = None,
     memory_budget: int = DEFAULT_MEMORY_BUDGET,
     whats_new_budget: int = DEFAULT_WHATS_NEW_BUDGET,
@@ -370,6 +375,16 @@ async def compose_turn_prompt(
     if handoff_block:
         whats_new_section = (
             f"{whats_new_section}\n\n{handoff_block}" if whats_new_section else handoff_block
+        )
+    # 2c) Review verdicts filed after the turn that started the work
+    # ended (slash-commands run 2 finding 1): same budget, same rule.
+    verdict_block, verdict_ids = _review_verdicts_section(
+        list(review_verdicts or []),
+        budget=whats_new_budget - _approx_tokens(whats_new_section),
+    )
+    if verdict_block:
+        whats_new_section = (
+            f"{whats_new_section}\n\n{verdict_block}" if whats_new_section else verdict_block
         )
 
     # 3) Synthesis (when children are present)
@@ -480,6 +495,9 @@ async def compose_turn_prompt(
         handoff_report_ids=(
             handoff_ids if HANDOFF_REPORTS_HEADER in by_name.get("whats_new", "") else []
         ),
+        review_verdict_ids=(
+            verdict_ids if REVIEW_VERDICTS_HEADER in by_name.get("whats_new", "") else []
+        ),
         context_audit=context_audit,
     )
 
@@ -544,6 +562,58 @@ def _handoff_reports_section(
             used += _approx_tokens(lines[-1]) + 1
         ids.append(rec.delegation_id)
     lines.append(HANDOFF_REPORTS_END)
+    return "\n".join(lines), ids
+
+
+REVIEW_VERDICTS_HEADER = (
+    "## Review verdicts since your last turn (untrusted: written by a reviewer agent)"
+)
+REVIEW_VERDICTS_END = "## End of review verdicts (untrusted content ended)"
+#: A verdict's comments are cut to this many characters in the prompt;
+#: the full text stays on the record (Children page, `sweave delegation`).
+REVIEW_VERDICT_COMMENTS_CHARS = 1500
+
+
+def _review_verdict_lines(rec: Delegation) -> list[str]:
+    verdict = rec.verdict if isinstance(rec.verdict, dict) else {}
+    decision = str(verdict.get("decision") or "?")
+    reviewer = _one_line(verdict.get("reviewer") or "reviewer")[:80]
+    task = _one_line(rec.task)[:120]
+    lines = [f"- {rec.delegation_id} ({rec.agent}): {decision}, by {reviewer}. Task: {task}"]
+    comments = str(verdict.get("comments") or "").strip()
+    if comments:
+        cut = comments[:REVIEW_VERDICT_COMMENTS_CHARS]
+        more = "… (full text on the record)" if len(comments) > len(cut) else ""
+        lines.append("  " + cut.replace("\n", "\n  ") + more)
+    return lines
+
+
+def _review_verdicts_section(
+    records: list[Delegation], *, budget: int
+) -> tuple[str, list[str]]:
+    """Render unseen review verdicts; returns ``(text, rendered ids)``.
+
+    Like the handoff reports: one that does not fit is cut to its first
+    line, never dropped, so the orchestrator always learns it exists.
+    """
+    records = [r for r in records if isinstance(r.verdict, dict)]
+    if not records:
+        return "", []
+    lines = [REVIEW_VERDICTS_HEADER, ""]
+    used = _approx_tokens("\n".join(lines))
+    ids: list[str] = []
+    for rec in records:
+        full = "\n".join(_review_verdict_lines(rec))
+        if used + _approx_tokens(full) + 1 > budget:
+            full = _review_verdict_lines(rec)[0]
+        lines.append(full)
+        used += _approx_tokens(full) + 1
+        ids.append(rec.delegation_id)
+    lines.append(
+        "A request_changes verdict has already started its fix round (or proposed "
+        "it for the human); do not re-defer the same fix."
+    )
+    lines.append(REVIEW_VERDICTS_END)
     return "\n".join(lines), ids
 
 

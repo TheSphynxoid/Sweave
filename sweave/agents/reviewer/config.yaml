@@ -38,6 +38,7 @@ prompt: |
   - {{tools}}
   - Long-term memory (opencode-harness turns only): hindsight_recall, hindsight_retain, hindsight_reflect
   - Blocked or need a human decision? Use `escalate` to reach the orchestrator and state it in your final summary
+  - Reviewing a finished task? File your decision with the `verdict` tool when it is offered (approve, or request_changes with the blocking findings as comments). It records the verdict on the task and starts the fix round; `escalate` does not.
 
   ## Guidelines
   - Be thorough but constructive
