@@ -40,6 +40,17 @@ stamp + stats), then the rest of `docs/CONCURRENT_TOOLS_PLAN.md`
 the hardening plan. Security
 register: `docs/SECURITY_PLAN.md`.
 
+### Next dogfood run — run 3 (2026-11-28)
+Plan of record `docs/CLI_PLAN.md` (user ruling 2026-11-28): the CLI
+pass — one CLI client, `sweave server start|stop|status|logs`,
+`sweave needs|answer|done`, `sweave watch --session`,
+`sweave connect <ssh-host>` (SSH-only; a proxy / Sweave-served remote
+access is deferred), and an audit of the existing commands. It waits
+for the provider's weekly limit reset. The slash-commands UI task
+moves to run 4. Open before launch: the slash-commands run-2 findings
+1 (a reviewer's verdict has no reader) and 4 (review cost), see the
+plan's Risks.
+
 ### UI/UX pass (2026-11-27)
 Stats (readable numbers and costs, the summary stamp carries its UTC
 offset, the trend spans the window), Plan (a "Needs attention" filter

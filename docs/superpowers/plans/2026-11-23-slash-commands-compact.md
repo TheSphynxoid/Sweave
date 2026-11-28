@@ -16,7 +16,7 @@
 |---|---|---|
 | 1 | Task 1 (engine) + Task 2 (registry, skills) | Independent: no shared files or interfaces. The brief says so, to test again whether the orchestrator runs them in parallel (the parallel1 finding). |
 | 2 | Task 3 (Python compact wiring) | Consumes Task 1's run field and events. |
-| 3 | Task 4 (UI) + live gate | Consumes Task 2's list route and Task 3's WS events. |
+| 4 | Task 4 (UI) + live gate | Consumes Task 2's list route and Task 3's WS events. Was run 3; moved to run 4 by user ruling 2026-11-28 (run 3 builds `docs/CLI_PLAN.md`). |
 
 ## Global Constraints
 
