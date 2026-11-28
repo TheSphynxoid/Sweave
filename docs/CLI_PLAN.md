@@ -306,6 +306,13 @@ From the Windows laptop, against the box:
 
 Record the results here and in `PROJECT_STATE.md`.
 
+Operator measurement for run 3 (beyond the usual rows;
+`docs/DOGFOOD_OPEN_QUESTIONS.md`):
+- the orchestrator's steps and input before its first `defer` (Q2,
+  ruled "measure first");
+- the reviewer's per-step input curve and re-read split, done the same
+  way as for trace `2de699f7e17f` (Q1 baseline).
+
 ## Run 3 brief (to the orchestrator, as a user would write it)
 
 > Please build the CLI pass in `docs/CLI_PLAN.md`: Tasks 1 to 6, in the

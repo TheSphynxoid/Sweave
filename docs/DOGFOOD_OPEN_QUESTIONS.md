@@ -54,10 +54,71 @@ then failed on a 429.
 **What would change this:** if run 3's reviewer, with A, still
 exceeds ~50M input on a normal task, C becomes the next step.
 
-**Your call:**
-1. Is a review budget (B) acceptable at all, given it can stop a
-   review that is finding real bugs?
-2. If yes, should it ask, or stop and record "review incomplete"?
+### User direction (2026-11-28)
+
+A static budget is blind: a massive change needs a long review. Find
+the underlying condition and fix that, slowly. Candidates the user
+raised: carry tool results to the reviewer; use the diff system.
+Options B and D are set aside.
+
+### The underlying condition (measured on trace `2de699f7e17f`)
+
+Each step re-sends the whole history. So a result costs
+*its size × the steps that follow it*, and nothing ever leaves the
+history. That makes the cost quadratic in review length.
+
+- This model gives 168M against the measured 177M.
+- Total tool output was only ~820 KB (~200K tokens). The 177M is that
+  content re-read, not new content.
+
+Where the cost came from:
+
+| Source | Share of the re-read cost |
+|---|---|
+| Results that entered in steps 0–30 (orientation) | 31% |
+| — of which: a 32 KB dump of the implementer's record | 4% |
+| — of which: the plan, the spec, and the diff re-split per file and read again (the bundle's diff `.sweave/reviews/<id>.diff` was already read) | most of the rest |
+| Old reasoning text | 17% |
+
+The steps themselves: 573 of the 930 were one `grep` each. Each was
+cheap in output but paid for the full history.
+
+Simulation: keep a result verbatim for K steps, then replace it with a
+one-line pointer (what it was, where to re-read it).
+
+| Variant | Modelled input | vs as run |
+|---|---|---|
+| as run | 170M | 100% |
+| pointer after 100 steps | 67M | 39% |
+| pointer after 25 steps | 55M | 32% |
+| pointer after 10 steps | 52M | 31% |
+| pointer after 25 + old reasoning dropped | 28M | 16% |
+
+The simulation assumes no re-reads. A real run would buy some back.
+The low sensitivity to K means K can be generous.
+
+**Why this answers "a static budget is blind":** the per-step history
+becomes bounded by the *working set* (the last K steps plus the
+reviewer's own notes), not by everything read so far. A massive review
+costs roughly linear in its length, not quadratic, and nothing caps
+its depth.
+
+It is also A1's own lesson. The history holds *copies* of things that
+already have an address (a file on disk, the bundle's diff). The
+mechanism replaces a stale copy with its address.
+
+### The candidates, re-framed
+
+| # | Mechanism | What it removes | Notes |
+|---|---|---|---|
+| M1 | **Stale-result pointers** in the engine's provider view (every role, not only the reviewer). Output that has no address (a probe's run) is saved to the scratch folder first, so every pointer can be followed | the quadratic term (~⅔ here) | Owner: the engine's history assembly. The journal stays complete; the provider view is a projection of it (A3). Pointers are applied in batches, not every step, so the prompt prefix stays cacheable between batches |
+| M2 | **A structured review bundle from Sweave.** It holds facts Sweave *witnessed*: the diff split per file and addressable, the diff stat, the plan section the task named, which tests the implementer ran and their exit codes as recorded in the trace | most of orientation (steps 0–30) and duplicate reads | Only witnessed facts, never the implementer's narrative. Run 2's real bug was a wrong test that passed, so the reviewer must still read the tests; it just doesn't have to rediscover where they are |
+| M3 | Old reasoning dropped from the provider view | 17% | Provider-dependent; check what each provider expects back |
+| — | Carrying the implementer's tool *results* (its greps, its reads) | little | They answer the implementer's questions, not the reviewer's. They are copies again, and they would weaken the review's independence |
+
+**Open for the user:** M1 first (general, measured), then M2? And
+should M1 apply to every role from the start, or to the reviewer first
+as a trial?
 
 ## Q2. When should the orchestrator stop exploring and delegate? (run-2 finding 3)
 
@@ -91,6 +152,9 @@ plan-backed brief like run 1's, and measure.
   the brief was not the cause, and B is cheap to try.
 - C only if B fails.
 
-**Your call:** is it acceptable for the orchestrator to do design work
-itself, at the cost of its own context, or should design exploration
-always be delegated?
+**Ruling (user, 2026-11-28): measure first (option A).** Count steps
+before the first `defer` in run 3; commit to nothing until then. A
+second suspect, beside the brief: the orchestrator may have explored
+because it doubted the plan it was handed. Run 3 should show which.
+The question of whether design work may stay with the orchestrator
+waits for that evidence.
