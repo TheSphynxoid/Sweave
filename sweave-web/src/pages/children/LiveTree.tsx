@@ -21,7 +21,7 @@ import { AlertTriangle, Check, ChevronDown, ChevronRight, Search } from "lucide-
 import { api } from "@/api/client";
 import { useApp } from "@/context/AppProvider";
 import { buildDelegationTree, groupDelegationTree, type TreeNode } from "./tree";
-import { cn, formatRelativeTime } from "@/utils/cn";
+import { cn, formatDate, formatRelativeTime } from "@/utils/cn";
 import { errorSummary, taskTitle } from "@/utils/taskText";
 import { fmtDuration } from "@/pages/stats/primitives";
 import { isLiveStatus, runSeconds } from "./detail/format";
@@ -340,7 +340,7 @@ function RowTime({ r, id }: { r: Delegation; id: string }) {
     <span
       data-testid={`tree-row-time-${id}`}
       className="ml-auto shrink-0 tabular-nums text-muted-foreground"
-      title={r.created_at}
+      title={`Started ${formatDate(r.created_at)}`}
     >
       {secs !== null ? fmtDuration(secs) : formatRelativeTime(r.created_at)}
     </span>

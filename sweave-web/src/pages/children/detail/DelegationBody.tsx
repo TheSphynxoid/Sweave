@@ -28,7 +28,7 @@ import { Markdown } from "@/components/thread/markdown/Markdown";
 import { TurnQuestions } from "@/components/thread/TurnQuestions";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fmtTok, fmtUsd, fmtDuration } from "@/pages/stats/primitives";
-import { cn, formatRelativeTime } from "@/utils/cn";
+import { cn, formatDate, formatRelativeTime } from "@/utils/cn";
 import { errorSummary, taskTitle } from "@/utils/taskText";
 import type { Delegation, DelegationDetail, ToolTimelineEntry } from "@/types";
 import { KindPill, StatusPill } from "../LiveTree";
@@ -212,7 +212,7 @@ function HeaderFacts({ d, detail }: { d: Delegation; detail?: DelegationDetail }
         </span>
       )}
       {typeof cost === "number" && cost > 0 && <span className="tabular-nums">{fmtUsd(cost)}</span>}
-      <span title={d.created_at}>{formatRelativeTime(d.created_at)}</span>
+      <span title={formatDate(d.created_at)}>{formatRelativeTime(d.created_at)}</span>
     </div>
   );
 }
