@@ -503,6 +503,19 @@ SCRATCH_PROMPT_LINE = (
     "write scratch/temp files there; they never ask."
 )
 
+# Cost pass (2026-11-29): 97% of dogfood specialist steps carried one
+# tool call, though the engine runs a step's non-conflicting calls side
+# by side, and every step re-reads the whole history. Rides every
+# engine turn that can call tools (not compact-only runs). Evidence
+# that would change it: a run where batched steps cost more steps
+# (calls made blind, then redone), or a model that batches unprompted.
+TOOL_BATCHING_LINE = (
+    "Tool calls: when several calls are independent (reads, searches, "
+    "a test run and a lint), make them in the same step — they run side "
+    "by side, and each extra step re-reads the whole conversation. Keep "
+    "a call that needs an earlier result for a later step."
+)
+
 
 class SpecialistRuntime:
     """Orchestrates one delegation through a ServeRunner.
@@ -1459,6 +1472,8 @@ class SpecialistRuntime:
                     + scratch_line
                 )
                 trace.append("scratch_folder", {"path": str(scratch)})
+            if not isinstance(compact, dict):
+                prompt_text = prompt_text.rstrip() + "\n\n" + TOOL_BATCHING_LINE
             msg = EngineMessage(
                 type="user",
                 content=prompt_text,
