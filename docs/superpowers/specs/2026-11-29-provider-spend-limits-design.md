@@ -238,8 +238,17 @@ the server's local calendar day/month.
 
 ## Engine protocol
 
-The engine now depends on a new Sweave endpoint and gains three error codes.
-Bumps are user-locked; see open question 1.
+**User ruling 2026-11-29: bump to v5.** The engine now depends on a new Sweave
+endpoint and gains three error codes (`spend_halted`, `spend_stopped`,
+`spend_gate_unreachable`); a v4 engine would skip the gate silently, so the
+version mismatch must refuse instead. `PROTOCOL_VERSION` moves in
+`sweave/engine/protocol.py` and its mirror in `serve.js` together.
+
+## Part versions
+
+Per the 2026-09-20 versioning ruling, the change bumps every part it touches
+with `scripts/bump_versions.py`, at minor level (new endpoints and behaviour):
+engine, backend and web.
 
 ## Risks
 
@@ -260,6 +269,4 @@ going back to the user.
 
 ## Open questions for the user
 
-1. **Protocol**: bump the engine protocol to v5 for the gate (my
-   recommendation — an older engine would skip the gate silently), or ship
-   it as an additive v4 change?
+None open (protocol settled 2026-11-29: v5).
