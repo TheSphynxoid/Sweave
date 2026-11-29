@@ -239,6 +239,50 @@ def test_customs_file_merges_additively(tmp_path: Path):
     assert "mine/m+max" in all_models
 
 
+def test_customs_meta_overlays_the_sidecar(tmp_path: Path):
+    """models.custom.yaml `meta:` supplies metadata (the effort list the
+    picker and the variant validator read) for models the generated
+    sidecar lacks, and wins per field over a generated entry."""
+    import json
+
+    config_path = _tmp_config(tmp_path)
+    (tmp_path / "models.meta.json").write_text(
+        json.dumps({"opencode/a-model": {"variants": ["low"], "limit": {"context": 9}}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "models.custom.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "models": {"providers": {"anthropic": ["claude-opus-5-5"]}},
+                "meta": {
+                    "anthropic/claude-opus-5-5": {"variants": ["low", "high", "max"]},
+                    "opencode/a-model": {"variants": ["low", "high"]},
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    cm = ConfigManager(config_path=config_path)
+    cm.load()
+    assert cm.get_model_meta("anthropic/claude-opus-5-5")["variants"] == ["low", "high", "max"]
+    overlaid = cm.get_model_meta("opencode/a-model")
+    assert overlaid["variants"] == ["low", "high"]
+    assert overlaid["limit"] == {"context": 9}
+
+
+def test_customs_meta_absent_leaves_the_sidecar(tmp_path: Path):
+    import json
+
+    config_path = _tmp_config(tmp_path)
+    (tmp_path / "models.meta.json").write_text(
+        json.dumps({"opencode/a-model": {"variants": ["low"]}}), encoding="utf-8"
+    )
+    cm = ConfigManager(config_path=config_path)
+    cm.load()
+    assert cm.get_model_meta() == {"opencode/a-model": {"variants": ["low"]}}
+
+
 def test_customs_missing_is_noop(tmp_path: Path):
     config_path = _tmp_config(tmp_path)
     cm = ConfigManager(config_path=config_path)

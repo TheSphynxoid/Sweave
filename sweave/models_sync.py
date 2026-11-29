@@ -423,6 +423,53 @@ def merge_serve_fallback(
     return {pid: rows for pid, rows in merged.items() if rows or pid in old_registry}
 
 
+def read_custom_meta(customs_path: Path) -> dict[str, dict[str, Any]]:
+    """Hand-maintained metadata from the customs file's ``meta:`` map.
+
+    ``models.custom.yaml`` may carry, next to ``models:``, a ``meta:``
+    mapping of qualified id -> metadata fields (same shape as a
+    ``models.meta.json`` entry, e.g. ``variants: [low, high]``). It is
+    the place for models the generated sidecar does not know (the
+    engine's ``anthropic`` provider, 2026-11-29). Overlaid per key by
+    :func:`overlay_custom_meta`; never written by sync. Missing or
+    invalid -> {} (an optional layer never fails a load).
+    """
+    import yaml
+
+    try:
+        data = yaml.safe_load(customs_path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    meta = data.get("meta") if isinstance(data, dict) else None
+    if not isinstance(meta, dict):
+        return {}
+    return {
+        str(qid): dict(entry)
+        for qid, entry in meta.items()
+        if isinstance(qid, str) and isinstance(entry, dict)
+    }
+
+
+def overlay_custom_meta(
+    sidecar: dict[str, Any], customs_path: Path
+) -> dict[str, Any]:
+    """The sidecar with the customs ``meta:`` entries laid over it.
+
+    Per qualified id, customs fields win over the generated ones (the
+    hand layer is the user's explicit statement); other fields stay.
+    The one merge both readers use: ``ConfigManager.get_model_meta``
+    and ``models_variants.effort_variants_for``.
+    """
+    custom = read_custom_meta(customs_path)
+    if not custom:
+        return sidecar
+    merged = dict(sidecar)
+    for qid, fields in custom.items():
+        base = merged.get(qid)
+        merged[qid] = {**(base if isinstance(base, dict) else {}), **fields}
+    return merged
+
+
 def _read_metadata(path: Path) -> dict[str, Any]:
     """The existing sidecar, or {} when absent or unreadable."""
     try:

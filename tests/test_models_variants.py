@@ -45,6 +45,21 @@ def test_meta_authoritative_lists(tmp_path: Path):
     ]
 
 
+def test_customs_meta_supplies_variants(tmp_path: Path):
+    """A model only the customs file knows gets its effort list from the
+    customs `meta:` map (same overlay as ConfigManager.get_model_meta)."""
+    _write(tmp_path / "models.meta.json", {})
+    _write(tmp_path / "models.yaml", _registry_yaml({"opencode-go": ["m"]}))
+    _write(
+        tmp_path / "models.custom.yaml",
+        "models:\n  providers:\n    anthropic:\n    - claude-opus-5-5\n"
+        "meta:\n  anthropic/claude-opus-5-5:\n    variants: [low, high, max]\n",
+    )
+    assert effort_variants_for("anthropic", "claude-opus-5-5", repo_root=tmp_path) == [
+        "high", "low", "max",
+    ]
+
+
 def test_registry_rows_supplement_meta(tmp_path: Path):
     meta = {
         "opencode-go/m": {"variants": ["low"]},

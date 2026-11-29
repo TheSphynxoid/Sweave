@@ -245,7 +245,7 @@ class ConfigManager:
         """
         import json
 
-        from sweave.models_sync import META_FILENAME
+        from sweave.models_sync import CUSTOMS_FILENAME, META_FILENAME, overlay_custom_meta
 
         sidecar: dict = {}
         try:
@@ -258,6 +258,8 @@ class ConfigManager:
                     loaded = json.load(f)
                 if isinstance(loaded, dict):
                     sidecar = loaded
+            # Hand entries (models.custom.yaml `meta:`) over the generated sidecar.
+            sidecar = overlay_custom_meta(sidecar, registry_path.parent / CUSTOMS_FILENAME)
         except Exception:
             sidecar = {}
         if qualified_id is None:

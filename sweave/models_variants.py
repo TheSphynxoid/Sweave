@@ -83,7 +83,9 @@ def effort_variants_for(
     found_model = False
     variants: set[str] = set()
 
-    meta = _read_json_mapping(meta_p)
+    from sweave.models_sync import CUSTOMS_FILENAME, overlay_custom_meta
+
+    meta = overlay_custom_meta(_read_json_mapping(meta_p), reg_path.parent / CUSTOMS_FILENAME)
     entry = meta.get(f"{provider}/{model_id}")
     if isinstance(entry, dict):
         found_model = True
