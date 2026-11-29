@@ -392,6 +392,7 @@ export async function providerMessagesStream({
   const toolBlocks = new Map(); // index -> { id, name, json }
   let inputTokens = 0;
   let outputTokens = 0;
+  let thinkingTokens = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -455,7 +456,15 @@ export async function providerMessagesStream({
         }
       } else if (type === "message_delta") {
         const u = obj.usage || null;
-        if (u) outputTokens = u.output_tokens || 0;
+        if (u) {
+          outputTokens = u.output_tokens || 0;
+          // Thinking is billed inside output_tokens; the API breaks it
+          // out here (live 2026-11-29: 27 of 79 on an Opus 5.5 step).
+          const details = u.output_tokens_details || null;
+          if (details && Number.isFinite(details.thinking_tokens)) {
+            thinkingTokens = details.thinking_tokens;
+          }
+        }
       } else if (type === "error") {
         const msg =
           (obj.error && (obj.error.message || obj.error.type)) ||
@@ -484,7 +493,13 @@ export async function providerMessagesStream({
     });
   const usage =
     inputTokens || outputTokens
-      ? { prompt_tokens: inputTokens, completion_tokens: outputTokens }
+      ? {
+          prompt_tokens: inputTokens,
+          completion_tokens: outputTokens,
+          // The chat-shaped field every consumer (loop.js step and turn
+          // totals) already reads for reasoning.
+          completion_tokens_details: { reasoning_tokens: thinkingTokens },
+        }
       : null;
   return { text, calls, usage, reasoningCompatStripped: strippedEffort };
 }

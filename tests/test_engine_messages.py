@@ -43,12 +43,11 @@ def _sse_chunk(obj: dict) -> bytes:
     return f"data: {json.dumps(obj)}\n\n".encode()
 
 
-def _completed(input_tokens=7, output_tokens=2):
-    return {
-        "type": "message_delta",
-        "delta": {},
-        "usage": {"output_tokens": output_tokens},
-    }
+def _completed(input_tokens=7, output_tokens=2, thinking_tokens=None):
+    usage = {"output_tokens": output_tokens}
+    if thinking_tokens is not None:
+        usage["output_tokens_details"] = {"thinking_tokens": thinking_tokens}
+    return {"type": "message_delta", "delta": {}, "usage": usage}
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -173,7 +172,10 @@ class _Handler(BaseHTTPRequestHandler):
                         _sse_chunk({"type": "content_block_stop", "index": i})
                     )
                     self.wfile.flush()
-                self.wfile.write(_sse_chunk(_completed()))
+                self.wfile.write(_sse_chunk(_completed(
+                    output_tokens=step.get("out_tokens", 2),
+                    thinking_tokens=step.get("thinking_tokens"),
+                )))
                 self.wfile.write(
                     _sse_chunk({"type": "message_stop"})
                 )
@@ -478,6 +480,25 @@ async def test_anthropic_direct_uses_api_headers_and_effort_shape(sidecar, stub_
     assert hit["thinking"] == {"type": "adaptive", "display": "summarized"}
     assert hit["effort"] == "ABSENT"
     assert hit["output_config"] == {"effort": "high"}
+
+
+@needs_node
+async def test_thinking_tokens_are_counted_as_reasoning(sidecar, stub_url):
+    """Anthropic bills thinking inside output_tokens and breaks it out
+    as output_tokens_details.thinking_tokens; the turn's usage carries
+    it as reasoning (it read 0 before, live 2026-11-29)."""
+    HITS.clear()
+    SCRIPT.clear()
+    SCRIPT.append({"text": "THOUGHT OK", "out_tokens": 79, "thinking_tokens": 27})
+    from sweave.harness.engine import SweaveEngineHarness
+
+    proc = await SweaveEngineHarness().spawn(_spec("anthropic/claude-opus-5-5+high"))
+    trace = _Trace()
+    result = await proc.send(_message("hi"), trace=trace)
+    assert result.success, result.error
+    used = trace.of("tokens_used")[0]
+    assert used["output"] == 79
+    assert used["reasoning"] == 27
 
 
 @needs_node
