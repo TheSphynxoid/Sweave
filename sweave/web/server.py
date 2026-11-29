@@ -678,6 +678,14 @@ async def lifespan(app: FastAPI):
             project_manager=project_manager,
             publish=state.publish,
         )
+        from sweave.spend.wiring import make_backstop_abort, make_engine_session_lookup
+
+        state.spend_gate.attach_backstop(
+            abort=make_backstop_abort(state.delegation_stores, state.chat_loop),
+            engine_session_of=make_engine_session_lookup(state.delegation_stores),
+        )
+        if state.chat_loop is not None:
+            state.chat_loop.spend_halted = state.spend_gate.global_halted
 
     app.state.app_state = state
     logger.info(

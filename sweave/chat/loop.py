@@ -388,6 +388,9 @@ class ChatLoop:
         self.project_manager = project_manager
         self.snapshot_byte_budget = int(snapshot_byte_budget)
         self.runtime = specialist_runtime
+        # Spend limits: the server sets this to SpendGate.global_halted so
+        # a background title turn never spends while the window is halted.
+        self.spend_halted: Any = None
         self.specialist_factory = specialist_factory
         self.project_dir_resolver = project_dir_resolver
         self.delegation_stores = delegation_stores
@@ -2568,6 +2571,7 @@ class ChatLoop:
                     reply_text=content,
                     models=titling_mod.resolve_title_models(explicit=explicit),
                     worktree_path=worktree,
+                    spend_halted=self.spend_halted,
                 )
             )
 

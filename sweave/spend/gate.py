@@ -63,6 +63,14 @@ def question_text(spent: float, limit: float) -> str:
     )
 
 
+def _log_abort_failure(task: asyncio.Future) -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("spend backstop abort failed: %s", exc)
+
+
 def _is_keep(response: Any) -> bool:
     low = str(response or "").strip().lower()
     return low.startswith("keep") or ("keep" in low and "stop" not in low)
@@ -88,6 +96,10 @@ class SpendGate:
         self._stopped: set[str] = set()
         self._consumed: set[str] = set()
         self._warned: set[datetime] = set()
+        self._backstopped: set[str] = set()
+        self._abort: Callable[[str], Awaitable[Any]] | None = None
+        self._engine_session_of: Callable[[str], str | None] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     # -- inputs ----------------------------------------------------------
 
@@ -143,6 +155,54 @@ class SpendGate:
             rec and rec.get("kind") == "spend" and rec.get("status") == "pending"
             and rec.get("escalation_id") not in self._consumed
         )
+
+    # -- the opencode backstop -------------------------------------------
+
+    def attach_backstop(
+        self,
+        *,
+        abort: Callable[[str], Awaitable[Any]],
+        engine_session_of: Callable[[str], str | None],
+    ) -> None:
+        """Watch the meter: once the global window is over its limit, abort
+        each live opencode turn (``ses_*``) that spends, once. Engine turns
+        (``eng_*``) stop at their own pre-call gate and are left alone.
+        Call from the event loop (the abort is scheduled onto it)."""
+        self._abort = abort
+        self._engine_session_of = engine_session_of
+        try:
+            self._loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._loop = None
+        self._meter.add_listener(self._on_metered)
+
+    def _on_metered(self, delegation_id: str) -> None:
+        if self._abort is None or delegation_id in self._backstopped:
+            return
+        facts = self._meter.facts(delegation_id)
+        cfg = self._spend_cfg()
+        if facts is None or billing_type(facts.provider, cfg) == "subscription":
+            return
+        if not self.global_halted():
+            return
+        sid = self._engine_session_of(delegation_id) if self._engine_session_of else None
+        if not (sid or "").startswith("ses_"):
+            return
+        self._backstopped.add(delegation_id)
+        abort = self._abort
+
+        def _schedule() -> None:
+            task = asyncio.ensure_future(abort(delegation_id))
+            task.add_done_callback(_log_abort_failure)
+
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not None:
+            _schedule()
+        elif self._loop is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(_schedule)
 
     # -- the verdict -----------------------------------------------------
 

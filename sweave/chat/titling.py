@@ -278,15 +278,23 @@ async def request_title(
     worktree_path: str | Path | None,
     timeout: float = TITLE_TIMEOUT_S,
     harness_factory: Callable[[], Any] | None = None,
+    spend_halted: Callable[[], bool] | None = None,
 ) -> str | None:
     """Run one background title attempt. Returns the title or None.
 
     Never raises (every failure keeps the timestamp): model turn
     failure, degenerate title, session vanished/renamed meanwhile,
     rename or publish failure. Re-verifies the default name AFTER
-    the turn — a user rename mid-flight always wins.
+    the turn — a user rename mid-flight always wins. While the global
+    spending window is halted (``spend_halted``), no title turn runs:
+    titling is a provider call Sweave makes itself and is not metered.
     """
     if not models:
+        return None
+    try:
+        if spend_halted is not None and spend_halted():
+            return None
+    except Exception:  # noqa: BLE001 -- unknown state: do not spend
         return None
     # Pre-check the name BEFORE spending any turn: a custom-named
     # session never titles (the ChatLoop flag usually prevents even

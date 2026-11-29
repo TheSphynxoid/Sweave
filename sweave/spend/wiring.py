@@ -118,3 +118,53 @@ def build_spend_meter(
     meter.seed(read_metered_events(traces_dir, ids, seed_since(config_manager.get().spend, clock())))
     meter.detach = add_trace_listener(meter.observe)  # type: ignore[attr-defined]
     return meter
+
+
+def _find_record(delegation_stores: Any, delegation_id: str) -> tuple[Any, Any]:
+    try:
+        stores = delegation_stores.known_projects_stores()
+    except Exception:  # noqa: BLE001
+        return None, None
+    for store in stores:
+        try:
+            rec = store.get(delegation_id)
+        except Exception:  # noqa: BLE001
+            continue
+        if rec is not None:
+            return store, rec
+    return None, None
+
+
+def make_engine_session_lookup(delegation_stores: Any) -> Callable[[str], str | None]:
+    """The engine session a delegation runs in (bound at bind time, so a
+    live turn's record already carries it): ``ses_*`` opencode, ``eng_*``
+    engine."""
+
+    def _lookup(delegation_id: str) -> str | None:
+        _, rec = _find_record(delegation_stores, delegation_id)
+        return getattr(rec, "engine_session_id", None) if rec is not None else None
+
+    return _lookup
+
+
+def make_backstop_abort(delegation_stores: Any, chat_loop: Any) -> Callable[[str], Any]:
+    """Kill one live turn's work (never its session) for the opencode
+    backstop: a chat turn through the ChatLoop's own kill path (it knows
+    the session's workspace), a task through the runtime with the
+    record's worktree."""
+
+    async def _abort(delegation_id: str) -> str:
+        store, rec = _find_record(delegation_stores, delegation_id)
+        if rec is None or chat_loop is None:
+            return "no_live_turn"
+        if getattr(rec, "kind", "task") == "chat" and getattr(rec, "parent_session_id", None):
+            return await chat_loop._kill_parent_turn(rec.parent_session_id, delegation_id)
+        wt = getattr(rec, "worktree_path", None)
+        worktree = Path(wt) if wt else Path(getattr(store, "project_dir", "."))
+        return await chat_loop.runtime.abort_live_turn(
+            specialist_name=getattr(rec, "agent", None) or "orchestrator",
+            worktree_path=worktree,
+            engine_session_id=getattr(rec, "engine_session_id", None),
+        )
+
+    return _abort
