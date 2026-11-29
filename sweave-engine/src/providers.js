@@ -145,6 +145,22 @@ const TABLE = {
   // (endpoint unknown until proven).
 };
 
+/**
+ * The providers this engine can call, with their conventional env key
+ * names and whether they need a key at all. The Python side keeps a
+ * twin (sweave/credentials.py PROVIDER_ENV_KEYS + LOCAL_NO_KEY_PROVIDERS:
+ * credential sources and the model-sync scope); a drift test in
+ * tests/test_engine_providers.py asserts the two agree.
+ */
+export function engineProviders() {
+  return Object.fromEntries(
+    Object.entries(TABLE).map(([id, spec]) => [
+      id,
+      { envKeys: [...spec.envKeys], local: spec.key === false },
+    ])
+  );
+}
+
 function authStorePaths() {
   const home = homedir();
   const xdg = process.env.XDG_DATA_HOME || join(home, ".local", "share");

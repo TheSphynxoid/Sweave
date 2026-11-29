@@ -712,10 +712,14 @@ def sync_registry(
             if isinstance(entry, dict)
         }
         if not include_all_upstream:
-            # Curated scope: keep the registry's existing providers
-            # plus anything the serve reports (new customs surface
-            # automatically); the undiscovered upstream stays out.
-            scope = set(old_registry) | set(serve_models)
+            # Curated scope: keep the registry's existing providers,
+            # anything the serve reports (new customs surface
+            # automatically) and every provider the native engine can
+            # call (first-class, e.g. `anthropic`); the undiscovered
+            # upstream stays out.
+            from sweave.credentials import ENGINE_PROVIDERS
+
+            scope = set(old_registry) | set(serve_models) | ENGINE_PROVIDERS
             models_dev = {pid: models_dev[pid] for pid in sorted(scope) if pid in models_dev}
             serve_models = {pid: serve_models[pid] for pid in sorted(scope) if pid in serve_models}
         upstream_registry = build_upstream_registry(models_dev)

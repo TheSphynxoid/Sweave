@@ -142,6 +142,33 @@ def test_only_anthropic_gets_the_api_body_shapes(tmp_path_factory):
     assert out["anthropicApi"] is False
 
 
+def test_python_twin_matches_the_engine_table():
+    """sweave/credentials.py mirrors the sidecar TABLE: same provider
+    ids, same env key names, same keyless set. The model sync's scope
+    and the Settings credential sources both read the Python side."""
+    from sweave.credentials import (
+        ENGINE_PROVIDERS,
+        LOCAL_NO_KEY_PROVIDERS,
+        PROVIDER_ENV_KEYS,
+    )
+
+    repo_root = Path(__file__).resolve().parents[1]
+    script = (
+        "import('./sweave-engine/src/providers.js').then((m) => "
+        "console.log(JSON.stringify(m.engineProviders())));"
+    )
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=str(repo_root), capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    table = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert set(table) == set(ENGINE_PROVIDERS)
+    assert {pid for pid, spec in table.items() if spec["local"]} == set(LOCAL_NO_KEY_PROVIDERS)
+    keyed = {pid: spec["envKeys"] for pid, spec in table.items() if not spec["local"]}
+    assert keyed == PROVIDER_ENV_KEYS
+
+
 def test_unknown_provider_still_auth_missing(tmp_path_factory):
     env = _isolated_env(tmp_path_factory)
     out = _node_resolve(env, "nope-provider", "m")

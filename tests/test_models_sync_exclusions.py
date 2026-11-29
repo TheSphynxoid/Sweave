@@ -84,6 +84,36 @@ def test_sidecar_keeps_excluded_models_for_past_pricing(tmp_path, monkeypatch):
     assert '"prov/old"' in meta
 
 
+def test_engine_providers_are_in_scope_without_being_in_the_registry(tmp_path, monkeypatch):
+    """A provider the native engine can call (here `anthropic`) is synced
+    from models.dev even when the registry never listed it: rows, effort
+    levels and rates arrive like any first-class provider. Upstream
+    providers the engine cannot call stay out of the curated scope."""
+    upstream = {
+        "keep": {"models": {"k": {"id": "k"}}},
+        "anthropic": {"models": {"claude-x": {
+            "id": "claude-x", "reasoning": True,
+            "reasoning_options": {"effort": ["low", "high"]},
+            "cost": {"input": 4, "output": 20},
+        }}},
+        "elsewhere": {"models": {"e": {"id": "e"}}},
+    }
+    monkeypatch.setattr(models_sync, "fetch_models_dev", lambda: upstream)
+    monkeypatch.setattr(models_sync, "resolve_opencode_binary", lambda: None)
+    registry = tmp_path / "models.yaml"
+    registry.write_text(
+        yaml.safe_dump({"models": {"providers": {"keep": ["k"]}}}), encoding="utf-8"
+    )
+    report = models_sync.sync_registry(registry)
+    written = yaml.safe_load(registry.read_text(encoding="utf-8"))["models"]["providers"]
+    assert written["anthropic"] == ["claude-x"]
+    assert "elsewhere" not in written
+    import json
+
+    meta = json.loads(Path(report["meta_path"]).read_text(encoding="utf-8"))
+    assert meta["anthropic/claude-x"]["cost"]["input"] == 4
+
+
 def test_fully_excluded_provider_stays_in_scope_across_syncs(tmp_path, monkeypatch):
     upstream = {
         "keep": {"models": {"k": {"id": "k"}}},

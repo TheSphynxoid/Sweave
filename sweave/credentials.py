@@ -93,12 +93,21 @@ LOCAL_NO_KEY_PROVIDERS = frozenset({"ollama"})
 PROVIDER_ENV_KEYS: dict[str, list[str]] = {
     "openrouter": ["OPENROUTER_API_KEY"],
     "zai": ["ZAI_API_KEY", "Z_AI_API_KEY"],
+    "zai-coding-plan": ["ZAI_CODING_PLAN_API_KEY", "ZHIPU_API_KEY"],
+    "thinkingmachines": ["TINKER_API_KEY"],
     "gmicloud": ["GMI_API_KEY"],
     "nvidia": ["NVIDIA_API_KEY"],
     "opencode-go": ["OPENCODE_GO_API_KEY"],
     "opencode": ["OPENCODE_API_KEY"],
     "anthropic": ["ANTHROPIC_API_KEY"],
 }
+
+#: Every provider the native engine can call (keyed + local). The model
+#: sync keeps these in scope, so an engine provider is first-class in the
+#: generated registry (rows, effort levels, rates from models.dev) instead
+#: of needing hand entries. Pinned to the sidecar TABLE by
+#: tests/test_engine_providers.py::test_python_twin_matches_the_engine_table.
+ENGINE_PROVIDERS: frozenset[str] = frozenset(PROVIDER_ENV_KEYS) | LOCAL_NO_KEY_PROVIDERS
 
 
 def credential_source(provider: str, store: CredentialStore) -> str | None:
