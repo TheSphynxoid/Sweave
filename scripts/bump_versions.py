@@ -93,6 +93,29 @@ def _write_version(part: str, root: Path, new: str) -> None:
         raise ValueError(f"{path} is not a JSON object")
     raw["version"] = new
     path.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+    _write_lock_version(path.parent / "package-lock.json", new)
+
+
+def _write_lock_version(lock: Path, new: str) -> None:
+    """Keep npm's lockfile copy of the version in step (the root
+    ``version`` and ``packages[""].version``), else the lock holds a
+    second, stale copy. Surgical text edit: the lock's own formatting
+    and line endings are left alone. No lock = nothing to do."""
+    if not lock.is_file():
+        return
+    with lock.open(encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    text, top = re.subn(r'(?m)^(  "version": )"[^"]*"', rf'\g<1>"{new}"', text, count=1)
+    text, pkg = re.subn(
+        r'("": \{\s*"name": "[^"]*",\s*"version": )"[^"]*"', rf'\g<1>"{new}"', text, count=1
+    )
+    parsed = json.loads(text)
+    if top != 1 or parsed.get("version") != new:
+        raise ValueError(f"no root version found in {lock}")
+    if pkg != 1 and "" in (parsed.get("packages") or {}):
+        raise ValueError(f'no packages[""] version found in {lock}')
+    with lock.open("w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
 
 
 def _create_tag(root: Path, part: str, new: str) -> str:

@@ -107,6 +107,27 @@ def test_bump_levels_and_pyproject(tmp_path: Path):
     assert json.loads((root / "sweave-web" / "package.json").read_text())["version"] == "1.0.0"
 
 
+def test_bump_keeps_the_npm_lockfile_in_step(tmp_path: Path):
+    """The lock carries the version twice (root + packages[""]); a bump
+    that skips it leaves a stale second copy. CRLF endings survive."""
+    root = _seed_tmp_root(tmp_path)
+    lock = root / "sweave-web" / "package-lock.json"
+    body = (
+        '{\r\n  "name": "sweave-web",\r\n  "version": "0.1.0",\r\n  "lockfileVersion": 3,\r\n'
+        '  "packages": {\r\n    "": {\r\n      "name": "sweave-web",\r\n'
+        '      "version": "0.1.0",\r\n      "dependencies": {}\r\n    },\r\n'
+        '    "node_modules/x": {\r\n      "version": "0.1.0"\r\n    }\r\n  }\r\n}\r\n'
+    )
+    lock.write_bytes(body.encode("utf-8"))
+    assert _bump("--part", "web", "--level", "minor", "--root", str(root)).returncode == 0
+    raw = lock.read_bytes().decode("utf-8")
+    data = json.loads(raw)
+    assert data["version"] == "0.2.0"
+    assert data["packages"][""]["version"] == "0.2.0"
+    assert data["packages"]["node_modules/x"]["version"] == "0.1.0"
+    assert raw.count("\r\n") == body.count("\r\n")
+
+
 def test_bump_tag_format_in_tmp_repo(tmp_path: Path):
     root = _seed_tmp_root(tmp_path)
     subprocess.run(["git", "init"], cwd=str(root), capture_output=True, timeout=60)

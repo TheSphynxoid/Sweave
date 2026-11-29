@@ -229,6 +229,12 @@ The planning session's method is the section above.
    The plan file itself: bump the "Status" header from "planned" to "done"
    with the date and a one-line summary; add a final "Execution summary"
    section if the plan grew significantly during execution.
+   **Bump the part versions** the work touched (backend / engine / web)
+   with `scripts/bump_versions.py` — minor for a finished milestone, new
+   endpoint/tool or behaviour change, patch for fixes — then tag the bump
+   commit `<part>-vX.Y.Z` (the script's `--tag` tags HEAD, so tag after
+   committing). The parts sat at their 2026-09-20 numbers for two months
+   because this step lived only in DESIGN.md.
 6. **Stop and report.** Final state: which steps landed, which (if any) were
    deferred, what the test count is, what the live gate showed, what gotchas
    landed. Wait for the user's next instruction.
