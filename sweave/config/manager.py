@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import yaml
 from watchdog.events import FileSystemEventHandler
@@ -550,9 +551,20 @@ class ConfigManager:
         return value
 
     def _write_spend(self, spend: dict) -> None:
-        """Replace the ``spend:`` block of config.yaml (line-preserving
+        """Replace the ``spend:`` block (validated as ``SpendConfig``)."""
+        from .schemas import SpendConfig
+
+        self._write_section("spend", SpendConfig, spend, by_alias=True)
+
+    def _write_section(
+        self, name: str, model: Any, data: dict, *, by_alias: bool = False,
+        exclude_none: bool = False,
+    ) -> None:
+        """Replace one top-level block of config.yaml (line-preserving
         for everything else, the :meth:`set_titling_model` technique)
-        and hot-reload. ``spend`` is validated before anything is written.
+        and hot-reload. ``data`` is validated as ``model`` before
+        anything is written; a bad value raises ValueError and the
+        file is untouched.
         """
         import re
 
@@ -560,22 +572,19 @@ class ConfigManager:
 
         from sweave.runtime.locking import atomic_write_text_sync
 
-        from .schemas import SpendConfig
-
         try:
-            validated = SpendConfig.model_validate(spend)
+            validated = model.model_validate(data)
         except ValidationError as e:
             raise ValueError(str(e)) from e
-        body = yaml.safe_dump(
-            {"spend": validated.model_dump(mode="json", by_alias=True)},
-            sort_keys=False,
-        ).splitlines()
+        dumped = validated.model_dump(mode="json", by_alias=by_alias, exclude_none=exclude_none)
+        body = yaml.safe_dump({name: dumped}, sort_keys=False).splitlines() if dumped else []
         path = Path(self.config_path)
         lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
         out: list[str] = []
         in_block = False
+        header = re.compile(rf"^{re.escape(name)}\s*:\s*(#.*)?$")
         for line in lines:
-            if re.match(r"^spend\s*:\s*(#.*)?$", line):
+            if header.match(line):
                 in_block = True
                 continue
             if in_block:
@@ -584,11 +593,23 @@ class ConfigManager:
                 else:
                     continue
             out.append(line)
-        if out and out[-1].strip():
-            out.append("")
-        out.extend(body)
+        if body:
+            if out and out[-1].strip():
+                out.append("")
+            out.extend(body)
         atomic_write_text_sync(path, "\n".join(out) + "\n")
         self._sync_reload()
+
+    def set_limits(self, *, compact_at_tokens: int | None | object = _UNSET) -> None:
+        """Update the global ``limits:`` block; omitted fields keep their
+        value, ``None`` clears one (back to its default). Raises
+        ValueError on a bad value."""
+        from .schemas import LimitsConfig
+
+        data = self.get().limits.model_dump(mode="json")
+        if compact_at_tokens is not _UNSET:
+            data["compact_at_tokens"] = compact_at_tokens
+        self._write_section("limits", LimitsConfig, data, exclude_none=True)
 
     def _spend_dump(self) -> dict:
         return self.get().spend.model_dump(mode="json", by_alias=True)

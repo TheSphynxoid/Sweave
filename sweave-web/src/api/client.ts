@@ -47,6 +47,7 @@ import type {
   ModelSyncReport,
   BillingType,
   ProviderBalance,
+  HistorySetting,
   ProviderDetail,
   SessionSpend,
   SessionSpendPatch,
@@ -786,6 +787,14 @@ class ApiClient {
 
   async putSpendConfig(body: SpendConfigInput): Promise<SpendStatus> {
     return (await this.client.put<SpendStatus>("/spend/config", body)).data;
+  }
+
+  async getHistorySetting(): Promise<HistorySetting> {
+    return (await this.client.get<HistorySetting>("/config/history")).data;
+  }
+
+  async putHistorySetting(body: { compact_at_tokens: number | null }): Promise<HistorySetting> {
+    return (await this.client.put<HistorySetting>("/config/history", body)).data;
   }
 
   async resetSpend(): Promise<SpendStatus> {

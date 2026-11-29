@@ -950,3 +950,10 @@ export interface ProviderBalance {
   fetched_at?: string;
   error?: string;
 }
+
+/** The history summary point (GET/PUT /api/config/history). */
+export interface HistorySetting {
+  /** null = the model default (default_share_of_context of the window). */
+  compact_at_tokens: number | null;
+  default_share_of_context: number;
+}

@@ -290,9 +290,37 @@ class LimitsConfig(BaseModel):
         (``_ceiling_hold``), never kills. Would change if an unattended
         run burns budget with every guard silent; that is evidence for
         a guard, not for a default total.
+
+    ``compact_at_tokens: null``
+        Roughly how many tokens of history an engine turn holds before
+        it summarises the older part (cost pass, user ruling
+        2026-11-29). ``null`` (the default) = 40% of the model's
+        context window (400k on a 1M model): the engine's own
+        model-sized trigger. Evidence for the default: in the six
+        largest dogfood specialist runs the median per-step context
+        was 82-181k and the peak ~250k, so no run reached it and no
+        summary ever cut a detail the agent needed. A lower value
+        cuts the cost of every later step (each re-reads the history)
+        at the price of one summary call and a possible lost detail.
+        Would change on a run whose cost is dominated by steps far
+        above ~150k, or a summary that drops what the next steps need.
+        Minimum 1000; a value above the engine's largest point
+        (0.8 of the window) acts as that largest point.
     """
 
     max_steps: int | None = None
+    compact_at_tokens: int | None = None
+
+    @field_validator("compact_at_tokens", mode="before")
+    @classmethod
+    def _validate_compact_at(cls, v: Any) -> Any:
+        if v is None:
+            return v
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise ValueError("compact_at_tokens must be an integer or null")
+        if v < 1000:
+            raise ValueError("compact_at_tokens must be >= 1000 (null = the model default)")
+        return v
 
     @field_validator("max_steps", mode="before")
     @classmethod

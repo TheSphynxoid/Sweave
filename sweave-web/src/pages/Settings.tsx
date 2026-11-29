@@ -30,6 +30,7 @@ import type {
   ProviderAvailability,
   SpendPeriod,
   SpendStatus,
+  HistorySetting,
 } from "@/types";
 
 export function SettingsPage() {
@@ -106,7 +107,10 @@ export function SettingsPage() {
         </TabsContent>
 
         <TabsContent value="spending">
-          <SpendingSettings />
+          <div className="space-y-3">
+            <SpendingSettings />
+            <HistorySettings />
+          </div>
         </TabsContent>
 
         <TabsContent value="system">
@@ -1180,6 +1184,97 @@ export function SpendingSettings() {
           spend can land slightly past the limit (further on the opencode harness, which is stopped
           after the step that crossed it). Session titles use a small model call Sweave does not
           count; none run while the global limit is reached.
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * How much history an engine turn keeps before summarising the older
+ * part (`limits.compact_at_tokens`). Empty = the model default, a share
+ * of the model's window (400k on a 1M model). A project's
+ * `.sweave/config.yaml` may override it.
+ */
+export function HistorySettings() {
+  const qc = useQueryClient();
+  const { pushNotification } = useApp();
+  const { data } = useQuery<HistorySetting>({
+    queryKey: ["history-setting"],
+    queryFn: () => api.getHistorySetting(),
+  });
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!data) {
+    return <Skeleton className="h-28 w-full rounded-xl" data-testid="history-loading" />;
+  }
+  const value = draft ?? (data.compact_at_tokens == null ? "" : String(data.compact_at_tokens));
+  const onMillion = Math.round(1_000_000 * data.default_share_of_context);
+  const pct = Math.round(data.default_share_of_context * 100);
+
+  const save = async () => {
+    const raw = value.trim();
+    let next: number | null = null;
+    if (raw !== "") {
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1000) {
+        setError("Enter a whole number of tokens, at least 1000, or leave it empty for the default.");
+        return;
+      }
+      next = n;
+    }
+    setError(null);
+    try {
+      const saved = await api.putHistorySetting({ compact_at_tokens: next });
+      qc.setQueryData(["history-setting"], saved);
+      setDraft(null);
+      pushNotification("success", "History size saved.");
+    } catch (err) {
+      pushNotification("error", `Failed to save: ${(err as Error).message}`);
+    }
+  };
+
+  return (
+    <Card data-testid="history-settings">
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm">History size</CardTitle>
+        <CardDescription>
+          Every step re-reads the conversation so far, so a longer history makes each later step
+          cost more. Past this size the engine summarises the older part once and keeps going.
+          Empty uses the default: {pct}% of the model&apos;s context ({onMillion.toLocaleString("en-US")}{" "}
+          tokens on a 1M model). A lower value is cheaper but a summary can drop a detail.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3 text-xs">
+        <label className="space-y-1">
+          <span className="block text-muted-foreground">Summarise at (tokens, empty = default)</span>
+          <input
+            type="number"
+            min={1000}
+            step={1000}
+            value={value}
+            onChange={(e) => setDraft(e.target.value)}
+            data-testid="history-compact-at"
+            className="h-8 w-40 rounded-md border border-input bg-background px-2.5 text-xs tabular-nums focus:outline-none focus:ring-1 focus:ring-ring"
+          />
+        </label>
+        {error && (
+          <p data-testid="history-error" className="text-destructive">
+            {error}
+          </p>
+        )}
+        <button
+          type="button"
+          onClick={() => void save()}
+          data-testid="history-save"
+          className="rounded-md border border-border px-2.5 py-1.5 font-medium hover:bg-muted"
+        >
+          Save
+        </button>
+        <p className="text-muted-foreground">
+          Applies from each session&apos;s next engine turn. A project&apos;s .sweave/config.yaml can
+          set its own value under limits.compact_at_tokens.
         </p>
       </CardContent>
     </Card>

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 
 from sweave.web.deps import get_state
@@ -412,3 +412,46 @@ async def api_init_memory():
         "success": True,
         "message": "Memory backend configuration updated. Run 'python scripts/setup_hindsight.py init' for full setup.",
     }
+
+
+# -- history summary point (cost pass, 2026-11-29) ---------------------------
+
+
+def _history_reply(state: AppState) -> dict:
+    from sweave.runtime.specialist_runtime import (
+        ENGINE_COMPACT_AT_FRACTION,
+        ENGINE_HISTORY_CONTEXT_FRACTION,
+    )
+
+    return {
+        "compact_at_tokens": state.config_manager.get().limits.compact_at_tokens,
+        # The default point as a share of the model's window (0.4 = 400k on 1M).
+        "default_share_of_context": round(
+            ENGINE_HISTORY_CONTEXT_FRACTION * ENGINE_COMPACT_AT_FRACTION, 6
+        ),
+    }
+
+
+@router.get("/api/config/history")
+async def get_history_setting(state: AppState = Depends(get_state)):
+    """The global history summary point (``limits.compact_at_tokens``;
+    null = the model-derived default). A project overlay may override it."""
+    return _history_reply(state)
+
+
+@router.put("/api/config/history")
+async def put_history_setting(
+    payload: dict = Body(default={}), state: AppState = Depends(get_state)
+):
+    """Set or clear (null) the global history summary point. Only this one
+    field is writable here; an absent field keeps the current value."""
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "body must be an object")
+    if "compact_at_tokens" in payload:
+        try:
+            state.config_manager.set_limits(compact_at_tokens=payload["compact_at_tokens"])
+        except ValueError as e:
+            raise HTTPException(
+                400, "compact_at_tokens must be an integer of at least 1000, or null"
+            ) from e
+    return _history_reply(state)

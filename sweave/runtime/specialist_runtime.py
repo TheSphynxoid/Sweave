@@ -503,6 +503,36 @@ SCRATCH_PROMPT_LINE = (
     "write scratch/temp files there; they never ask."
 )
 
+# Mirrors of the engine's compaction maths (sweave-engine/src/sessions.js,
+# pinned equal by tests/test_history_setting.py): history budget =
+# context * HISTORY_CONTEXT_FRACTION; a turn summarises at
+# COMPACT_AT_FRACTION of that budget. The engine stays the owner of the
+# trigger; this side only turns a token count into its run field.
+ENGINE_HISTORY_CONTEXT_FRACTION = 0.5
+ENGINE_COMPACT_AT_FRACTION = 0.8
+
+
+def default_compact_at_tokens(context_limit: Any) -> int | None:
+    """The engine's own summary point for a window (400k on 1M)."""
+    if isinstance(context_limit, bool) or not isinstance(context_limit, int | float):
+        return None
+    if context_limit <= 0:
+        return None
+    return int(context_limit * ENGINE_HISTORY_CONTEXT_FRACTION * ENGINE_COMPACT_AT_FRACTION)
+
+
+def history_fraction_for(compact_at_tokens: Any, context_limit: Any) -> float | None:
+    """The ``history_fraction`` run field that makes the engine summarise
+    at ``compact_at_tokens``; None when either is unknown (the engine
+    default stands). Clamped to 1.0, the largest point the engine allows."""
+    if isinstance(compact_at_tokens, bool) or not isinstance(compact_at_tokens, int):
+        return None
+    if compact_at_tokens <= 0 or default_compact_at_tokens(context_limit) is None:
+        return None
+    fraction = compact_at_tokens / (ENGINE_COMPACT_AT_FRACTION * float(context_limit))
+    return min(1.0, round(fraction, 6))
+
+
 # Cost pass (2026-11-29): 97% of dogfood specialist steps carried one
 # tool call, though the engine runs a step's non-conflicting calls side
 # by side, and every step re-reads the whole history. Rides every
@@ -591,6 +621,25 @@ class SpecialistRuntime:
         if isinstance(steps, int) and not isinstance(steps, bool) and steps >= 1:
             return {"max_steps": steps}
         return {}
+
+    def _history_fraction_metadata(self, project_dir: Any, ref: Any) -> dict[str, Any]:
+        """``{"history_fraction": f}`` when ``limits.compact_at_tokens`` is
+        set and the model's window is known, else ``{}`` (the engine's
+        model-sized default). Fail-soft like the other run fields."""
+        reader = self.limits_config
+        if reader is None:
+            return {}
+        try:
+            point = getattr(reader(project_dir), "compact_at_tokens", None)
+        except Exception:  # noqa: BLE001 — the default, never a dead turn
+            logger.warning(
+                "SpecialistRuntime: limits resolve failed for %s; default history",
+                project_dir,
+            )
+            return {}
+        window = self._context_limit_metadata(ref).get("context_limit")
+        fraction = history_fraction_for(point, window)
+        return {} if fraction is None else {"history_fraction": fraction}
 
     def _effective_permissions(self, project_dir: Any) -> Any:
         """Effective ``PermissionsConfig`` for the turn's project.
@@ -1510,6 +1559,7 @@ class SpecialistRuntime:
                         else {}
                     ),
                     **self._context_limit_metadata(used_ref),
+                    **self._history_fraction_metadata(project_dir, used_ref),
                     # One clock owner (supervisor step 1): the outer
                     # budget rides down so harness + sidecar enforce
                     # it, never a second independent clock. Absent
