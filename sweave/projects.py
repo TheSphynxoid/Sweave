@@ -24,7 +24,9 @@ from sweave.timestamps import parse_stamp, stamp
 #: additive, v2 files load with both None.
 #: v4 (session tree): adds ``handoff_detached_at``; additive, v3 files load
 #: with None.
-SESSION_SCHEMA_VERSION = 4
+#: v5 (spend limits): adds ``spend_meter_visible`` / ``run_limit_armed`` /
+#: ``run_limit_override_usd``; additive, v4 files load with the defaults.
+SESSION_SCHEMA_VERSION = 5
 SESSION_MODE_ORCHESTRATE = "orchestrate"
 SESSION_MODE_DIRECT = "direct"
 SESSION_MODES = (SESSION_MODE_ORCHESTRATE, SESSION_MODE_DIRECT)
@@ -199,6 +201,14 @@ class Session:
     handoff_detached_at: datetime | None = None
     handoff_policy: str | None = None
 
+    # Spend limits (session v5): show/hide the meter chip, arm/disarm the
+    # per-run limit (None = armed iff config ``spend.per_run.limit_usd``
+    # is set) and the per-session amount override. The global limit has
+    # no per-session field by design (user ruling 2026-11-29).
+    spend_meter_visible: bool = True
+    run_limit_armed: bool | None = None
+    run_limit_override_usd: float | None = None
+
     # Messages and children
     messages: list[Message] = field(default_factory=list)
     children: list[ChildSession] = field(default_factory=list)
@@ -314,6 +324,9 @@ class Session:
                 stamp(self.handoff_detached_at) if self.handoff_detached_at else None
             ),
             "handoff_policy": self.handoff_policy,
+            "spend_meter_visible": self.spend_meter_visible,
+            "run_limit_armed": self.run_limit_armed,
+            "run_limit_override_usd": self.run_limit_override_usd,
             "context": self.context,
             **({"messages": messages} if messages is not None else {}),
             "children": [c.to_dict() for c in self.children],
@@ -376,6 +389,9 @@ class Session:
                 else None
             ),
             handoff_policy=data.get("handoff_policy"),
+            spend_meter_visible=bool(data.get("spend_meter_visible", True)),
+            run_limit_armed=data.get("run_limit_armed"),
+            run_limit_override_usd=data.get("run_limit_override_usd"),
             context=data.get("context", {}),
             memory_bank=data.get("memory_bank", ""),
             schema_version=data.get("schema_version", 1),
@@ -992,6 +1008,38 @@ class ProjectManager:
         if not cleaned:
             raise ValueError("Session name must be non-empty")
         session.name = cleaned[:120]
+        self.save_session(session)
+        return session
+
+    def set_session_spend(self, session_id: str, changes: dict) -> Session:
+        """Update the per-session spend controls (spend limits Task 2).
+
+        ``changes`` holds any of ``spend_meter_visible`` (bool),
+        ``run_limit_armed`` (bool | None), ``run_limit_override_usd``
+        (number >= 0 | None). Raises LookupError for unknown ids,
+        ValueError for a bad value; nothing is written on error.
+        """
+        session = self._sessions.get(session_id)
+        if session is None:
+            raise LookupError(f"Session '{session_id}' not found")
+        if "spend_meter_visible" in changes and not isinstance(
+            changes["spend_meter_visible"], bool
+        ):
+            raise ValueError("spend_meter_visible must be true or false")
+        armed = changes.get("run_limit_armed")
+        if armed is not None and not isinstance(armed, bool):
+            raise ValueError("run_limit_armed must be true, false or null")
+        override = changes.get("run_limit_override_usd")
+        if override is not None and (
+            isinstance(override, bool) or not isinstance(override, int | float) or override < 0
+        ):
+            raise ValueError("run_limit_override_usd must be a number >= 0 or null")
+        for key in ("spend_meter_visible", "run_limit_armed", "run_limit_override_usd"):
+            if key in changes:
+                value = changes[key]
+                if key == "run_limit_override_usd" and value is not None:
+                    value = float(value)
+                setattr(session, key, value)
         self.save_session(session)
         return session
 

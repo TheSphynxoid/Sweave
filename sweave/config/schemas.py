@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, HttpUrl, field_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -307,6 +308,72 @@ class LimitsConfig(BaseModel):
         return v
 
 
+def _usd_or_none(value: Any, name: str) -> Any:
+    # mode="before": pydantic would coerce True -> 1.0 and "5" -> 5.0;
+    # a bool or a string is a typo, not a dollar limit.
+    if value is None:
+        return value
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"{name} must be a number of US dollars or null")
+    if value < 0:
+        raise ValueError(f"{name} must be >= 0 (null = no limit)")
+    return value
+
+
+class SpendGlobalConfig(BaseModel):
+    """The global spending limit (spend limits spec, user rulings
+    2026-11-29). A hard stop: once pay-per-use spend in the current
+    window reaches ``limit_usd`` every running and future session
+    halts. ``period``: ``day`` / ``month`` (server-local calendar) or
+    ``manual`` (since ``reset_at``, written only by the Reset button).
+    ``warn_at``: the soft-warning fraction — an evidenced default
+    (LiteLLM soft budgets; would change if the warning proves noisy).
+    """
+
+    limit_usd: float | None = None
+    period: Literal["day", "month", "manual"] = "month"
+    reset_at: datetime | None = None
+    warn_at: float = 0.8
+
+    @field_validator("limit_usd", mode="before")
+    @classmethod
+    def _validate_limit(cls, v: Any) -> Any:
+        return _usd_or_none(v, "spend.global.limit_usd")
+
+    @field_validator("warn_at")
+    @classmethod
+    def _validate_warn(cls, v: float) -> float:
+        if not 0 < v <= 1:
+            raise ValueError("spend.global.warn_at must be in (0, 1]")
+        return v
+
+
+class SpendPerRunConfig(BaseModel):
+    """The default per-run limit (null = off). A run = one user message
+    and everything it triggers (one ``chain_root_id``); at the limit the
+    run pauses before its next model call and asks keep/stop."""
+
+    limit_usd: float | None = None
+
+    @field_validator("limit_usd", mode="before")
+    @classmethod
+    def _validate_limit(cls, v: Any) -> Any:
+        return _usd_or_none(v, "spend.per_run.limit_usd")
+
+
+class SpendConfig(BaseModel):
+    """Spend limits and provider billing types. GLOBAL-ONLY: never in
+    ``OVERRIDABLE_SECTIONS`` — a project overlay cannot loosen a limit
+    (an invariant, so no knob). ``billing`` overrides the code defaults
+    in ``sweave/spend/billing.py``."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    global_: SpendGlobalConfig = Field(default_factory=SpendGlobalConfig, alias="global")
+    per_run: SpendPerRunConfig = Field(default_factory=SpendPerRunConfig)
+    billing: dict[str, Literal["pay_per_use", "subscription"]] = Field(default_factory=dict)
+
+
 class SweaveConfig(BaseSettings):
     """Main Sweave configuration."""
     model_config = SettingsConfigDict(
@@ -325,6 +392,7 @@ class SweaveConfig(BaseSettings):
     titling: TitlingConfig = Field(default_factory=TitlingConfig)
     permissions: PermissionsConfig = Field(default_factory=PermissionsConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
+    spend: SpendConfig = Field(default_factory=SpendConfig)
 
     @field_validator("titling", mode="before")
     @classmethod

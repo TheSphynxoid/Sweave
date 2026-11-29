@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 
 from sweave.api.projects import (
@@ -580,6 +580,41 @@ async def api_rename_session(
         },
     )
     return {"success": True, "session": session}
+
+
+@router.patch("/api/sessions/{session_id}/spend")
+async def api_set_session_spend(
+    session_id: str,
+    payload: dict[str, Any] = Body(default={}),
+    state: AppState = Depends(get_state),
+):
+    """Per-session spend controls: meter visibility, arm/disarm the
+    per-run limit, the per-run amount override. Fields absent from the
+    body are untouched; null clears. The global limit is not settable
+    here (user ruling 2026-11-29). Publishes ``session.spend_changed``.
+    """
+    from sweave.projects import project_manager
+
+    allowed = {"spend_meter_visible", "run_limit_armed", "run_limit_override_usd"}
+    changes = {k: v for k, v in (payload or {}).items() if k in allowed}
+    try:
+        session = project_manager.set_session_spend(session_id, changes)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    body = session.to_dict()
+    await state.publish(
+        "session.spend_changed",
+        {
+            "id": body["id"],
+            "project_name": body["project_name"],
+            "spend_meter_visible": body["spend_meter_visible"],
+            "run_limit_armed": body["run_limit_armed"],
+            "run_limit_override_usd": body["run_limit_override_usd"],
+        },
+    )
+    return {"success": True, "session": body}
 
 
 @router.patch("/api/sessions/{session_id}/mode")

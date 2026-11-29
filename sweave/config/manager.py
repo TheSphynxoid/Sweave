@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -15,6 +16,9 @@ from .schemas import (
     RoutingRule,
     SweaveConfig,
 )
+
+#: "Not given" for keyword updates where None is a real value (clear).
+_UNSET: object = object()
 
 
 def _set_models_default_line(text: str, scalar: str) -> str | None:
@@ -544,6 +548,85 @@ class ConfigManager:
         atomic_write_text_sync(path, "\n".join(out) + ("\n" if out else ""))
         self._sync_reload()
         return value
+
+    def _write_spend(self, spend: dict) -> None:
+        """Replace the ``spend:`` block of config.yaml (line-preserving
+        for everything else, the :meth:`set_titling_model` technique)
+        and hot-reload. ``spend`` is validated before anything is written.
+        """
+        import re
+
+        from pydantic import ValidationError
+
+        from sweave.runtime.locking import atomic_write_text_sync
+
+        from .schemas import SpendConfig
+
+        try:
+            validated = SpendConfig.model_validate(spend)
+        except ValidationError as e:
+            raise ValueError(str(e)) from e
+        body = yaml.safe_dump(
+            {"spend": validated.model_dump(mode="json", by_alias=True)},
+            sort_keys=False,
+        ).splitlines()
+        path = Path(self.config_path)
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        out: list[str] = []
+        in_block = False
+        for line in lines:
+            if re.match(r"^spend\s*:\s*(#.*)?$", line):
+                in_block = True
+                continue
+            if in_block:
+                if line.strip() and not line.startswith((" ", "\t")):
+                    in_block = False
+                else:
+                    continue
+            out.append(line)
+        if out and out[-1].strip():
+            out.append("")
+        out.extend(body)
+        atomic_write_text_sync(path, "\n".join(out) + "\n")
+        self._sync_reload()
+
+    def _spend_dump(self) -> dict:
+        return self.get().spend.model_dump(mode="json", by_alias=True)
+
+    def set_spend(
+        self,
+        *,
+        global_limit_usd: float | None | object = _UNSET,
+        period: str | object = _UNSET,
+        warn_at: float | object = _UNSET,
+        per_run_limit_usd: float | None | object = _UNSET,
+    ) -> None:
+        """Update the spend limits; omitted fields keep their value,
+        ``None`` clears a limit. Raises ValueError on a bad value."""
+        data = self._spend_dump()
+        for key, value in (
+            ("limit_usd", global_limit_usd), ("period", period), ("warn_at", warn_at),
+        ):
+            if value is not _UNSET:
+                data["global"][key] = value
+        if per_run_limit_usd is not _UNSET:
+            data["per_run"]["limit_usd"] = per_run_limit_usd
+        self._write_spend(data)
+
+    def set_billing(self, provider: str, billing: str) -> None:
+        """Set one provider's billing type (pay_per_use | subscription)."""
+        data = self._spend_dump()
+        data["billing"][str(provider)] = billing
+        self._write_spend(data)
+
+    def reset_spend_window(self) -> datetime:
+        """Stamp ``spend.global.reset_at`` = now (the manual-period
+        Reset button). Returns the stamp as stored."""
+        stamp = datetime.now().replace(microsecond=0)
+        data = self._spend_dump()
+        data["global"]["reset_at"] = stamp.isoformat()
+        self._write_spend(data)
+        return self.get().spend.global_.reset_at or stamp
 
     def _sync_reload(self) -> None:
         """Programmatic hot-reload after a registry write.

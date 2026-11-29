@@ -129,7 +129,7 @@ def _session_dict(**extra) -> dict:
 
 def test_v2_session_loads_with_handoff_of_none():
     s = Session.from_dict(_session_dict(schema_version=2))
-    assert SESSION_SCHEMA_VERSION == 4
+    assert SESSION_SCHEMA_VERSION == 5
     assert s.handoff_of is None
     assert s.handoff_policy is None
 
