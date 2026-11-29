@@ -194,6 +194,9 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path.endswith("/escalate"):
             STUB["escalations"].append({"path": self.path, "body": body})
             return self._send(200, {"escalation_id": "esc-1"})
+        if self.path == "/api/engine/spend-gate":  # protocol v5: no limit armed
+            STUB.setdefault("spend_gates", []).append(body)
+            return self._send(200, {"verdict": "go", "code": None, "reason": "", "spent_usd": None, "limit_usd": None})
         if self.path == "/api/engine/permission":
             STUB["permissions"].append(body)
             status = STUB["permission_status"]
@@ -2041,3 +2044,26 @@ async def test_edit_far_miss_stays_bare(sidecar, worktree):
     failed = trace.of("tool.failed")
     assert len(failed) == 1 and failed[0]["tool"] == "edit"
     assert failed[0]["state"]["error"] == "edit: oldString not found in file"
+
+
+@needs_node
+async def test_v5_harness_asks_the_spend_gate_before_each_call(sidecar, worktree):
+    """Protocol v5 end to end: the harness sends ``spend_gate: true`` for
+    a delegation, and the real sidecar asks the gate before every
+    provider call — the first ask carries ``at_start``."""
+    _reset_stub()
+    STUB["spend_gates"] = []
+    STUB["script"] = [
+        {"calls": [_call("read", {"filePath": "notes.txt"})]},
+        {"text": "GATED"},
+    ]
+    from sweave.harness.engine import SweaveEngineHarness
+
+    proc = await SweaveEngineHarness().spawn(_spec(worktree, tools=["read"]))
+    result = await proc.send(
+        _message("read it", metadata={"delegation_id": "dlg-spend-1"}), trace=_FakeTrace()
+    )
+    assert result.success and result.output == "GATED", result.error
+    gates = STUB["spend_gates"]
+    assert [g["at_start"] for g in gates] == [True, False]
+    assert all(g["delegation_id"] == "dlg-spend-1" for g in gates)

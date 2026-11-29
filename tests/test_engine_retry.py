@@ -584,7 +584,7 @@ def test_run_request_accepts_folder_scope():
         "turn_timeout": 60.0,
         "cwd": ".",
     }
-    assert PROTOCOL_VERSION == "4"  # no bump for the additive field
+    assert PROTOCOL_VERSION == "5"  # v5 (spend gate); this additive field never bumped it
     assert validate_run_request({**body, "folder_scope": False})["folder_scope"] is False
     assert validate_run_request({**body, "folder_scope": True})["folder_scope"] is True
     for bad in ("false", 1, 0, None, []):

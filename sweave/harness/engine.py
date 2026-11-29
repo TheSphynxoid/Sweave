@@ -670,6 +670,10 @@ class SweaveEngineProcess:
             delegation_id = message.metadata.get("delegation_id")
             if isinstance(delegation_id, str) and delegation_id:
                 body["delegation_id"] = delegation_id
+                # Protocol v5: the engine asks the spend gate before every
+                # provider call. Always on for a delegation (the gate
+                # itself answers "go" when no limit is armed).
+                body["spend_gate"] = True
             # Project root for bounding always-grants to the project
             # subtree (2026-09-15 ruling). Absent keeps the old
             # exact-path behavior — fail closed. Tolerated-and-ignored
@@ -878,6 +882,8 @@ class SweaveEngineProcess:
                             "tokens_used",
                             "loop_repeat_asked",
                             "loop_repeat_answered",
+                            "spend.waiting",
+                            "spend.resumed",
                         ):
                             if kind == "step.boundary":
                                 step_gap = True

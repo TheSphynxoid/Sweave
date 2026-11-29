@@ -740,6 +740,30 @@ export async function callEnginePermission({ delegationId, question, options, me
   return rec.response || "once";
 }
 
+/**
+ * The pre-call spend check (protocol v5): POST /api/engine/spend-gate,
+ * never held open — the caller re-calls on `wait`. A transport or HTTP
+ * failure is retried `retries` times `retryMs` apart, then THROWS
+ * (the loop turns that into spend_gate_unreachable: fail closed).
+ * Owner of the verdict: sweave/spend/gate.py; this only transports it.
+ */
+export async function callSpendGate({ delegationId, atStart }, { signal, retries = 3, retryMs = 1000 } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (attempt > 0) await sleep(retryMs);
+    if (signal && signal.aborted) throw Object.assign(new Error("aborted"), { code: "aborted" });
+    try {
+      const v = await post("/api/engine/spend-gate", { delegation_id: delegationId, at_start: !!atStart }, signal);
+      if (v && (v.verdict === "go" || v.verdict === "wait" || v.verdict === "halt")) return v;
+      lastErr = new Error("spend gate returned no verdict");
+    } catch (e) {
+      if (e && (e.code === "aborted" || e.name === "AbortError")) throw e;
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error("spend gate unreachable");
+}
+
 export async function callSweaveTool(name, args, runCtx) {
   switch (name) {
     case "defer":

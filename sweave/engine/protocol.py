@@ -24,7 +24,13 @@ from typing import Any
 #: ``mode`` identify the submitted turn; ``project_dir`` and
 #: ``write_scope`` scope the execution location. The engine still resumes
 #: the same durable session; these fields never rotate it.
-PROTOCOL_VERSION = "4"
+#: v5 (2026-11-29, spend limits, user ruling): the engine asks
+#: ``POST /api/engine/spend-gate`` before every provider call when the
+#: run body says ``spend_gate: true`` (go / wait / halt, fail closed),
+#: emits ``spend.waiting`` / ``spend.resumed``, and fails a turn with the
+#: :data:`SPEND_ERRORS` codes. A v4 engine would skip the gate silently,
+#: so the version refuses instead.
+PROTOCOL_VERSION = "5"
 
 #: Header carrying :data:`PROTOCOL_VERSION` on every protocol message.
 PROTOCOL_VERSION_HEADER = "X-Sweave-Engine-Protocol"
@@ -99,6 +105,8 @@ TRACE_EVENT_NAMES: tuple[str, ...] = (
     "error",
     "tokens_used",
     "compaction",
+    "spend.waiting",
+    "spend.resumed",
 )
 
 #: ``POST /run`` required fields. ``session_id`` is the durable engine
@@ -201,6 +209,7 @@ RUN_REQUEST_OPTIONAL: tuple[str, ...] = (
     "repeat_command_threshold",
     "max_steps",
     "compact",
+    "spend_gate",
 )
 ROLE_ORCHESTRATOR = "orchestrator"
 ROLE_SPECIALIST = "specialist"
@@ -210,6 +219,15 @@ ROLE_SPECIALIST = "specialist"
 #: keys -> env -> opencode auth-store bootstrap -> engine OAuth),
 #: never as a mid-turn cryptic error.
 TURN_START_ERRORS: tuple[str, ...] = ("auth_missing", "protocol_mismatch", "bad_request")
+
+#: Spend-gate turn failures (v5): ``spend_halted`` the global limit was
+#: reached; ``spend_stopped`` the human stopped the run at its per-run
+#: limit; ``spend_unpriced`` a limit is armed but the model's spend
+#: cannot be counted (refused at run start); ``spend_gate_unreachable``
+#: the engine could not get a verdict (fail closed, no call was made).
+SPEND_ERRORS: tuple[str, ...] = (
+    "spend_halted", "spend_stopped", "spend_unpriced", "spend_gate_unreachable",
+)
 
 
 class ProtocolMismatch(Exception):
@@ -294,6 +312,8 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("bad:history_fraction (must be in (0, 1] when present)")
     if "folder_scope" in body and not isinstance(body["folder_scope"], bool):
         raise ValueError("bad:folder_scope (must be a bool when present)")
+    if "spend_gate" in body and not isinstance(body["spend_gate"], bool):
+        raise ValueError("bad:spend_gate (must be a bool when present)")
     if "max_subfolders" in body:
         limit = body["max_subfolders"]
         if (

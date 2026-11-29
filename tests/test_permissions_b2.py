@@ -492,7 +492,7 @@ def test_permission_fields_are_additive_run_fields():
     # No protocol bump: required fields unchanged, version still 4.
     from sweave.engine.protocol import PROTOCOL_VERSION, RUN_REQUEST_REQUIRED
 
-    assert PROTOCOL_VERSION == "4"
+    assert PROTOCOL_VERSION == "5"
     assert "permission_map" in RUN_REQUEST_REQUIRED
 
 

@@ -297,7 +297,7 @@ def test_compact_field_and_compaction_event_are_in_both_vocabularies():
 
     assert "compact" in RUN_REQUEST_OPTIONAL
     assert "compaction" in TRACE_EVENT_NAMES
-    assert PROTOCOL_VERSION == "4"
+    assert PROTOCOL_VERSION == "5"
     # A compact run may omit composed_prompt entirely; a normal run may
     # not (the field stays required without compact).
     ok = _valid_run_body(compact={"focus": "keep decisions"})

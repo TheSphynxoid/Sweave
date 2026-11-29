@@ -42,7 +42,7 @@ import {
   toolAccess,
   toolStateExtra,
 } from "./tools.js";
-import { callEnginePermission, callSweaveTool, sweaveToolsFor } from "./sweave.js";
+import { callEnginePermission, callSpendGate, callSweaveTool, sweaveToolsFor } from "./sweave.js";
 import { ENGINE_USER_AGENT, SESSION_HEADER, reasoningEffortFor, shouldStripReasoningFeatures } from "./providers.js";
 import {
   historyToResponsesInput,
@@ -1265,6 +1265,54 @@ export async function runLoop(loopCtx) {
   };
   const execCtxBase = { session, saveSession, emit, sweaveCtx, isAborted, cwd, signal };
 
+  // Pre-call spend gate (protocol v5, spend limits): before EVERY
+  // provider call the engine asks Sweave go / wait / halt. On only when
+  // Python says so (`spend_gate: true`, always sent by a v5 orchestrator)
+  // and the turn has a delegation id. Fails closed: a gate Sweave cannot
+  // answer means no provider call (spend_gate_unreachable). The verdict
+  // is Sweave's (sweave/spend/gate.py); the engine only obeys.
+  const spendGateOn = body.spend_gate === true && !!sweaveCtx.delegationId;
+  const spendPollMs = typeof loopCtx.spendPollMs === "number" ? loopCtx.spendPollMs : 2000;
+  const spendRetryMs = typeof loopCtx.spendRetryMs === "number" ? loopCtx.spendRetryMs : 1000;
+  let spendAtStart = true;
+  const spendGate = async () => {
+    if (!spendGateOn) return;
+    let waiting = false;
+    for (;;) {
+      if (isAborted()) throw Object.assign(new Error("aborted"), { code: "aborted" });
+      const atStart = spendAtStart;
+      let v;
+      try {
+        v = await callSpendGate(
+          { delegationId: sweaveCtx.delegationId, atStart },
+          { signal, retries: 3, retryMs: spendRetryMs },
+        );
+      } catch (e) {
+        if (e && (e.code === "aborted" || e.name === "AbortError")) throw e;
+        throw Object.assign(
+          new Error(`spend gate unreachable (${String((e && e.message) || e).slice(0, 200)}) — no provider call was made; partial work is kept`),
+          { code: "spend_gate_unreachable" },
+        );
+      }
+      spendAtStart = false;
+      if (v.verdict === "go") {
+        if (waiting) emit({ event: "spend.resumed", spent_usd: v.spent_usd ?? null, limit_usd: v.limit_usd ?? null });
+        return;
+      }
+      if (v.verdict === "halt") {
+        throw Object.assign(
+          new Error(`${v.reason || "spending limit reached"} — partial work is kept`),
+          { code: v.code || "spend_halted" },
+        );
+      }
+      if (!waiting) {
+        waiting = true;
+        emit({ event: "spend.waiting", reason: v.reason || "", spent_usd: v.spent_usd ?? null, limit_usd: v.limit_usd ?? null });
+      }
+      await new Promise((r) => setTimeout(r, spendPollMs));
+    }
+  };
+
   // Compat-strip signal for the orchestrator's failure taxonomy
   // (provider-fault vs out-of-sync needs the stripped value, not
   // just the fact). Declared beside the other turn totals.
@@ -1294,6 +1342,7 @@ export async function runLoop(loopCtx) {
   // Both compaction triggers (auto near the budget, manual /compact)
   // run the summary call here and bill it to the turn.
   const compactNow = async (effective, plan, trigger, focus) => {
+    await spendGate();
     const { usage: u } = await runCompaction({
       session, store, effective, plan, trigger, focus, emit, resolved, model,
       defs: all, body, signal, isAborted, mapHistory,
@@ -1402,7 +1451,11 @@ export async function runLoop(loopCtx) {
   // and still ends done (a no-op compaction is not a failure). Abort
   // during the summary call throws before addCompaction (runCompaction's
   // own rule) — the run ends in the abort path, the session usable.
+  // The FIRST gate call of the turn carries at_start (Sweave refuses an
+  // unpriceable model while a limit is armed). A manual compaction asks
+  // up front so a halted run does no compaction work at all.
   if (body.compact) {
+    await spendGate();
     const rawHistory = store.historyForRun(session, liveMessageId);
     const effective = effectiveHistory(rawHistory, session);
     const plan = compactionPlan(effective, historyBudget, liveMessageId, { manual: true });
@@ -1450,6 +1503,7 @@ export async function runLoop(loopCtx) {
     // turns re-read prior thinking instead of reconstructing it from
     // bare tool calls. Forwarded live exactly as before.
     let stepReasoning = "";
+    await spendGate();
     const stepResult = await providerStream({
       baseURL: resolved.baseURL,
       key: resolved.key,

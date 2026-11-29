@@ -29,7 +29,7 @@ import { chatRequestBody, extractReasoningDelta, historyToProviderMessages, need
 // Owner: sweave/engine/protocol.py PROTOCOL_VERSION. This literal is its
 // projection; tests/test_engine_protocol.py asserts they agree. No env
 // override: an engine must not be able to report a version it does not speak.
-const PROTOCOL_VERSION = "4";
+const PROTOCOL_VERSION = "5";
 const VERSION_HEADER = "X-Sweave-Engine-Protocol";
 
 // Sidecar part version (versioning ruling 2026-09-20): read once at
@@ -165,6 +165,10 @@ function validateRun(body) {
   // see sweave/engine/protocol.py for the owner split.
   if (body.folder_scope !== undefined && typeof body.folder_scope !== "boolean") {
     return "bad:folder_scope (must be a bool when present)";
+  }
+  // v5 spend gate switch (sweave/engine/protocol.py owns the contract).
+  if (body.spend_gate !== undefined && typeof body.spend_gate !== "boolean") {
+    return "bad:spend_gate (must be a bool when present)";
   }
   if (body.max_subfolders !== undefined) {
     const n = body.max_subfolders;

@@ -105,6 +105,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self._read_json()
+        if self.path == "/api/engine/spend-gate":  # protocol v5: no limit armed
+            return self._send(200, {"verdict": "go", "code": None, "reason": "", "spent_usd": None, "limit_usd": None})
         if self.path == "/api/engine/permission":
             from sweave.web.routers.engine import resolve_engine_permission
 

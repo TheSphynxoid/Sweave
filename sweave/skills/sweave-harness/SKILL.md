@@ -111,6 +111,7 @@ Every failure names a cause. Three remedy classes:
 | `rejected: depth …` / `rejected: chain budget exceeded …` | chain cap hit — wrap up the chain or let a child settle, then **fix the call and retry** |
 | `rejected: '<field>' is required …`, `rejected: 'estimate' must be an object …`, `rejected: 'blocking' must be a boolean …`, `rejected: at most 5 questions per ask_human call …`, `rejected: unknown sweave tool: <name>`, `rejected: only the orchestrator can …` | malformed call — **fix the call and retry** |
 | `error: <message>` | transport/server failure — **harness fault, do not retry** blindly; report the message and end your turn |
+| a child `failed:` with `spend_halted` (global spending limit reached), `spend_stopped` (the human stopped the run at its per-run limit), `spend_unpriced` (a limit is armed but the model's spend cannot be counted) or `spend_gate_unreachable` (no spend verdict, no call was made) | a **spending limit**, not a fault in the work — **do not re-defer** (every model call is refused until the human acts); tell the human which limit stopped it and end your turn |
 
 Server rejections come back verbatim and already carry their remedy —
 read the rest of the line before deciding anything. The one
