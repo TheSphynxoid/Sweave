@@ -139,3 +139,17 @@ def test_provider_detail_lists_rates_with_cache(client):
 def test_balance_route(client):
     assert client.get("/api/providers/anthropic/balance").json() == {"available": False}
     assert client.get("/api/providers/no-such-provider/balance").status_code == 404
+
+
+def test_provider_all_time_folds_the_ledger_rows():
+    """The ledger's by_model is a list of rows (the live 500 of Task 9)."""
+    from sweave.web.routers.spend import provider_all_time
+
+    summary = {"by_model": [
+        {"model": "openrouter/a", "estimated_cost": 1.25, "cost_source": "provider"},
+        {"model": "openrouter/b", "estimated_cost": 0.5, "cost_source": "rates"},
+        {"model": "anthropic/c", "estimated_cost": 9.0, "cost_source": "provider"},
+    ]}
+    assert provider_all_time(summary, "openrouter") == (1.75, "rates")
+    assert provider_all_time(summary, "anthropic") == (9.0, "provider")
+    assert provider_all_time({}, "zai") == (0.0, "provider")

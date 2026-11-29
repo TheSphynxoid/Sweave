@@ -20,6 +20,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleDollarSign, OctagonAlert } from "lucide-react";
 import { api } from "@/api/client";
 import { useWS } from "@/context/WSProvider";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { SessionSpend, SessionSpendPatch } from "@/types";
 import { cn } from "@/utils/cn";
 
@@ -92,43 +93,19 @@ const TONE_CLASS: Record<Tone, string> = {
   halted: "border-destructive/40 bg-destructive/10 text-destructive",
 };
 
-export function SpendMeter({ sessionId }: { sessionId: string | null }) {
+/** The per-session controls (popover body). Exported so tests mount it
+ * directly: a bare Radix popover hangs jsdom (docs/GOTCHAS.md). */
+export function SpendControls({ sessionId, data }: { sessionId: string; data: SessionSpend }) {
   const qc = useQueryClient();
-  const { data } = useSessionSpend(sessionId);
-  const [open, setOpen] = useState(false);
-  const [override, setOverride] = useState("");
+  const [override, setOverride] = useState(
+    data.run_limit_override_usd != null ? String(data.run_limit_override_usd) : "",
+  );
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setOpen(false);
-    setError(null);
-  }, [sessionId]);
-  useEffect(() => {
-    setOverride(data?.run_limit_override_usd != null ? String(data.run_limit_override_usd) : "");
-  }, [data?.run_limit_override_usd]);
-
-  if (!sessionId || !data) return null;
 
   const send = async (changes: SessionSpendPatch) => {
     await api.patchSessionSpend(sessionId, changes);
     void qc.invalidateQueries({ queryKey: ["session-spend", sessionId] });
   };
-
-  if (!data.meter_visible) {
-    return (
-      <button
-        type="button"
-        data-testid="spend-show"
-        title="Show the spend meter"
-        onClick={() => void send({ spend_meter_visible: true })}
-        className="rounded-md p-1 text-muted-foreground hover:bg-muted"
-      >
-        <CircleDollarSign size={14} />
-      </button>
-    );
-  }
-
-  const tone = spendTone(data);
   const armed = data.run?.armed ?? data.run_limit_armed ?? false;
   const saveOverride = () => {
     const raw = override.trim();
@@ -147,84 +124,121 @@ export function SpendMeter({ sessionId }: { sessionId: string | null }) {
   };
 
   return (
-    <div className="relative">
-      <button
-        type="button"
-        data-testid="spend-meter"
-        onClick={() => setOpen((v) => !v)}
-        className={cn(
-          "flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium tabular-nums",
-          TONE_CLASS[tone],
-        )}
-        title="Spend: this run, and the global window"
-      >
-        <CircleDollarSign size={12} />
-        {data.run ? <span>run {pair(data.run.spent_usd, data.run.limit_usd)}</span> : <span>no run yet</span>}
-        <span className="opacity-60">·</span>
-        <span>global {pair(data.global.spent_usd, data.global.limit_usd)}</span>
-        {data.run?.waiting && <span className="font-semibold">· waiting for you</span>}
-        {tone === "halted" && <span className="font-semibold">· halted</span>}
-      </button>
-      {open && (
-        <div
-          data-testid="spend-controls"
-          className="absolute right-0 top-full z-20 mt-1 w-72 space-y-2.5 rounded-lg border border-border bg-popover p-3 text-xs shadow-lg"
+    <div data-testid="spend-controls" className="space-y-2.5 text-xs">
+      <label className="flex items-center justify-between gap-2">
+        <span>Per-run limit for this session</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={armed}
+          data-testid="spend-arm"
+          onClick={() => void send({ run_limit_armed: !armed })}
+          className={cn(
+            "rounded-md border px-2 py-0.5 font-medium",
+            armed ? "border-primary/50 bg-primary/10" : "border-border",
+          )}
         >
-          <label className="flex items-center justify-between gap-2">
-            <span>Per-run limit for this session</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={armed}
-              data-testid="spend-arm"
-              onClick={() => void send({ run_limit_armed: !armed })}
-              className={cn(
-                "rounded-md border px-2 py-0.5 font-medium",
-                armed ? "border-primary/50 bg-primary/10" : "border-border",
-              )}
-            >
-              {armed ? "Armed" : "Off"}
-            </button>
-          </label>
-          <div className="space-y-1">
-            <span className="text-muted-foreground">Amount for this session (empty = the default)</span>
-            <div className="flex gap-1.5">
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                value={override}
-                onChange={(e) => setOverride(e.target.value)}
-                data-testid="spend-override"
-                aria-label="Per-run amount for this session in dollars"
-                className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 tabular-nums"
-              />
-              <button
-                type="button"
-                data-testid="spend-override-save"
-                onClick={saveOverride}
-                className="h-7 rounded-md border border-border px-2 font-medium hover:bg-muted"
-              >
-                Set
-              </button>
-            </div>
-            {error && (
-              <p data-testid="spend-override-error" className="text-destructive">
-                {error}
-              </p>
-            )}
-          </div>
+          {armed ? "Armed" : "Off"}
+        </button>
+      </label>
+      <div className="space-y-1">
+        <span className="text-muted-foreground">Amount for this session (empty = the default)</span>
+        <div className="flex gap-1.5">
+          <input
+            type="number"
+            min={0}
+            step="0.01"
+            value={override}
+            onChange={(e) => setOverride(e.target.value)}
+            data-testid="spend-override"
+            aria-label="Per-run amount for this session in dollars"
+            className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 tabular-nums"
+          />
           <button
             type="button"
-            data-testid="spend-hide"
-            onClick={() => void send({ spend_meter_visible: false })}
-            className="text-muted-foreground underline-offset-2 hover:underline"
+            data-testid="spend-override-save"
+            onClick={saveOverride}
+            className="h-7 rounded-md border border-border px-2 font-medium hover:bg-muted"
           >
-            Hide the meter
+            Set
           </button>
         </div>
-      )}
+        {error && (
+          <p data-testid="spend-override-error" className="text-destructive">
+            {error}
+          </p>
+        )}
+      </div>
+      <button
+        type="button"
+        data-testid="spend-hide"
+        onClick={() => void send({ spend_meter_visible: false })}
+        className="text-muted-foreground underline-offset-2 hover:underline"
+      >
+        Hide the meter
+      </button>
     </div>
+  );
+}
+
+export function SpendMeter({ sessionId }: { sessionId: string | null }) {
+  const qc = useQueryClient();
+  const { data } = useSessionSpend(sessionId);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => setOpen(false), [sessionId]);
+
+  if (!sessionId || !data) return null;
+
+  if (!data.meter_visible) {
+    const show = async () => {
+      await api.patchSessionSpend(sessionId, { spend_meter_visible: true });
+      void qc.invalidateQueries({ queryKey: ["session-spend", sessionId] });
+    };
+    return (
+      <button
+        type="button"
+        data-testid="spend-show"
+        title="Show the spend meter"
+        onClick={() => void show()}
+        className="rounded-md p-1 text-muted-foreground hover:bg-muted"
+      >
+        <CircleDollarSign size={14} />
+      </button>
+    );
+  }
+
+  const tone = spendTone(data);
+  return (
+    // A portalled popover: the usage bar's row scrolls (overflow auto)
+    // and clipped an in-place dropdown (found in the live check).
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          data-testid="spend-meter"
+          className={cn(
+            "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-medium tabular-nums",
+            TONE_CLASS[tone],
+          )}
+          title="Spend: this run, and the global window"
+        >
+          <CircleDollarSign size={12} />
+          {data.run ? (
+            <span>run {pair(data.run.spent_usd, data.run.limit_usd)}</span>
+          ) : (
+            <span>no run yet</span>
+          )}
+          <span className="opacity-60">·</span>
+          <span>global {pair(data.global.spent_usd, data.global.limit_usd)}</span>
+          {data.run?.waiting && <span className="font-semibold">· waiting for you</span>}
+          {tone === "halted" && <span className="font-semibold">· halted</span>}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-72 p-3">
+        <SpendControls key={sessionId} sessionId={sessionId} data={data} />
+      </PopoverContent>
+    </Popover>
   );
 }
 

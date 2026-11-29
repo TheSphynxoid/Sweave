@@ -221,12 +221,18 @@ def _all_time_spend(state: AppState, provider: str) -> tuple[float, str]:
         days=0,
         meta_reader=model_meta_reader(state),
     )
+    return provider_all_time(summary, provider)
+
+
+def provider_all_time(summary: dict[str, Any], provider: str) -> tuple[float, str]:
+    """Sum a provider's rows of the ledger's ``by_model`` (a list of
+    ``{model, estimated_cost, cost_source, ...}`` rows)."""
     total, source = 0.0, "provider"
-    for model, cell in (summary.get("by_model") or {}).items():
-        if not str(model).startswith(f"{provider}/"):
+    for row in summary.get("by_model") or []:
+        if not isinstance(row, dict) or not str(row.get("model", "")).startswith(f"{provider}/"):
             continue
-        total += float(cell.get("estimated_cost") or 0.0)
-        if cell.get("cost_source") not in (None, "provider"):
+        total += float(row.get("estimated_cost") or 0.0)
+        if row.get("cost_source") not in (None, "provider"):
             source = "rates"
     return round(total, 6), source
 

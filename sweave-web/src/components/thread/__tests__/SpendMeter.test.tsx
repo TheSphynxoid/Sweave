@@ -4,12 +4,14 @@
  * Pins: run and global figures from the session spend endpoint; the
  * arm toggle and override PATCH the session; a negative override is
  * refused before any request; the halt banner shows whatever the
- * meter's visibility; hiding hides the chip only.
+ * meter's visibility; hiding hides the chip only. The controls panel is
+ * mounted directly — a bare Radix popover hangs jsdom (docs/GOTCHAS.md);
+ * the popover shell was checked in the browser (live check, Task 9).
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { SpendMeter, SpendHaltBanner, fmtUsd } from "@/components/thread/SpendMeter";
+import { SpendControls, SpendMeter, SpendHaltBanner, fmtUsd } from "@/components/thread/SpendMeter";
 import { api } from "@/api/client";
 import type { SessionSpend } from "@/types";
 
@@ -57,17 +59,13 @@ describe("SpendMeter", () => {
   });
 
   it("arm toggle patches the session", async () => {
-    getSpend.mockResolvedValue(spend());
-    wrap(<SpendMeter sessionId="s1" />);
-    fireEvent.click(await screen.findByTestId("spend-meter"));
+    wrap(<SpendControls sessionId="s1" data={spend()} />);
     fireEvent.click(await screen.findByTestId("spend-arm"));
     await waitFor(() => expect(patch).toHaveBeenCalledWith("s1", { run_limit_armed: false }));
   });
 
   it("refuses a negative override without a request", async () => {
-    getSpend.mockResolvedValue(spend());
-    wrap(<SpendMeter sessionId="s1" />);
-    fireEvent.click(await screen.findByTestId("spend-meter"));
+    wrap(<SpendControls sessionId="s1" data={spend()} />);
     const input = (await screen.findByTestId("spend-override")) as HTMLInputElement;
     fireEvent.change(input, { target: { value: "-1" } });
     fireEvent.click(await screen.findByTestId("spend-override-save"));
