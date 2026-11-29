@@ -449,6 +449,7 @@ async function runTurn(sessionId, body, res) {
               modelId: body.model.model_id,
               modelVariant: body.model.variant,
               anthropicAuth: resolved.anthropicAuth,
+              anthropicApi: resolved.anthropicApi,
               sessionId,
               input: mappedInput,
               defs: [],

@@ -97,6 +97,7 @@ PROVIDER_ENV_KEYS: dict[str, list[str]] = {
     "nvidia": ["NVIDIA_API_KEY"],
     "opencode-go": ["OPENCODE_GO_API_KEY"],
     "opencode": ["OPENCODE_API_KEY"],
+    "anthropic": ["ANTHROPIC_API_KEY"],
 }
 
 

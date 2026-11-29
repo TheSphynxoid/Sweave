@@ -28,6 +28,16 @@ class TestRedactSecrets:
         assert "[REDACTED:github_token]" in out
         assert count >= 1
 
+    def test_anthropic_key_shape(self):
+        from sweave.security import redact_secrets
+
+        key = "sk-ant-api03-" + "Ab1_-" * 8
+        out, count = redact_secrets(f"echo {key} done")
+        assert key not in out and "sk-ant-api03" not in out
+        assert "[REDACTED:anthropic_key]" in out
+        assert out.endswith(" done")
+        assert count == 1
+
     def test_aws_key_shape(self):
         from sweave.security import redact_secrets
 

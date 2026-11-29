@@ -182,6 +182,9 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("github_token",
      re.compile(r"\b((?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{10,})\b")),
     ("slack_token", re.compile(r"\b(xox[baprs]-[A-Za-z0-9-]{10,})\b")),
+    # Anthropic console keys (sk-ant-api03-..., admin sk-ant-admin01-...):
+    # the engine's `anthropic` provider reads one from ANTHROPIC_API_KEY.
+    ("anthropic_key", re.compile(r"\b(sk-ant-[A-Za-z0-9_-]{20,})")),
     ("bearer", re.compile(
         r"(?i)\b(bearer\s+)([A-Za-z0-9\-._~+/=]{12,})")),
     # JSON-serialised key/value pairs: `"api_key": "ghp_…"`. The

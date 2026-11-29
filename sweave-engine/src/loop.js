@@ -429,7 +429,7 @@ export function needsLoop(body) {
   return false;
 }
 
-async function providerStream({ baseURL, key, provider, modelId, modelVariant, flavor, anthropicAuth, sessionId, messages, defs, signal, onToken, onReasoning, onToolDelta, maxRetries, logPrefix, idleTimeoutMs }) {
+async function providerStream({ baseURL, key, provider, modelId, modelVariant, flavor, anthropicAuth, anthropicApi, sessionId, messages, defs, signal, onToken, onReasoning, onToolDelta, maxRetries, logPrefix, idleTimeoutMs }) {
   // `messages` is flavor-appropriate input (chat messages or Responses
   // input items — the caller maps history for the resolved flavor).
   // Both transports return { text, calls: [{id, name, args}], usage }.
@@ -479,7 +479,7 @@ async function providerStream({ baseURL, key, provider, modelId, modelVariant, f
         return await providerResponsesStream({ ...shared, input: messages });
       }
       if (flavor === "messages") {
-        return await providerMessagesStream({ ...shared, anthropicAuth, input: messages });
+        return await providerMessagesStream({ ...shared, anthropicAuth, anthropicApi, input: messages });
       }
       return await providerChatStream({ ...shared, provider, messages });
     } catch (err) {
@@ -1128,6 +1128,7 @@ async function runCompaction({ session, store, effective, plan, trigger, focus, 
       modelVariant: model.variant,
       flavor: resolved.flavor,
       anthropicAuth: resolved.anthropicAuth,
+      anthropicApi: resolved.anthropicApi,
       sessionId: session.id,
       // The SAME history (and tool defs) as the step it replaces,
       // plus one instruction: the provider can serve the whole
@@ -1451,6 +1452,7 @@ export async function runLoop(loopCtx) {
       modelVariant: model.variant,
       flavor: resolved.flavor,
       anthropicAuth: resolved.anthropicAuth,
+      anthropicApi: resolved.anthropicApi,
       sessionId: session.id,
       messages,
       defs: all,

@@ -85,6 +85,7 @@ information disclosure, LLM06 excessive agency).
 | E2 | Provider keys never leave the machine except to their own provider | invariant | `sweave/credentials.py`, engine providers | — | ❓ |
 | E3 | Credentials at rest: `~/.sweave/credentials.json` is plaintext today; the vault/encryption layer is planned | default | `docs/R4_4_PLAN.md` step 5 | — | ⚠️ |
 | E4 | The MCP/API token file is created owner-only where the OS allows | invariant | `sweave/mcp/__init__.py` | — | ⚠️ best-effort on Windows |
+| E5 | The `anthropic` engine provider (2026-11-29) sends its key only to its own endpoint, in `x-api-key` (never Bearer, never a URL), and an Anthropic key shape (`sk-ant-…`) is redacted at trace writes | invariant | `sweave-engine/src/providers.js` + `messages.js` (headers); `sweave/security.py` (`anthropic_key` pattern) | `tests/test_engine_messages.py::test_anthropic_direct_uses_api_headers_and_effort_shape`, `tests/test_security_secrets.py::test_anthropic_key_shape` | ✅ |
 
 ## F. Data, observability and export
 

@@ -82,6 +82,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "max_tokens": req.get("max_tokens", "ABSENT"),
                     "thinking": req.get("thinking", "ABSENT"),
                     "effort": req.get("effort", "ABSENT"),
+                    "output_config": req.get("output_config", "ABSENT"),
                     "user_agent": self.headers.get("User-Agent", ""),
                     "session": self.headers.get("x-opencode-session", ""),
                     "tools": req.get("tools", "ABSENT"),
@@ -225,6 +226,9 @@ def sidecar(stub_url, tmp_path_factory):
             # Same for the thinkingmachines header test below.
             "SWEAVE_ENGINE_BASE_THINKINGMACHINES": stub_url,
             "SWEAVE_ENGINE_KEY_THINKINGMACHINES": "test-tinker-key",
+            # And the direct Anthropic API tests.
+            "SWEAVE_ENGINE_BASE_ANTHROPIC": stub_url,
+            "SWEAVE_ENGINE_KEY_ANTHROPIC": "test-anthropic-key",
             "SWEAVE_API_URL": stub_url,
             "SWEAVE_MCP_TOKEN": "stub-token",
         },
@@ -450,6 +454,62 @@ async def test_variant_max_sends_budget_on_older_claude(sidecar, stub_url):
     assert thinking["type"] == "enabled"
     assert thinking["budgetTokens"] == 31999
     assert HITS[0]["effort"] == "ABSENT"
+
+
+@needs_node
+async def test_anthropic_direct_uses_api_headers_and_effort_shape(sidecar, stub_url):
+    """Anthropic's own API: x-api-key + anthropic-version (never
+    Bearer), any id on the messages wire, and effort in
+    `output_config` -- a top-level `effort` is the gateway's spelling."""
+    HITS.clear()
+    SCRIPT.clear()
+    SCRIPT.append({"text": "ANTHROPIC OK"})
+    from sweave.harness.engine import SweaveEngineHarness
+
+    proc = await SweaveEngineHarness().spawn(_spec("anthropic/claude-opus-5-5+high"))
+    result = await proc.send(_message("hi"), trace=_Trace())
+    assert result.success, result.error
+    assert result.output == "ANTHROPIC OK"
+    hit = HITS[0]
+    assert hit["api_key"] == "test-anthropic-key"
+    assert hit["anthropic_version"] == "2023-06-01"
+    assert hit["auth"] == "ABSENT"
+    assert hit["model"] == "claude-opus-5-5"
+    assert hit["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert hit["effort"] == "ABSENT"
+    assert hit["output_config"] == {"effort": "high"}
+
+
+@needs_node
+async def test_anthropic_direct_budget_is_snake_case(sidecar, stub_url):
+    """A pre-adaptive model's budget rides `budget_tokens`, the API's
+    field name, not the gateway's `budgetTokens`."""
+    HITS.clear()
+    SCRIPT.clear()
+    SCRIPT.append({"text": "BUDGET OK"})
+    from sweave.harness.engine import SweaveEngineHarness
+
+    proc = await SweaveEngineHarness().spawn(_spec("anthropic/claude-3-5-haiku+max"))
+    result = await proc.send(_message("hi"), trace=_Trace())
+    assert result.success, result.error
+    assert HITS[0]["thinking"] == {"type": "enabled", "budget_tokens": 31999}
+    assert HITS[0]["output_config"] == "ABSENT"
+
+
+@needs_node
+async def test_gateway_keeps_its_own_effort_shape(sidecar, stub_url):
+    """The API shapes are Anthropic-endpoint-only: the Zen gateway
+    still gets top-level effort and no output_config."""
+    HITS.clear()
+    SCRIPT.clear()
+    SCRIPT.append({"text": "GATEWAY OK"})
+    from sweave.harness.engine import SweaveEngineHarness
+
+    proc = await SweaveEngineHarness().spawn(_spec("opencode/claude-sonnet-4-6+high"))
+    result = await proc.send(_message("hi"), trace=_Trace())
+    assert result.success, result.error
+    assert HITS[0]["effort"] == "high"
+    assert HITS[0]["output_config"] == "ABSENT"
 
 
 @needs_node

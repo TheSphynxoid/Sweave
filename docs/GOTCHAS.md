@@ -1177,6 +1177,18 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
   `src/http-client.js` (node:http), not `fetch`; it keeps fetch's error shapes
   ("fetch failed" / "terminated" / abort reason) that `retry.js` matches on. With a proxy
   variable set it falls back to `fetch` - that is also how the bench A/B's the two.
+- **Two Claude routes, two body spellings (2026-11-29).** `opencode/claude-*` goes
+  through the Zen gateway and `anthropic/claude-*` straight to `api.anthropic.com`.
+  `thinkingFor` (messages.js) decides thinking once; `apiThinking` respells it for
+  the direct API only (`output_config.effort`, `budget_tokens`), keyed on the
+  provider's `anthropicApi` flag, which is not the same as `anthropicAuth` (tinker
+  shares the headers, not the body). Unproven until a live key exists: the transport
+  DROPS thinking blocks from replayed history (no stored signatures), and on current
+  models thinking is always on. Anthropic's docs warn that stripping them "can
+  trigger ordering/signature 400s", and accounts created after 2026-08-31 are held
+  to the history-editing check, which compaction and history caps also trip. If the
+  first live tool loop 400s or degrades on step 2, that is the cause: persist the
+  blocks with their signatures in the journal and replay them unchanged.
 
 
 ## Paths & config

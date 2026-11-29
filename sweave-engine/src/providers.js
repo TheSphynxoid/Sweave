@@ -53,6 +53,21 @@ const TABLE = {
       messages: new Set(["Inkling"]),
     },
   },
+  // Anthropic's own Messages API (api.anthropic.com), keyed with a
+  // console API key: Claude subscriptions do not cover third-party
+  // clients. Messages flavor for every id (the endpoint speaks
+  // nothing else, so no flavor table to drift), Anthropic auth
+  // headers, and `anthropicApi`: thinking/effort ride the API's
+  // documented shapes (output_config.effort, budget_tokens), not the
+  // gateway's. Hermetic green; live proof needs one call on the
+  // user's key (none exists yet, 2026-11-29).
+  anthropic: {
+    baseURL: "https://api.anthropic.com/v1",
+    envKeys: ["ANTHROPIC_API_KEY"],
+    anthropicAuth: true,
+    anthropicApi: true,
+    defaultFlavor: "messages",
+  },
   ollama: { baseURL: "http://localhost:11434/v1", key: false, envKeys: [] },
   gmicloud: { baseURL: "https://api.gmi-serving.com/v1", envKeys: ["GMI_API_KEY"] },
   nvidia: { baseURL: "https://integrate.api.nvidia.com/v1", envKeys: ["NVIDIA_API_KEY"] },
@@ -233,18 +248,20 @@ export function resolveProvider(provider, modelId) {
   }
   const baseURL = baseOverride || spec.baseURL;
   const anthropicAuth = spec.anthropicAuth === true;
+  const anthropicApi = spec.anthropicApi === true;
+  const wire = { flavor, anthropicAuth, anthropicApi };
   if (spec.key === false) {
-    return { ok: true, baseURL, key: null, via: "no-key (local serve)", flavor, anthropicAuth };
+    return { ok: true, baseURL, key: null, via: "no-key (local serve)", ...wire };
   }
   const explicit = process.env[`SWEAVE_ENGINE_KEY_${provider.toUpperCase().replace(/[^A-Z0-9]/gi, "_")}`];
-  if (explicit) return { ok: true, baseURL, key: explicit, via: "env:SWEAVE_ENGINE_KEY_*", flavor, anthropicAuth };
+  if (explicit) return { ok: true, baseURL, key: explicit, via: "env:SWEAVE_ENGINE_KEY_*", ...wire };
   for (const k of spec.envKeys) {
-    if (process.env[k]) return { ok: true, baseURL, key: process.env[k], via: `env:${k}`, flavor, anthropicAuth };
+    if (process.env[k]) return { ok: true, baseURL, key: process.env[k], via: `env:${k}`, ...wire };
   }
   const own = sweaveStoreKey(provider);
-  if (own) return { ok: true, baseURL, key: own.key, via: own.via, flavor, anthropicAuth };
+  if (own) return { ok: true, baseURL, key: own.key, via: own.via, ...wire };
   const boot = bootstrapKey(provider);
-  if (boot) return { ok: true, baseURL, key: boot.key, via: boot.via, flavor, anthropicAuth };
+  if (boot) return { ok: true, baseURL, key: boot.key, via: boot.via, ...wire };
   return {
     ok: false,
     code: "auth_missing",
@@ -262,7 +279,10 @@ export const KNOWN_TOOLS = new Set([...TOOL_BASELINE, ...SWEAVE_NATIVE_TOOLS]);
 // models.dev api + doc link in the entry below) authenticate like
 // Anthropic itself (`x-api-key` + `anthropic-version`), NOT Bearer.
 // `anthropicAuth: true` switches the messages transport's header
-// set; every other transport ignores the flag.
+// set; every other transport ignores the flag. `anthropicApi: true`
+// (Anthropic's own endpoint only) is a separate property: the
+// request BODY uses the API's documented thinking/effort shapes.
+// tinker shares the headers, not (unproven) the body shapes.
 
 /**
  * Map a model `+variant` suffix to a reasoning-effort request.

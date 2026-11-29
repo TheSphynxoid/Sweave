@@ -115,6 +115,33 @@ def test_thinkingmachines_unknown_id_defaults_messages(tmp_path_factory):
     assert out["flavor"] == "messages"
 
 
+def test_anthropic_resolves_messages_with_api_shapes(tmp_path_factory):
+    env = _isolated_env(tmp_path_factory, ANTHROPIC_API_KEY="test-anthropic-key")
+    out = _node_resolve(env, "anthropic", "claude-some-future-model")
+    assert out["ok"] is True
+    assert out["baseURL"] == "https://api.anthropic.com/v1"
+    assert out["flavor"] == "messages"
+    assert out["anthropicAuth"] is True
+    assert out["anthropicApi"] is True
+    assert out["via"] == "env:ANTHROPIC_API_KEY"
+
+
+def test_anthropic_without_a_key_is_auth_missing(tmp_path_factory):
+    env = _isolated_env(tmp_path_factory)
+    for name in ("ANTHROPIC_API_KEY", "SWEAVE_ENGINE_KEY_ANTHROPIC", "XDG_DATA_HOME"):
+        env.pop(name, None)
+    out = _node_resolve(env, "anthropic", "claude-opus-5-5")
+    assert out["ok"] is False
+    assert out["code"] == "auth_missing"
+
+
+def test_only_anthropic_gets_the_api_body_shapes(tmp_path_factory):
+    env = _isolated_env(tmp_path_factory, SWEAVE_ENGINE_KEY_THINKINGMACHINES="k")
+    out = _node_resolve(env, "thinkingmachines", "Inkling")
+    assert out["anthropicAuth"] is True
+    assert out["anthropicApi"] is False
+
+
 def test_unknown_provider_still_auth_missing(tmp_path_factory):
     env = _isolated_env(tmp_path_factory)
     out = _node_resolve(env, "nope-provider", "m")

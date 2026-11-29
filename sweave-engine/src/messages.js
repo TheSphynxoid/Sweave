@@ -134,6 +134,23 @@ export function thinkingFor(modelId, variant, maxTokens) {
   };
 }
 
+/**
+ * Re-shape thinkingFor's gateway body for Anthropic's own Messages
+ * API, which documents effort as `output_config.effort` (a top-level
+ * `effort` is an unknown field there) and the legacy budget as
+ * `budget_tokens`. Same decisions, different spelling: the mapping
+ * from variant to thinking stays in one place (thinkingFor).
+ */
+export function apiThinking(body) {
+  const out = {};
+  if (body.thinking) {
+    const { budgetTokens, ...rest } = body.thinking;
+    out.thinking = budgetTokens === undefined ? rest : { ...rest, budget_tokens: budgetTokens };
+  }
+  if (body.effort !== undefined) out.output_config = { effort: body.effort };
+  return out;
+}
+
 export function historyToMessagesInput(entries, budget = null) {
   // Cap FIRST, sanitize SECOND (sessions.js ordering rule — same
   // severed-pair poison class as the other flavors). The merge pass
@@ -258,6 +275,9 @@ export async function providerMessagesStream({
   // keep Bearer. The flag rides resolveProvider — transports never
   // guess auth from the URL.
   anthropicAuth,
+  // Anthropic's own endpoint: thinking/effort in the API's shapes
+  // (see apiThinking). Separate from the header mode above.
+  anthropicApi,
 }) {
   const headers = anthropicAuth
     ? {
@@ -277,9 +297,10 @@ export async function providerMessagesStream({
     // Thinking config is recomputed per maxTokens level: budget
     // values derive from it, so a halved ceiling keeps
     // budget < max_tokens valid on every attempt.
-    const thinking = withThinking
+    const gatewayThinking = withThinking
       ? thinkingFor(modelId, modelVariant, maxTokens)
       : {};
+    const thinking = anthropicApi ? apiThinking(gatewayThinking) : gatewayThinking;
     const sentThinking = Object.keys(thinking).length > 0;
     const resp = await providerFetch(`${baseURL}/messages`, {
       method: "POST",
