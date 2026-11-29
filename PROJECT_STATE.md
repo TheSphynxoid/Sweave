@@ -23,6 +23,24 @@
 > **Agent guide**: `AGENTS.md`. UI v2 plan is folded into DESIGN.md §6 R4.
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
+### Provider spend limits — done 2026-11-29
+Plan `docs/superpowers/plans/2026-11-29-provider-spend-limits.md`
+(spec beside it in `docs/superpowers/specs/`). User rulings (2026-11-29):
+a **global** spending limit is a hard stop for every running and future
+session and cannot be overridden per session (the `spend:` config
+section is global-only); a **per-run** limit pauses the run and asks
+keep/stop; periods day / month / manual reset; subscription providers
+are exempt from dollar limits (defaults: `opencode-go`,
+`zai-coding-plan`; everything else pay per use); no Anthropic admin
+key; live meter; per-session show/hide, arm/disarm and amount.
+Engine protocol bumped to **v5** (user-authorized): the pre-call spend
+gate, fail-closed. Live check (isolated server): global halt verified
+end to end, provider pages and Settings → Spending render; the per-run
+keep/stop pause was **not** verified live (OpenCode Go weekly usage
+limit hit on the first call) — covered by unit tests only, pending a
+live run. Known gaps: titling calls are unmetered (skipped while
+halted); OpenCode's per-response allowance does not reach the trace.
+
 ### Next — plan of record (2026-11-23)
 `docs/HARNESS_HARDENING_PLAN.md` (resliced 2026-11-23): A1 bash
 pipeline status, the A3 ceiling-bypass fix, Step W (live run

@@ -295,6 +295,7 @@ read that whole group first.
 | bulk-edit UTF-8 source files (string replaces, encodings) | sweave-web UI (last item) |
 | add a global-side-effect provider in sweave-web (WS, EventSource, long-poll) | sweave-web UI |
 | run on Linux / the remote box, or add a test that spawns a subprocess | Linux and the remote box |
+| touch the spend meter/gate, pricing bases, or add a test that writes config through a server route | Spend limits |
 
 ## Doc-editing discipline (binds every session)
 - **Re-read shared docs from disk immediately before every edit** — never edit from a

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: planned (2026-11-29).
+Status: done (2026-11-29) — all 9 tasks landed (engine v5 gate, meter, gate, backstop, API, UI); the global halt was verified live, the per-run pause by tests only (OpenCode Go quota hit during the live check).
 
 **Goal:** Sweave meters pay-per-use spend live, halts everything at a global
 limit, pauses a run at its per-run limit to ask keep/stop, and shows fuller
@@ -315,3 +315,13 @@ UI rules: the meter refetches `getSessionSpend` every 3 s while a turn is runnin
    delegation schema bump); runs do not survive a restart, so nothing is lost.
 4. **Input basis marker** (Task 1): the spec's cache fix needed to know whether
    a trace's `input` includes cache tokens; the adapters now stamp it.
+5. **Live-check fixes** (Task 9): provider detail read the ledger's
+   `by_model` as a dict (it is a list of rows) — 500 on any server with
+   history; the meter chip wrapped and its dropdown was clipped by the
+   usage bar's scrolling row (now a portalled popover). Commit `4641c81`.
+6. **`last_allowance` stays null** (Task 7): OpenCode's
+   `billing_source`/`allowance` do not reach the trace, and checking the
+   wire shape needs a paid OpenCode call; no guessed passthrough.
+7. **Not done in this plan:** the DESIGN.md "R1 bullet" — R1 is a closed
+   milestone; the §4 component row carries the status instead.
+

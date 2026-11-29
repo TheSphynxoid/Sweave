@@ -2023,3 +2023,38 @@ None were Linux bugs in the product's logic; all were things Windows hid.
    the box got 0.17.6 (93 UP045 + 1 UP031 findings) against the laptop's
    0.6.8. The repo reaches the box as a bare repo over SSH
    (`sweave@ns564357:sweave.git`), not GitHub.
+
+## Spend limits (2026-11-29)
+
+1. **A server-route test that writes config writes the REAL config.yaml.**
+   The server's `ConfigManager()` reads a *cwd-relative* `config.yaml`;
+   patching `Path.home` does not move it. A TestClient test that calls
+   `PUT /api/spend/config` (or any config-writing route) from the repo
+   root rewrote the repo's own gitignored `config.yaml` on 2026-11-29.
+   Such a test must `monkeypatch.chdir(tmp_path)` before starting the
+   app and assert `config_manager.config_path` resolves under `tmp_path`
+   (`tests/test_spend_api.py` fixture).
+2. **Trace `input` has two bases.** Engine traces count cache tokens
+   inside `input` ("inclusive"); opencode traces do not ("exclusive").
+   The adapters now stamp `input_basis` on `step.boundary`/`tokens_used`;
+   `sweave/stats/pricing.py` prices the uncached part at the input rate
+   and each cache leg at its own rate. A trace without the stamp falls
+   back to the legacy rule — do not drop the stamp from a new adapter.
+3. **Engine `cost: 0` is a placeholder, not "free".** The engine's
+   per-step `cost` is 0 when the provider reports none; the meter prices
+   those steps from rates. Only a model with no rates and no provider
+   cost is "unpriced" — and an armed limit refuses to start on one
+   (`spend_unpriced`).
+4. **The per-run question lives on the run's ROOT delegation slot**
+   (`kind="spend"`), not on the child that crossed the limit: every
+   delegation of the run waits on that one question. A pending human
+   ask already on the root slot is never overwritten — the gate waits
+   for it instead. The JobRunner's turn hold reads the same slot
+   (`spend_pending`).
+5. **The manual period counts from `reset_at`.** Switching to "until I
+   reset" before ever pressing Reset counts everything the meter seeded
+   (since the month start), so a low limit halts at once. Press Reset.
+6. **A bare Radix popover hangs jsdom** (the picker item above applies):
+   the spend meter's controls are `SpendControls`, mounted directly in
+   tests; the popover shell is checked in the browser.
+
