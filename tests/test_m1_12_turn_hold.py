@@ -154,3 +154,50 @@ def test_answered_escalation_does_not_hold(tmp_path: Path) -> None:
     assert not any(
         e.get("reason") == "escalation_resolved_rearm" for e in events
     )
+
+
+class RootSpendStore:
+    """The child's own slot is empty; the run ROOT holds a pending spend
+    question for the first N reads (spend limits Task 4)."""
+
+    def __init__(self, pending_calls: int) -> None:
+        self.remaining = pending_calls
+
+    async def get(self, *, delegation_id: str):  # noqa: ANN001
+        if delegation_id != "root-1":
+            return None
+        if self.remaining > 0:
+            self.remaining -= 1
+            return {"status": "pending", "kind": "spend"}
+        return {"status": "answered", "kind": "spend"}
+
+
+def test_child_holds_for_its_run_roots_spend_question(tmp_path: Path) -> None:
+    runner = _runner(RootSpendStore(pending_calls=3), turn_timeout=1.0)  # type: ignore[arg-type]
+    d = _delegation()
+    d.chain_root_id = "root-1"
+    trace = TraceLog(d.delegation_id, base_dir=tmp_path)
+
+    async def coro():
+        await asyncio.sleep(4.5)
+        return "done"
+
+    ok, output = asyncio.run(runner._bounded_turn(coro(), d, trace))
+    assert (ok, output) == (True, "done")
+    events = _trace_events(tmp_path, d.delegation_id)
+    reasons = [e.get("reason") for e in events if e.get("event") == "turn_extended"]
+    assert reasons.count("spend_pending") == 3
+    assert not any(e.get("event") == "turn_timeout" for e in events)
+
+
+def test_chat_turn_timer_holds_for_a_spend_question(tmp_path: Path) -> None:
+    from sweave.chat.loop import ChatLoop
+
+    class Store:
+        async def get(self, *, delegation_id: str):  # noqa: ANN001
+            return {"status": "pending", "kind": "spend"}
+
+    loop = ChatLoop.__new__(ChatLoop)
+    loop.escalation_store = Store()
+    rec, err = asyncio.run(loop._pending_human_question("d"))
+    assert err is None and rec is not None and rec["kind"] == "spend"

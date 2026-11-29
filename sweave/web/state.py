@@ -127,6 +127,8 @@ class AppState:
     # Spend limits: the live spend projection (sweave/spend/meter.py),
     # built in the lifespan; None before (and in AppState-only tests).
     spend_meter: Any = None  # type: ignore[assignment]
+    # The one owner of the go / wait / halt verdict (sweave/spend/gate.py).
+    spend_gate: Any = None  # type: ignore[assignment]
 
     @classmethod
     def build(cls, config_manager: ConfigManager) -> AppState:

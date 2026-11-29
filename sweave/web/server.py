@@ -668,6 +668,16 @@ async def lifespan(app: FastAPI):
         )
     except Exception as meter_err:  # noqa: BLE001
         logger.warning("spend meter failed to start: %s", meter_err)
+    if state.spend_meter is not None:
+        from sweave.spend.gate import SpendGate
+
+        state.spend_gate = SpendGate(
+            meter=state.spend_meter,
+            escalation_store=state.escalation_store,
+            config_manager=config_manager,
+            project_manager=project_manager,
+            publish=state.publish,
+        )
 
     app.state.app_state = state
     logger.info(

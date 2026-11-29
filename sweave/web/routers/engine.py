@@ -23,6 +23,11 @@ web UI or general API consumers.
   own idle timeout (Node ~300s, incident 2026-09-16) and takes the
   whole turn down with it. Additive — old callers that omit
   ``wait`` keep the blocking behaviour.
+* ``POST /api/engine/spend-gate`` — the pre-call spend check (engine
+  protocol v5). Body ``{"delegation_id", "at_start"}``; returns the
+  :class:`sweave.spend.gate.Verdict` (go / wait / halt). Never blocks:
+  the engine re-calls on ``wait``. No gate wired while a limit is set =
+  ``halt`` / ``spend_gate_unreachable`` (fail closed).
 """
 
 from __future__ import annotations
@@ -224,3 +229,27 @@ async def engine_permission(
     except Exception as e:  # noqa: BLE001
         logger.warning("engine_permission: resolution failed: %s", e)
         return {"status": "error", "reason": str(e)}
+
+
+@router.post("/api/engine/spend-gate")
+async def engine_spend_gate(
+    payload: dict[str, Any] = Body(default={}),
+    state: AppState = Depends(get_state),
+    _token: None = Depends(_check_mcp_token),
+) -> dict[str, Any]:
+    """The engine's pre-call spend check (one owner: SpendGate)."""
+    from sweave.spend.gate import Verdict
+
+    body = payload if isinstance(payload, dict) else {}
+    delegation_id = str(body.get("delegation_id") or "")
+    gate = getattr(state, "spend_gate", None)
+    if gate is None:
+        spend = state.config_manager.get().spend
+        if spend.global_.limit_usd is not None or spend.per_run.limit_usd is not None:
+            return Verdict(
+                "halt", "spend_gate_unreachable",
+                "A spending limit is set but the spend gate is not running.",
+            ).to_dict()
+        return Verdict("go").to_dict()
+    verdict = await gate.verdict(delegation_id, at_start=bool(body.get("at_start")))
+    return verdict.to_dict()

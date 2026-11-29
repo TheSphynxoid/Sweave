@@ -5415,7 +5415,9 @@ class ChatLoop:
         if rec is None or rec.get("status") != "pending":
             return None, err
         kind = str(rec.get("kind", "question"))
-        if kind in ("permission", "question"):
+        # "spend": the run's keep/stop question at its spending limit
+        # (spend limits) — the turn waits on the human like any ask.
+        if kind in ("permission", "question", "spend"):
             return rec, None
         return None, None
 

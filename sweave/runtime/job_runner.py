@@ -1238,6 +1238,10 @@ class JobRunner:
                     waited = now - last_check
                     last_check = now
                     pending = await self._soft_record(delegation)
+                    if pending is None or pending.get("status") != "pending":
+                        # A child of a run waiting at its spending limit
+                        # waits on the ROOT's question (one per run).
+                        pending = await self._run_spend_hold(delegation) or pending
                     if pending is not None and pending.get("status") == "pending":
                         # A recorded question holds the turn (existing
                         # semantics). Held time suspends the fuse: the
@@ -1256,6 +1260,8 @@ class JobRunner:
                                 "reason": (
                                     "soft_limit_pending"
                                     if _is_soft_limit_record(pending)
+                                    else "spend_pending"
+                                    if pending.get("kind") == "spend"
                                     else "escalation_pending"
                                 ),
                             },
@@ -1714,6 +1720,21 @@ class JobRunner:
 
         rec, _err = await read_record_resilient(store, delegation.delegation_id)
         return rec if isinstance(rec, dict) else None
+
+    async def _run_spend_hold(self, delegation: Delegation) -> dict[str, Any] | None:
+        """The run root's PENDING spend question, when this delegation is
+        a child of a run paused at its spending limit (else None). The
+        spend gate files one question per run on the root's slot."""
+        root = getattr(delegation, "chain_root_id", None)
+        store = self._soft_store()
+        if not root or root == delegation.delegation_id or store is None:
+            return None
+        from sweave.runtime.escalation import read_record_resilient
+
+        rec, _err = await read_record_resilient(store, root)
+        if isinstance(rec, dict) and rec.get("status") == "pending" and rec.get("kind") == "spend":
+            return rec
+        return None
 
     async def _ask_soft_limit(
         self, delegation: Delegation, trace: TraceLog, budget: float
