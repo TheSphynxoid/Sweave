@@ -258,6 +258,17 @@ def _turn_tokens(
         return _sum_tokens_used([]), []
     synth: dict[str, Any] = {k: v for k, v in steps.items() if k != "cost"}
     synth["event"] = "tokens_used"
+    # The steps' shared input_basis rides along (pricing.py prices cache
+    # legs only when it knows whether ``input`` includes them); mixed or
+    # absent = the legacy rule.
+    bases = {
+        e.get("input_basis")
+        for e in events
+        if isinstance(e, dict) and e.get("event") == "step.boundary"
+        and e.get("handoff") is None
+    }
+    if len(bases) == 1 and next(iter(bases)) in ("inclusive", "exclusive"):
+        synth["input_basis"] = next(iter(bases))
     return steps, [synth]
 
 

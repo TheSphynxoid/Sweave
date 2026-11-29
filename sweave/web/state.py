@@ -124,6 +124,9 @@ class AppState:
     # build the AppState directly — the routers fall back to building
     # one at call time.
     archive_index: Any = None  # type: ignore[assignment]
+    # Spend limits: the live spend projection (sweave/spend/meter.py),
+    # built in the lifespan; None before (and in AppState-only tests).
+    spend_meter: Any = None  # type: ignore[assignment]
 
     @classmethod
     def build(cls, config_manager: ConfigManager) -> AppState:

@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +45,35 @@ from sweave.timestamps import stamp
 
 def _now_iso() -> str:
     return stamp()
+
+
+#: Process-wide observers of every appended trace record (spend limits
+#: Task 3: the spend meter is a projection of these events, so it hangs
+#: off the one writer instead of being a second store).
+_LISTENERS: list[Callable[[dict[str, Any]], None]] = []
+
+
+def add_trace_listener(fn: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
+    """Call ``fn(record)`` after every trace line is written; returns a
+    remover. A raising listener is logged and skipped — a trace write
+    never fails because an observer did."""
+    _LISTENERS.append(fn)
+
+    def _remove() -> None:
+        try:
+            _LISTENERS.remove(fn)
+        except ValueError:
+            pass
+
+    return _remove
+
+
+def _notify(record: dict[str, Any]) -> None:
+    for fn in list(_LISTENERS):
+        try:
+            fn(record)
+        except Exception as e:  # noqa: BLE001 -- observers never fail a write
+            logging.getLogger(__name__).warning("trace listener failed: %s", e)
 
 
 class TraceLog:
@@ -125,6 +156,7 @@ class TraceLog:
                 os.fsync(self._fp.fileno())
             except OSError:
                 pass
+        _notify(record)
 
     def fsync(self) -> None:
         """Force a flush to disk. Mostly for tests."""

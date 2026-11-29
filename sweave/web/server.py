@@ -653,6 +653,22 @@ async def lifespan(app: FastAPI):
     )
     state.chat_loop.handoff_service = state.handoff_service
 
+    # Spend limits: the meter is a projection of the trace events —
+    # seeded from the traces once, then fed by the trace listener.
+    import asyncio as _asyncio
+
+    from sweave.spend.wiring import build_spend_meter
+
+    try:
+        state.spend_meter = await _asyncio.to_thread(
+            build_spend_meter,
+            delegation_stores=state.delegation_stores,
+            config_manager=config_manager,
+            traces_dir=state.traces_dir,
+        )
+    except Exception as meter_err:  # noqa: BLE001
+        logger.warning("spend meter failed to start: %s", meter_err)
+
     app.state.app_state = state
     logger.info(
         "AppState built; %d dynamic agents loaded; JobRunner ready "
@@ -720,6 +736,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        detach = getattr(state.spend_meter, "detach", None)
+        if callable(detach):
+            detach()
         # The hot-reload watcher started above holds an OS watch handle
         # (an inotify instance on Linux, 128 per user by default): every
         # lifespan that never stopped it leaked one, and the first Linux

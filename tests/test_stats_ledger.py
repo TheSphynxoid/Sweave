@@ -387,3 +387,18 @@ def test_stats_summary_endpoint_with_records(client, tmp_path: Path):
 
     r = client.get("/api/stats/summary", params={"days": 0})
     assert r.status_code == 422
+
+
+def test_step_fallback_keeps_a_shared_input_basis():
+    """A turn with no END event is priced from its steps; the steps'
+    common input_basis rides the synthesized event so cache legs price
+    at cache rates (spend limits Task 3)."""
+    from sweave.stats.ledger import _turn_tokens
+
+    step = {"event": "step.boundary", "input_basis": "inclusive",
+            "tokens": {"input": 10, "output": 1, "cache": {"read": 4, "write": 0}}}
+    _totals, priced = _turn_tokens([step, dict(step)])
+    assert priced[0]["input_basis"] == "inclusive"
+    mixed = dict(step, input_basis="exclusive")
+    _totals, priced = _turn_tokens([step, mixed])
+    assert "input_basis" not in priced[0]
