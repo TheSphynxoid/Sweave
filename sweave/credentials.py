@@ -110,6 +110,32 @@ PROVIDER_ENV_KEYS: dict[str, list[str]] = {
 ENGINE_PROVIDERS: frozenset[str] = frozenset(PROVIDER_ENV_KEYS) | LOCAL_NO_KEY_PROVIDERS
 
 
+def _env_names(provider: str) -> list[str]:
+    return [
+        f"SWEAVE_ENGINE_KEY_{''.join(ch.upper() if ch.isalnum() else '_' for ch in provider)}",
+        *PROVIDER_ENV_KEYS.get(provider, []),
+    ]
+
+
+def resolve_key(provider: str, store: CredentialStore) -> str | None:
+    """The key a provider call would use today, by the same tiers as
+    :func:`credential_source` (env → sweave → opencode-legacy). Server
+    side only — for the balance fetch; never returned to a client."""
+    for name in _env_names(provider):
+        value = os.environ.get(name)
+        if value:
+            return value
+    key = store.get_key(provider)
+    if key:
+        return key
+    for path in opencode_auth_paths():
+        entry = read_opencode_store(path).get(provider)
+        ok, _ = CredentialStore._adoptable(provider, entry)
+        if ok:
+            return str(entry["key"]).strip()
+    return None
+
+
 def credential_source(provider: str, store: CredentialStore) -> str | None:
     """Where a provider's credential would come from today.
 
@@ -118,11 +144,7 @@ def credential_source(provider: str, store: CredentialStore) -> str | None:
     their store, not yet ours) → None. ``None`` means the next turn
     fails loud with ``auth_missing``.
     """
-    mangled_envs = [
-        f"SWEAVE_ENGINE_KEY_{''.join(ch.upper() if ch.isalnum() else '_' for ch in provider)}",
-        *PROVIDER_ENV_KEYS.get(provider, []),
-    ]
-    if any(os.environ.get(name) for name in mangled_envs):
+    if any(os.environ.get(name) for name in _env_names(provider)):
         return "env"
     if store.get_key(provider):
         return "sweave"

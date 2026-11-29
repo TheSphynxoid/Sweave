@@ -35,6 +35,7 @@ marked so.
 | A5 | Binding beyond loopback is an explicit, documented weaker posture (no TLS, no multi-user auth) | default | server startup | — | ⚠️ documented, no warning on bind |
 | A6 | `/api/version` reveals nothing sensitive (versions only; a commit stamp is fine, paths are not) | invariant | version route | — | ❓ re-check when the commit stamp lands |
 | A7 | Gzip (responses over 1 KB, added 2026-11-27) never compresses a secret next to attacker-chosen text (BREACH): the auth token travels only in request headers/cookies, never in a response body | invariant | `sweave/web/server.py` middleware stack, `sweave/web/auth.py` | `tests/test_routers_smoke.py` pins the compression, not the property | ⚠️ holds by construction; no test asserts the token is absent from bodies |
+| A8 | `POST /api/engine/spend-gate` (spend limits, 2026-11-29) requires the MCP/engine token header like `/api/engine/permission`; without a gate (meter failed to start) and with a limit set it answers halt (`spend_gate_unreachable`), never go | invariant | `sweave/web/routers/engine.py` | `tests/test_spend_gate.py::test_endpoint_requires_token_and_returns_verdict` | ✅ |
 
 ## B. Input, path and process safety
 
@@ -76,6 +77,8 @@ information disclosure, LLM06 excessive agency).
 | D3 | Writes stay inside the task's worktree / write scope unless the human grants more | invariant | engine `external_directory` gate, write scope | engine tests | ✅ |
 | D4 | Agents never merge to or push the base branch | invariant | DESIGN §1 principles 3-4, harness tool sets | — | ⚠️ enforced by tool sets and prompts; `bash` could run git; ❓ a hard gate |
 | D5 | Per-delegation scratch folder (`%TEMP%/sweave/<delegation_id>/`) pre-granted read+write and named in the prompt; other temp paths keep asking | default (the knob is the project overlay's `permissions` section; the scratch grant itself is not configurable) | `sweave/runtime/specialist_runtime.py` (`ensure_scratch_folder` + `scratch_permission_rules`) renders the rules; the engine map consumes them | `tests/test_permissions_b2.py` (runtime) + `sweave-engine/test/permission-folder-scope.test.mjs` (engine consumption: allow inside scratch, ask outside) | ✅ |
+| D6 | No session or project setting can loosen the global spending limit: `spend:` is global-only (never in `OVERRIDABLE_SECTIONS`) and the session PATCH accepts only meter visibility, per-run arm and per-run override | invariant | `sweave/config/manager.py`, `sweave/web/routers/projects.py` | `tests/test_spend_config.py::test_spend_is_global_only` | ✅ |
+| D7 | The pre-call spend gate fails closed: when the engine gets no verdict (three failed asks) it makes no provider call and fails with `spend_gate_unreachable` | invariant | `sweave-engine/src/loop.js` (`spendGate`), `sweave/spend/gate.py` | `sweave-engine/test/spend-gate.test.mjs` ("gate unreachable: fails closed") | ✅ |
 
 ## E. Secrets and credentials
 
@@ -86,6 +89,7 @@ information disclosure, LLM06 excessive agency).
 | E3 | Credentials at rest: `~/.sweave/credentials.json` is plaintext today; the vault/encryption layer is planned | default | `docs/R4_4_PLAN.md` step 5 | — | ⚠️ |
 | E4 | The MCP/API token file is created owner-only where the OS allows | invariant | `sweave/mcp/__init__.py` | — | ⚠️ best-effort on Windows |
 | E5 | The `anthropic` engine provider (2026-11-29) sends its key only to its own endpoint, in `x-api-key` (never Bearer, never a URL), and an Anthropic key shape (`sk-ant-…`) is redacted at trace writes | invariant | `sweave-engine/src/providers.js` + `messages.js` (headers); `sweave/security.py` (`anthropic_key` pattern) | `tests/test_engine_messages.py::test_anthropic_direct_uses_api_headers_and_effort_shape`, `tests/test_security_secrets.py::test_anthropic_key_shape` | ✅ |
+| E6 | The provider balance fetch (spend limits, 2026-11-29) sends the key only to the provider's own host (`https://openrouter.ai`, `Authorization: Bearer`), server side; the browser gets numbers only (`available`, `limit_usd`, `remaining_usd`, `used_usd`, `fetched_at`) — no key material, no unknown reply fields, and a failure carries fixed text, never the reply | invariant | `sweave/spend/balances.py`, `sweave/web/routers/spend.py` | `tests/test_provider_balance.py::test_fetch_goes_only_to_openrouter_and_returns_numbers_only` + `::test_failure_is_unavailable_without_the_key` | ✅ |
 
 ## F. Data, observability and export
 

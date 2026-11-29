@@ -972,6 +972,9 @@ from sweave.web.routers import (
     specialists as _specialists_router,
 )
 from sweave.web.routers import (
+    spend as _spend_router,
+)
+from sweave.web.routers import (
     stats as _stats_router,
 )
 from sweave.web.routers import (
@@ -997,6 +1000,7 @@ for _r in (
     _memory_router.router,
     _projects_router.router,
     _specialists_router.router,
+    _spend_router.router,
     _stats_router.router,
     _tasks_router.router,
     _version_router.router,
