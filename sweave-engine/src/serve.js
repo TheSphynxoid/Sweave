@@ -563,7 +563,7 @@ async function runTurn(sessionId, body, res) {
             output: usage.completion_tokens || 0,
             reasoning: usage.completion_tokens_details?.reasoning_tokens || 0,
             cache_read: usage.prompt_tokens_details?.cached_tokens || 0,
-            cache_write: 0,
+            cache_write: usage.prompt_tokens_details?.cache_write_tokens || 0,
             // Single-shot turn: one request, so peak context == billed.
             context_input: usage.prompt_tokens || 0,
             // Native path has no provider costing (hygiene B6):
@@ -749,7 +749,7 @@ async function runTurn(sessionId, body, res) {
         output: usage.completion_tokens || 0,
         reasoning: usage.completion_tokens_details?.reasoning_tokens || 0,
         cache_read: usage.prompt_tokens_details?.cached_tokens || 0,
-        cache_write: 0,
+        cache_write: usage.prompt_tokens_details?.cache_write_tokens || 0,
         // Single-shot turn: one request, so peak context == billed.
         context_input: usage.prompt_tokens || 0,
         cost: null,

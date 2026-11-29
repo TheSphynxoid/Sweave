@@ -1182,13 +1182,22 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
   `thinkingFor` (messages.js) decides thinking once; `apiThinking` respells it for
   the direct API only (`output_config.effort`, `budget_tokens`), keyed on the
   provider's `anthropicApi` flag, which is not the same as `anthropicAuth` (tinker
-  shares the headers, not the body). Unproven until a live key exists: the transport
-  DROPS thinking blocks from replayed history (no stored signatures), and on current
-  models thinking is always on. Anthropic's docs warn that stripping them "can
-  trigger ordering/signature 400s", and accounts created after 2026-08-31 are held
-  to the history-editing check, which compaction and history caps also trip. If the
-  first live tool loop 400s or degrades on step 2, that is the cause: persist the
-  blocks with their signatures in the journal and replay them unchanged.
+  shares the headers, not the body). The transport DROPS thinking blocks from
+  replayed history (no stored signatures). Live 2026-11-29 (Opus 5.5 `+high`, a
+  thinking block before a tool call): step 2 without it was accepted and answered
+  correctly. Anthropic's docs still warn that stripping them "can trigger
+  ordering/signature 400s", so if a long loop 400s or degrades, persist the blocks
+  with their signatures in the journal and replay them unchanged.
+- **Anthropic prompt caching is opt-in, and its counts are exclusive (2026-11-29).**
+  The direct API caches only when the request says so: `anthropicApi` requests carry
+  top-level `cache_control: {type: "ephemeral"}` (automatic caching; the agent
+  prompt rides the first user message, so the whole prefix qualifies once past the
+  model's minimum). Anthropic's `input_tokens` EXCLUDES cached spans
+  (`cache_read_input_tokens`, `cache_creation_input_tokens`); messages.js folds them
+  into `prompt_tokens` (chat semantics) and reports them as
+  `prompt_tokens_details.cached_tokens` / `cache_write_tokens`. Reading
+  `input_tokens` alone undercounts the context by ~99% on a cached step (live: 2
+  of 11,583).
 
 
 ## Paths & config

@@ -82,6 +82,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "thinking": req.get("thinking", "ABSENT"),
                     "effort": req.get("effort", "ABSENT"),
                     "output_config": req.get("output_config", "ABSENT"),
+                    "cache_control": req.get("cache_control", "ABSENT"),
                     "user_agent": self.headers.get("User-Agent", ""),
                     "session": self.headers.get("x-opencode-session", ""),
                     "tools": req.get("tools", "ABSENT"),
@@ -114,6 +115,8 @@ class _Handler(BaseHTTPRequestHandler):
                                 "usage": {
                                     "input_tokens": step.get("in_tokens", 7),
                                     "output_tokens": 0,
+                                    "cache_read_input_tokens": step.get("cache_read", 0),
+                                    "cache_creation_input_tokens": step.get("cache_write", 0),
                                 },
                             },
                         }
@@ -502,6 +505,53 @@ async def test_thinking_tokens_are_counted_as_reasoning(sidecar, stub_url):
 
 
 @needs_node
+async def test_anthropic_direct_asks_for_prompt_caching(sidecar, stub_url):
+    """Anthropic's own API caches only when asked: every request
+    carries the automatic-caching marker. Cached spans come back
+    outside input_tokens; the turn's input counts them, and reads and
+    writes are reported apart."""
+    HITS.clear()
+    SCRIPT.clear()
+    SCRIPT.append({"text": "CACHED OK", "in_tokens": 40, "cache_read": 900, "cache_write": 60})
+    from sweave.harness.engine import SweaveEngineHarness
+
+    proc = await SweaveEngineHarness().spawn(_spec("anthropic/claude-opus-5-5"))
+    trace = _Trace()
+    result = await proc.send(_message("hi"), trace=trace)
+    assert result.success, result.error
+    assert HITS[0]["cache_control"] == {"type": "ephemeral"}
+    used = trace.of("tokens_used")[0]
+    assert used["input"] == 1000
+    assert used["cache_read"] == 900
+    assert used["cache_write"] == 60
+
+
+@needs_node
+async def test_cache_accounting_on_a_tool_loop(sidecar, stub_url, tmp_path):
+    """Per step and per turn: reads and writes sum across steps, and
+    every step asks for caching."""
+    (tmp_path / "notes.txt").write_text("alpha\n", encoding="utf-8")
+    HITS.clear()
+    SCRIPT.clear()
+    SCRIPT.append({"calls": [{"name": "read", "args": {"filePath": "notes.txt"}}],
+                   "in_tokens": 10, "cache_write": 500})
+    SCRIPT.append({"text": "LOOP OK", "in_tokens": 20, "cache_read": 500, "cache_write": 30})
+    from sweave.harness.engine import SweaveEngineHarness
+
+    proc = await SweaveEngineHarness().spawn(
+        _spec("anthropic/claude-opus-5-5", tools=["read"], worktree=tmp_path)
+    )
+    trace = _Trace()
+    result = await proc.send(_message("read the notes"), trace=trace)
+    assert result.success, result.error
+    assert [h["cache_control"] for h in HITS] == [{"type": "ephemeral"}] * 2
+    steps = [p["tokens"]["cache"] for p in trace.of("step.boundary")]
+    assert steps == [{"read": 0, "write": 500}, {"read": 500, "write": 30}]
+    used = trace.of("tokens_used")[0]
+    assert (used["input"], used["cache_read"], used["cache_write"]) == (1060, 500, 530)
+
+
+@needs_node
 async def test_anthropic_direct_budget_is_snake_case(sidecar, stub_url):
     """A pre-adaptive model's budget rides `budget_tokens`, the API's
     field name, not the gateway's `budgetTokens`."""
@@ -531,6 +581,7 @@ async def test_gateway_keeps_its_own_effort_shape(sidecar, stub_url):
     assert result.success, result.error
     assert HITS[0]["effort"] == "high"
     assert HITS[0]["output_config"] == "ABSENT"
+    assert HITS[0]["cache_control"] == "ABSENT"
 
 
 @needs_node

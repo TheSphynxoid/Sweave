@@ -1177,6 +1177,7 @@ async function runCompaction({ session, store, effective, plan, trigger, focus, 
   const cOut = cUsage?.completion_tokens || 0;
   const cReason = cUsage?.completion_tokens_details?.reasoning_tokens || 0;
   const cCache = cUsage?.prompt_tokens_details?.cached_tokens || 0;
+  const cCacheWrite = cUsage?.prompt_tokens_details?.cache_write_tokens || 0;
   const stats = {
     coveredMessages: comp.coveredMessages,
     filesRead: comp.files.read.length,
@@ -1187,14 +1188,14 @@ async function runCompaction({ session, store, effective, plan, trigger, focus, 
     event: "step.boundary",
     reason: "compaction",
     cost: 0,
-    tokens: { input: cIn, output: cOut, reasoning: cReason, cache: { read: cCache, write: 0 } },
+    tokens: { input: cIn, output: cOut, reasoning: cReason, cache: { read: cCache, write: cCacheWrite } },
     compaction: stats,
   });
   // done names the finished compaction (the UI block folds on this);
   // the id pairs it with `started`.
   emit({ event: "compaction", phase: "done", id: comp.id, ...stats, summary: comp.summary });
   // The summary call's tokens: the caller adds them to the turn's totals.
-  return { comp, usage: { in: cIn, out: cOut, reason: cReason, cacheRead: cCache } };
+  return { comp, usage: { in: cIn, out: cOut, reason: cReason, cacheRead: cCache, cacheWrite: cCacheWrite } };
 }
 
 /**
@@ -1272,6 +1273,10 @@ export async function runLoop(loopCtx) {
   let totalOut = 0;
   let totalReason = 0;
   let totalCacheRead = 0;
+  // Cache writes: only the Messages flavor reports them
+  // (prompt_tokens_details.cache_write_tokens, normalized in
+  // messages.js); billed at a premium, so the turn shows them.
+  let totalCacheWrite = 0;
   // Peak single-step prompt_tokens in this turn (= the live context
   // size at its largest). totalIn SUMS cumulative per-step prompts
   // (each iteration re-bills full history — honest billing, but
@@ -1283,7 +1288,7 @@ export async function runLoop(loopCtx) {
     output: totalOut,
     reasoning: totalReason,
     cache_read: totalCacheRead,
-    cache_write: 0,
+    cache_write: totalCacheWrite,
     context_input: maxIn,
   });
   // Both compaction triggers (auto near the budget, manual /compact)
@@ -1298,6 +1303,7 @@ export async function runLoop(loopCtx) {
     totalOut += u.out;
     totalReason += u.reason;
     totalCacheRead += u.cacheRead;
+    totalCacheWrite += u.cacheWrite;
   };
   // History mapped for the resolved flavor (chat messages vs Responses
   // input items vs Anthropic messages blocks); fixed for the turn.
@@ -1364,7 +1370,7 @@ export async function runLoop(loopCtx) {
     event: "step.boundary",
     reason,
     cost: 0,
-    tokens: { input: totalIn, output: totalOut, reasoning: totalReason, cache: { read: totalCacheRead, write: 0 }, context_input: maxIn },
+    tokens: { input: totalIn, output: totalOut, reasoning: totalReason, cache: { read: totalCacheRead, write: totalCacheWrite }, context_input: maxIn },
     handoff: {
       iterations,
       toolCalls: toolCallCount,
@@ -1490,11 +1496,13 @@ export async function runLoop(loopCtx) {
     // terminal anchor used to emit): prompt_tokens_details is the
     // normalized shape on both flavors (missing = 0, honest).
     const cacheReadTok = stepUsage?.prompt_tokens_details?.cached_tokens || 0;
+    const cacheWriteTok = stepUsage?.prompt_tokens_details?.cache_write_tokens || 0;
     totalIn += inTok;
     if (inTok > maxIn) maxIn = inTok;
     totalOut += outTok;
     totalReason += reasonTok;
     totalCacheRead += cacheReadTok;
+    totalCacheWrite += cacheWriteTok;
     // Never let a blank step erase the last real answer: the retry
     // below can end the turn, and the handoff should carry the text
     // the turn actually produced, not "".
@@ -1516,7 +1524,7 @@ export async function runLoop(loopCtx) {
         event: "step.boundary",
         reason: "empty",
         cost: 0,
-        tokens: { input: inTok, output: outTok, reasoning: reasonTok, cache: { read: stepUsage?.prompt_tokens_details?.cached_tokens || 0, write: 0 } },
+        tokens: { input: inTok, output: outTok, reasoning: reasonTok, cache: { read: cacheReadTok, write: cacheWriteTok } },
       });
       if (emptySteps > EMPTY_STEP_RETRIES) {
         emit(handoffPayload("empty_step"));
@@ -1534,7 +1542,7 @@ export async function runLoop(loopCtx) {
         event: "step.boundary",
         reason: "done",
         cost: 0,
-        tokens: { input: inTok, output: outTok, reasoning: reasonTok, cache: { read: stepUsage?.prompt_tokens_details?.cached_tokens || 0, write: 0 } },
+        tokens: { input: inTok, output: outTok, reasoning: reasonTok, cache: { read: cacheReadTok, write: cacheWriteTok } },
       });
       store.append(session, {
         id: newMessageId("msg"),
@@ -1767,7 +1775,7 @@ export async function runLoop(loopCtx) {
       event: "step.boundary",
       reason: "tool",
       cost: 0,
-      tokens: { input: inTok, output: outTok, reasoning: reasonTok, cache: { read: stepUsage?.prompt_tokens_details?.cached_tokens || 0, write: 0 } },
+      tokens: { input: inTok, output: outTok, reasoning: reasonTok, cache: { read: cacheReadTok, write: cacheWriteTok } },
     });
     // Stuckness trip: iterations that executed tools with zero
     // successes lengthen the streak; any success resets it.

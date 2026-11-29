@@ -312,6 +312,10 @@ export async function providerMessagesStream({
         stream: true,
         ...thinking,
         ...(defs && defs.length > 0 ? { tools: messagesToolDefs(defs) } : {}),
+        // Automatic prompt caching (Anthropic's own API): one marker
+        // caches the request's last cacheable block, so each step reads
+        // the conversation so far from cache instead of re-billing it.
+        ...(anthropicApi ? { cache_control: { type: "ephemeral" } } : {}),
       }),
       signal,
     });
@@ -393,6 +397,8 @@ export async function providerMessagesStream({
   let inputTokens = 0;
   let outputTokens = 0;
   let thinkingTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -414,7 +420,14 @@ export async function providerMessagesStream({
       const type = obj && obj.type;
       if (type === "message_start") {
         const u = (obj.message && obj.message.usage) || null;
-        if (u) inputTokens = u.input_tokens || 0;
+        if (u) {
+          // Anthropic's input_tokens EXCLUDES the cached span (reads and
+          // writes are separate counts); the chat-shaped prompt_tokens
+          // below includes them, as OpenAI's does.
+          inputTokens = u.input_tokens || 0;
+          cacheReadTokens = u.cache_read_input_tokens || 0;
+          cacheWriteTokens = u.cache_creation_input_tokens || 0;
+        }
       } else if (type === "content_block_start") {
         const index = obj.index ?? 0;
         const block = obj.content_block || {};
@@ -494,7 +507,11 @@ export async function providerMessagesStream({
   const usage =
     inputTokens || outputTokens
       ? {
-          prompt_tokens: inputTokens,
+          prompt_tokens: inputTokens + cacheReadTokens + cacheWriteTokens,
+          prompt_tokens_details: {
+            cached_tokens: cacheReadTokens,
+            cache_write_tokens: cacheWriteTokens,
+          },
           completion_tokens: outputTokens,
           // The chat-shaped field every consumer (loop.js step and turn
           // totals) already reads for reasoning.
