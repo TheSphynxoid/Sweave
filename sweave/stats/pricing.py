@@ -13,8 +13,15 @@ Rules (plan-locked 2026-09-14):
 * Rates: sidecar ``cost`` shape ``{input, output}`` per 1M tokens
   (``sweave/models_sync.py:379-381``); formula
   ``input*in_rate/1M + output*out_rate/1M``. Reasoning is a subset
-  of output — never additive. ``cache_*`` ignored v1 (approximate).
-  Tiered ``context_over_200k`` ignored v1 (approximate).
+  of output — never additive. Cache legs (spend limits Task 1): an
+  event carrying ``input_basis`` (``inclusive`` = ``input`` already
+  counts the cache tokens, the engine's chat semantics; ``exclusive``
+  = cache tokens are on top, opencode's) prices ``cache_read`` /
+  ``cache_write`` at the sidecar ``cost.cache_read`` / ``cache_write``
+  rates (a leg with no rate falls back to the input rate). An event
+  WITHOUT ``input_basis`` (traces written before the marker) keeps the
+  v1 rule: cache ignored, ``input`` at the input rate — old numbers
+  never move. Tiered ``context_over_200k`` ignored (approximate).
 * Missing or 0/0-absent rates -> nulls: ``estimated_cost`` None,
   ``free`` None (unknown), ``estimated`` True — display "unpriced",
   never zeros.
@@ -91,6 +98,20 @@ def rates_from_meta(meta_entry: Any) -> tuple[float | None, float | None]:
     )
 
 
+def cache_rates_from_meta(meta_entry: Any) -> tuple[float | None, float | None]:
+    """Per-1M ``(cache_read, cache_write)`` rates; ``None`` per missing leg."""
+    if not isinstance(meta_entry, Mapping):
+        return (None, None)
+    cost = meta_entry.get("cost")
+    if not isinstance(cost, Mapping):
+        return (None, None)
+    read, write = cost.get("cache_read"), cost.get("cache_write")
+    return (
+        float(read) if _is_num(read) else None,
+        float(write) if _is_num(write) else None,
+    )
+
+
 def price_for_events(
     events: Iterable[Mapping[str, Any]] | None,
     model: Any,
@@ -125,14 +146,32 @@ def _price_for_events(
     meta_entry: Any = None,
 ) -> dict[str, Any]:
     bare = strip_variant(model)
-    input_t = 0.0
+    input_t = 0.0  # every input token (the unpriced/free checks)
+    uncached_t = 0.0  # input tokens billed at the input rate
+    cache_read_t = 0.0
+    cache_write_t = 0.0
     output_t = 0.0
     has_provider_cost = False
     provider_cost = 0.0
     for ev in events or []:
         if not isinstance(ev, Mapping) or ev.get("event") != "tokens_used":
             continue
-        input_t += _num(ev.get("input"))
+        inp = _num(ev.get("input"))
+        basis = ev.get("input_basis")
+        if basis in ("inclusive", "exclusive"):
+            read = _num(ev.get("cache_read"))
+            write = _num(ev.get("cache_write"))
+            cache_read_t += read
+            cache_write_t += write
+            if basis == "inclusive":
+                uncached_t += max(inp - read - write, 0.0)
+                input_t += inp
+            else:
+                uncached_t += inp
+                input_t += inp + read + write
+        else:
+            uncached_t += inp
+            input_t += inp
         output_t += _num(ev.get("output"))
         if "cost" in ev and _is_num(ev.get("cost")):
             has_provider_cost = True
@@ -168,7 +207,13 @@ def _price_for_events(
             "estimated": True,
             "source": "none",
         }
-    estimated = (input_t * (in_rate or 0.0) + output_t * (out_rate or 0.0)) / PER_MILLION
+    read_rate, write_rate = cache_rates_from_meta(meta_entry)
+    estimated = (
+        uncached_t * (in_rate or 0.0)
+        + cache_read_t * (read_rate if read_rate is not None else (in_rate or 0.0))
+        + cache_write_t * (write_rate if write_rate is not None else (in_rate or 0.0))
+        + output_t * (out_rate or 0.0)
+    ) / PER_MILLION
     free = (
         in_rate is not None
         and out_rate is not None

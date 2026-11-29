@@ -1274,6 +1274,10 @@ async def test_tokens_used_carries_cache_read(sidecar, worktree):
     # context_input is the peak live context (max, not sum).
     assert anchors[0]["context_input"] == 120
     assert "cache_write" in anchors[0]
+    # The engine's input INCLUDES cache tokens (spend limits Task 1),
+    # on the END anchor and on every per-step boundary.
+    assert anchors[0]["input_basis"] == "inclusive"
+    assert all(b.get("input_basis") == "inclusive" for b in trace.of("step.boundary"))
 
 
 @needs_node

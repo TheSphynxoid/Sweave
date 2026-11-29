@@ -331,6 +331,8 @@ async def test_step_start_and_finish_emit_step_boundary_event(trace_dir):
     assert tokens.get("reasoning") == 2
     cache = tokens.get("cache") or {}
     assert cache.get("read") == 1
+    # opencode counts input EXCLUSIVE of cache (spend limits Task 1).
+    assert payload.get("input_basis") == "exclusive"
 
 
 @pytest.mark.asyncio
@@ -383,6 +385,7 @@ async def test_per_turn_tokens_used_event_is_emitted(trace_dir):
     assert abs(payload.get("cost", 0) - 0.0015) < 1e-9
     # Peak live context (max single-step prompt), not the billed sum.
     assert payload.get("context_input") == 5
+    assert payload.get("input_basis") == "exclusive"
 
 
 @pytest.mark.asyncio

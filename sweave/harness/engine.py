@@ -888,14 +888,17 @@ class SweaveEngineProcess:
                             # (engine-only); fold_run counts it.
                             if trace is not None:
                                 try:
-                                    trace.append(
-                                        kind,
-                                        {
-                                            k: v
-                                            for k, v in event.items()
-                                            if k != "event"
-                                        },
-                                    )
+                                    payload = {
+                                        k: v
+                                        for k, v in event.items()
+                                        if k != "event"
+                                    }
+                                    if kind in ("step.boundary", "tokens_used"):
+                                        # The engine's input INCLUDES cache
+                                        # tokens (chat semantics) — the
+                                        # pricing.py input_basis marker.
+                                        payload["input_basis"] = "inclusive"
+                                    trace.append(kind, payload)
                                 except Exception as trace_err:  # noqa: BLE001
                                     logger.warning(
                                         "SweaveEngineProcess.send: %s "

@@ -145,3 +145,47 @@ def test_output_shape_keys():
         "model", "rates_per_1m", "estimated_cost", "free", "estimated", "source",
     }
     assert out["model"] == "x/m"  # variant stripped for lookup/display
+
+
+# --- Cache legs with an explicit input basis (spend limits Task 1) ---
+
+_CACHE_META = {"cost": {"input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5}}
+
+
+def test_inclusive_cache_legs_priced_at_cache_rates():
+    from sweave.stats.pricing import price_for_events
+
+    ev = _ev(input=1_000_000, cache_read=600_000, cache_write=100_000, input_basis="inclusive")
+    p = price_for_events([ev], "anthropic/claude-sonnet-5-5", _CACHE_META)
+    # 300k uncached*2 + 600k*0.1 + 100k*2.5, per 1M
+    assert p["estimated_cost"] == 0.91 and p["source"] == "rates"
+
+
+def test_exclusive_basis_adds_cache_on_top():
+    from sweave.stats.pricing import price_for_events
+
+    ev = _ev(input=300_000, cache_read=600_000, cache_write=100_000, input_basis="exclusive")
+    assert price_for_events([ev], "m", _CACHE_META)["estimated_cost"] == 0.91
+
+
+def test_missing_basis_keeps_legacy_rule():
+    from sweave.stats.pricing import price_for_events
+
+    ev = _ev(input=1_000_000, cache_read=600_000)
+    assert price_for_events([ev], "m", _CACHE_META)["estimated_cost"] == 2.0
+
+
+def test_no_cache_rates_falls_back_to_input_rate():
+    from sweave.stats.pricing import price_for_events
+
+    meta = {"cost": {"input": 2, "output": 10}}
+    ev = _ev(input=1_000_000, cache_read=600_000, input_basis="inclusive")
+    assert price_for_events([ev], "m", meta)["estimated_cost"] == 2.0
+
+
+def test_cache_rates_from_meta():
+    from sweave.stats.pricing import cache_rates_from_meta
+
+    assert cache_rates_from_meta(_CACHE_META) == (0.1, 2.5)
+    assert cache_rates_from_meta({"cost": {"input": 1}}) == (None, None)
+    assert cache_rates_from_meta(None) == (None, None)

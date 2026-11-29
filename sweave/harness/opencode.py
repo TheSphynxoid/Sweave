@@ -612,6 +612,9 @@ class OpenCodeProcess:
                                             payload = {
                                                 "reason": part.get("reason"),
                                                 "cost": part.get("cost", 0),
+                                                # opencode's input excludes cache
+                                                # tokens (pricing.py input_basis).
+                                                "input_basis": "exclusive",
                                                 "tokens": {
                                                     "input": tokens.get("input", 0),
                                                     "output": tokens.get("output", 0),
@@ -708,6 +711,7 @@ class OpenCodeProcess:
                             "cache_write": total_cache_write,
                             "context_input": max_input,
                             "cost": total_cost,
+                            "input_basis": "exclusive",
                         },
                     )
                 except Exception as trace_err:  # noqa: BLE001
