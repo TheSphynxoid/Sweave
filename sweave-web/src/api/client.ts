@@ -45,6 +45,13 @@ import type {
   VersionMatrix,
   Worktree,
   ModelSyncReport,
+  BillingType,
+  ProviderBalance,
+  ProviderDetail,
+  SessionSpend,
+  SessionSpendPatch,
+  SpendConfigInput,
+  SpendStatus,
 } from "@/types";
 
 const API_BASE_URL =
@@ -769,6 +776,44 @@ class ApiClient {
       { path: parent, name },
     );
     return r.data;
+  }
+
+  // ---- Spend limits ----
+
+  async getSpendStatus(): Promise<SpendStatus> {
+    return (await this.client.get<SpendStatus>("/spend/status")).data;
+  }
+
+  async putSpendConfig(body: SpendConfigInput): Promise<SpendStatus> {
+    return (await this.client.put<SpendStatus>("/spend/config", body)).data;
+  }
+
+  async resetSpend(): Promise<SpendStatus> {
+    return (await this.client.post<SpendStatus>("/spend/reset")).data;
+  }
+
+  async putBilling(provider: string, billing: BillingType): Promise<SpendStatus> {
+    return (
+      await this.client.put<SpendStatus>(`/spend/billing/${encodeURIComponent(provider)}`, { billing })
+    ).data;
+  }
+
+  async getSessionSpend(sessionId: string): Promise<SessionSpend> {
+    return (await this.client.get<SessionSpend>(`/spend/session/${encodeURIComponent(sessionId)}`)).data;
+  }
+
+  async patchSessionSpend(sessionId: string, changes: SessionSpendPatch): Promise<unknown> {
+    return (await this.client.patch(`/sessions/${encodeURIComponent(sessionId)}/spend`, changes)).data;
+  }
+
+  async getProvider(provider: string): Promise<ProviderDetail> {
+    return (await this.client.get<ProviderDetail>(`/providers/${encodeURIComponent(provider)}`)).data;
+  }
+
+  async getProviderBalance(provider: string): Promise<ProviderBalance> {
+    return (
+      await this.client.get<ProviderBalance>(`/providers/${encodeURIComponent(provider)}/balance`)
+    ).data;
   }
 }
 

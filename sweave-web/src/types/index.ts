@@ -874,3 +874,79 @@ export interface HandoffReportInput {
   artifacts?: HandoffArtifact[];
   open_questions?: string[];
 }
+
+// ---- Spend limits (2026-11-29) ----
+
+export type BillingType = "pay_per_use" | "subscription";
+export type SpendPeriod = "day" | "month" | "manual";
+
+export interface SpendGlobal {
+  limit_usd: number | null;
+  period: SpendPeriod;
+  reset_at: string | null;
+  window_start: string | null;
+  spent_usd: number;
+  subscription_usd: number;
+  warn_at: number;
+  halted: boolean;
+}
+
+export interface SpendStatus {
+  global: SpendGlobal;
+  per_run_default_usd: number | null;
+  billing: Record<string, BillingType>;
+}
+
+export interface SpendConfigInput {
+  global?: { limit_usd?: number | null; period?: SpendPeriod; warn_at?: number };
+  per_run?: { limit_usd?: number | null };
+}
+
+export interface SessionSpendRun {
+  chain_root_id: string;
+  spent_usd: number;
+  limit_usd: number | null;
+  armed: boolean;
+  waiting: boolean;
+}
+
+export interface SessionSpend {
+  run: SessionSpendRun | null;
+  global: SpendGlobal;
+  meter_visible: boolean;
+  run_limit_armed: boolean | null;
+  run_limit_override_usd: number | null;
+}
+
+export interface SessionSpendPatch {
+  spend_meter_visible?: boolean;
+  run_limit_armed?: boolean | null;
+  run_limit_override_usd?: number | null;
+}
+
+export interface ProviderModelRow {
+  id: string;
+  context: number | null;
+  max_output: number | null;
+  rates: { input: number | null; output: number | null; cache_read: number | null; cache_write: number | null };
+  variants: string[];
+}
+
+export interface ProviderDetail {
+  id: string;
+  connected: boolean;
+  via: string | null;
+  billing: BillingType;
+  models: ProviderModelRow[];
+  spend: { today: number; month: number; all_time: number; source: string };
+  last_allowance: { billing_source: string; allowance_usd: number | null; seen_at: string } | null;
+}
+
+export interface ProviderBalance {
+  available: boolean;
+  limit_usd?: number | null;
+  remaining_usd?: number | null;
+  used_usd?: number | null;
+  fetched_at?: string;
+  error?: string;
+}

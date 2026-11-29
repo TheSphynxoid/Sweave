@@ -26,6 +26,7 @@ import { useSweaveChatRuntime } from "@/lib/chat/useSweaveChatRuntime";
 import { ChatActionsContext } from "@/lib/chat/actions";
 import { Thread } from "@/components/thread/Thread";
 import { SessionUsageBar } from "@/components/thread/SessionUsageBar";
+import { SpendHaltBanner, SpendMeter } from "@/components/thread/SpendMeter";
 import { HandoffPanel, HandoffStartButton } from "@/components/thread/HandoffPanel";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/agent-elements/text-shimmer";
@@ -112,8 +113,14 @@ export function ChatPage() {
     <div className="flex h-full flex-col" data-testid="chat-page">
       <SessionUsageBar
         sessionId={viewedSessionId}
-        actions={<HandoffStartButton key={viewedSessionId} sessionId={viewedSessionId} />}
+        actions={
+          <>
+            <SpendMeter sessionId={viewedSessionId} />
+            <HandoffStartButton key={viewedSessionId} sessionId={viewedSessionId} />
+          </>
+        }
       />
+      <SpendHaltBanner sessionId={viewedSessionId} />
       <HandoffPanel sessionId={viewedSessionId} />
       <div className="min-h-0 flex-1">
         <AssistantRuntimeProvider runtime={runtime}>

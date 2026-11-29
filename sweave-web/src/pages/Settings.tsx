@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Settings as SettingsIcon, Palette, Folder, Cpu, SlidersHorizontal, KeyRound } from "lucide-react";
+import { Settings as SettingsIcon, Palette, Folder, Cpu, SlidersHorizontal, KeyRound, CircleDollarSign } from "lucide-react";
 import { api } from "@/api/client";
 import { useApp } from "@/context/AppProvider";
 import {
@@ -21,7 +21,16 @@ import { CustomColorEditor } from "@/components/CustomColorEditor";
 import { ModelWithEffort } from "@/components/EffortSelect";
 import { VersionMatrix } from "@/components/VersionMatrix";
 import { cn } from "@/utils/cn";
-import type { HarnessInfo, ModelSyncReport, ModelsConfig, ProviderAvailability } from "@/types";
+import { ProviderPage } from "@/components/settings/ProviderPage";
+import { fmtUsd } from "@/components/thread/SpendMeter";
+import type {
+  HarnessInfo,
+  ModelSyncReport,
+  ModelsConfig,
+  ProviderAvailability,
+  SpendPeriod,
+  SpendStatus,
+} from "@/types";
 
 export function SettingsPage() {
   const { activeProject } = useApp();
@@ -64,6 +73,9 @@ export function SettingsPage() {
           <TabsTrigger value="providers">
             <KeyRound size={14} className="mr-1.5" /> Providers
           </TabsTrigger>
+          <TabsTrigger value="spending">
+            <CircleDollarSign size={14} className="mr-1.5" /> Spending
+          </TabsTrigger>
           <TabsTrigger value="system">
             <Cpu size={14} className="mr-1.5" /> System
           </TabsTrigger>
@@ -91,6 +103,10 @@ export function SettingsPage() {
 
         <TabsContent value="providers">
           <ProvidersSettings />
+        </TabsContent>
+
+        <TabsContent value="spending">
+          <SpendingSettings />
         </TabsContent>
 
         <TabsContent value="system">
@@ -709,6 +725,7 @@ export function ProvidersSettings() {
   const { pushNotification } = useApp();
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState<string | null>(null);
+  const [openPage, setOpenPage] = useState<string | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ["providers"],
@@ -923,8 +940,24 @@ export function ProvidersSettings() {
                   <Badge variant="outline" data-testid={`provider-status-${p.id}`}>no key</Badge>
                 )}
               </div>
-              <CardDescription>{p.models.length} models in catalog</CardDescription>
+              <CardDescription className="flex items-center justify-between gap-2">
+                <span>{p.models.length} models in catalog</span>
+                <button
+                  type="button"
+                  onClick={() => setOpenPage((cur) => (cur === p.id ? null : p.id))}
+                  data-testid={`provider-details-${p.id}`}
+                  aria-expanded={openPage === p.id}
+                  className="text-xs font-medium text-primary underline-offset-2 hover:underline"
+                >
+                  {openPage === p.id ? "Hide details" : "Details"}
+                </button>
+              </CardDescription>
             </CardHeader>
+            {openPage === p.id && (
+              <CardContent className="pt-0">
+                <ProviderPage providerId={p.id} />
+              </CardContent>
+            )}
             {!p.local && (
               <CardContent className="space-y-2">
                 <div className="flex gap-2">
@@ -968,6 +1001,188 @@ export function ProvidersSettings() {
         ))}
       </div>
     </div>
+  );
+}
+
+/** Parse a dollar field: "" = no limit (null), a number >= 0, or undefined when invalid. */
+function parseUsd(raw: string): number | null | undefined {
+  const t = raw.trim();
+  if (t === "") return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+type SpendDraft = { limit: string; period: SpendPeriod; warn: string; perRun: string };
+
+export function SpendingSettings() {
+  const qc = useQueryClient();
+  const { pushNotification } = useApp();
+  const { data } = useQuery<SpendStatus>({
+    queryKey: ["spend-status"],
+    queryFn: () => api.getSpendStatus(),
+  });
+  const [draft, setDraft] = useState<SpendDraft | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!data) {
+    return <Skeleton className="h-40 w-full rounded-xl" data-testid="spending-loading" />;
+  }
+  const g = data.global;
+  const form: SpendDraft = draft ?? {
+    limit: g.limit_usd == null ? "" : String(g.limit_usd),
+    period: g.period,
+    warn: String(Math.round(g.warn_at * 100)),
+    perRun: data.per_run_default_usd == null ? "" : String(data.per_run_default_usd),
+  };
+  const set = (patch: Partial<SpendDraft>) => setDraft({ ...form, ...patch });
+
+  const save = async () => {
+    const limit = parseUsd(form.limit);
+    const perRun = parseUsd(form.perRun);
+    const warnPct = Number(form.warn);
+    if (limit === undefined || perRun === undefined) {
+      setError("Limits are dollar amounts of 0 or more; leave a field empty for no limit.");
+      return;
+    }
+    if (!Number.isFinite(warnPct) || warnPct <= 0 || warnPct > 100) {
+      setError("The warning threshold is a percentage between 1 and 100.");
+      return;
+    }
+    setError(null);
+    try {
+      const next = await api.putSpendConfig({
+        global: { limit_usd: limit, period: form.period, warn_at: warnPct / 100 },
+        per_run: { limit_usd: perRun },
+      });
+      qc.setQueryData(["spend-status"], next);
+      setDraft(null);
+      void qc.invalidateQueries({ queryKey: ["session-spend"] });
+      pushNotification("success", "Spending limits saved.");
+    } catch (err) {
+      pushNotification("error", `Failed to save: ${(err as Error).message}`);
+    }
+  };
+
+  const reset = async () => {
+    try {
+      const next = await api.resetSpend();
+      qc.setQueryData(["spend-status"], next);
+      void qc.invalidateQueries({ queryKey: ["session-spend"] });
+      pushNotification("success", "Spending window reset.");
+    } catch (err) {
+      pushNotification("error", `Reset failed: ${(err as Error).message}`);
+    }
+  };
+
+  const inputCls =
+    "h-8 w-32 rounded-md border border-input bg-background px-2.5 text-xs tabular-nums focus:outline-none focus:ring-1 focus:ring-ring";
+  return (
+    <Card data-testid="spending-settings">
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm">Spending limits</CardTitle>
+        <CardDescription>
+          The global limit is a hard stop for every session and cannot be loosened per session or
+          project. The per-run limit pauses a run and asks you to keep going or stop. Subscription
+          providers are measured but never limited.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3 text-xs">
+        <p data-testid="spend-window" className="tabular-nums">
+          This window: {fmtUsd(g.spent_usd)} pay per use
+          {g.limit_usd != null && <> of {fmtUsd(g.limit_usd)}</>}
+          {g.subscription_usd > 0 && <> · {fmtUsd(g.subscription_usd)} on subscriptions</>}
+          {g.window_start && <> · since {new Date(g.window_start).toLocaleString()}</>}
+          {g.halted && <span className="font-semibold text-destructive"> · limit reached</span>}
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="space-y-1">
+            <span className="block text-muted-foreground">Global limit ($, empty = none)</span>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={form.limit}
+              onChange={(e) => set({ limit: e.target.value })}
+              data-testid="spend-global-limit"
+              className={inputCls}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="block text-muted-foreground">Period</span>
+            <select
+              value={form.period}
+              onChange={(e) => set({ period: e.target.value as SpendPeriod })}
+              data-testid="spend-period"
+              className={inputCls}
+            >
+              <option value="day">day</option>
+              <option value="month">month</option>
+              <option value="manual">until I reset</option>
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="block text-muted-foreground">Warn at (% of the global limit)</span>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              value={form.warn}
+              onChange={(e) => set({ warn: e.target.value })}
+              data-testid="spend-warn"
+              className={inputCls}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="block text-muted-foreground">Default per-run limit ($, empty = off)</span>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={form.perRun}
+              onChange={(e) => set({ perRun: e.target.value })}
+              data-testid="spend-per-run"
+              className={inputCls}
+            />
+          </label>
+        </div>
+        {error && (
+          <p data-testid="spend-error" className="text-destructive">
+            {error}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void save()}
+            data-testid="spend-save"
+            className="rounded-md border border-border px-2.5 py-1.5 font-medium hover:bg-muted"
+          >
+            Save
+          </button>
+          {g.period === "manual" && (
+            <button
+              type="button"
+              onClick={() => void reset()}
+              data-testid="spend-reset"
+              className="rounded-md border border-border px-2.5 py-1.5 font-medium hover:bg-muted"
+            >
+              Reset window
+            </button>
+          )}
+          {g.period === "manual" && g.reset_at && (
+            <span className="text-muted-foreground">
+              last reset {new Date(g.reset_at).toLocaleString()}
+            </span>
+          )}
+        </div>
+        <p className="text-muted-foreground">
+          A limit stops new model calls; each running session can finish the call it is in, so
+          spend can land slightly past the limit (further on the opencode harness, which is stopped
+          after the step that crossed it). Session titles use a small model call Sweave does not
+          count; none run while the global limit is reached.
+        </p>
+      </CardContent>
+    </Card>
   );
 }
 
