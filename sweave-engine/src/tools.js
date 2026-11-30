@@ -81,7 +81,7 @@ export const UNIX_SHELL = detectUnixShell();
 // variants deterministically.
 export function bashDescriptionFor(shell, platform) {
   const tail =
-    "Oversized output keeps the tail (most recent), and every pipeline stage's exit status is reported, so piping test or build output through grep/head/tail is unnecessary (and hides failures); redirect to a file only for logs you will grep, and prefer the OS temp dir.";
+    "Oversized output keeps the tail (most recent), and every pipeline stage's and every `;`/`&&`-chain segment's exit status is reported, so piping test or build output through grep/head/tail is unnecessary (and hides failures); redirect to a file only for logs you will grep, and prefer the OS temp dir.";
   if (shell)
     return `Run a shell command in the turn cwd via Git Bash on Windows (Unix syntax: pipes, grep, head all work; prefer relative paths). ${tail}`;
   if ((platform ?? process.platform) === "win32")
@@ -522,6 +522,75 @@ function withPipeStatus(command) {
   );
 }
 
+// Chain status (HARNESS_HARDENING_PLAN candidate, 2026-11-30): a
+// `;`/`&&` chain's exit status is its LAST command's, so `timeout 35
+// node --test … ; echo "exit=$?"` exits 0 while the test hung (the
+// A4 acceptance cut, 2026-11-23). No shell parser: under bash the
+// command is PREPENDED with a DEBUG trap that records $? before
+// every list member (bash restores $? after the trap body, so the
+// model's own `echo "exit=$?"` still reads the real status; quoted
+// `;` is never seen because bash — not a regex — walks the text).
+// The trap's fire model (verified live, probes p1-q4): it fires
+// before EACH member — pipeline elements, subshells, skipped-`&&`
+// branches included — always reading the PREVIOUS member's status,
+// so a pipeline's internal stage failure never enters the list (A1
+// names that; no double note). Extras in the list (the first fire
+// before any user command ran, stale repeats, trailer reads) are
+// why a failing entry is named without claiming which segment: a
+// non-zero value can only come from a command bash actually ran.
+// The chain's own status (its last command's) is unchanged; 141
+// (SIGPIPE) is not a failure, mirroring A1. The cmd.exe path
+// (STATUS_SHELL null) is untouched.
+const CHAINSTATUS_MARK = "__SWEAVE_CHAINSTATUS__";
+
+// One trailer for both notes: a chain wrapper cannot nest around A1's
+// (withPipeStatus's own exit would strand anything appended after
+// it), and the order inside is load-bearing — PIPESTATUS is read by
+// the FIRST command after the user command (the trap's own last
+// assignment does not clobber it, verified live: probe p7), the two
+// markers print after `trap - DEBUG` (the trap must be off before
+// the prints, or the print line itself would be recorded and the
+// chain marker would not sit at the end of stderr), and the final
+// exit carries the pipeline's/chain's own status — ending on a
+// printf would re-exit 0 over a failing chain. The chain marker
+// prints LAST, so takeChainStatus strips first.
+function withStatusTrailer(command) {
+  return (
+    `__sweave_cs=(); trap '__sweave_cs+=("$?")' DEBUG; ` +
+    `${command}\n` +
+    `__sweave_ps=("\${PIPESTATUS[@]}"); trap - DEBUG; ` +
+    `printf '\\n${PIPESTATUS_MARK}%s\\n' "\${__sweave_ps[*]}" >&2; ` +
+    `printf '\\n${CHAINSTATUS_MARK}%s\\n' "\${__sweave_cs[*]:1}" >&2; ` +
+    `exit "\${__sweave_ps[\${#__sweave_ps[@]}-1]}"`
+  );
+}
+
+/** Strip the chain marker; return [cleanStderr, chainNote|null]. */
+function takeChainStatus(stderr) {
+  const re = new RegExp(`\\r?\\n?${CHAINSTATUS_MARK}([0-9 ]*)\\r?\\n?$`);
+  const m = re.exec(stderr || "");
+  if (!m) return [stderr || "", null];
+  const clean = (stderr || "").slice(0, m.index);
+  // The printed list skipped the first fire (`:1`), so it holds the
+  // user statuses read one step behind: each segment's status, then
+  // the chain's own final status (read just before the PIPESTATUS
+  // capture), then the capture assignment's own constant 0. Drop
+  // that trailing artifact; the rest are the segment statuses, the
+  // last of which IS the chain's own status (== the trailer's exit).
+  const entries = m[1].trim().split(/\s+/).filter(Boolean).map(Number);
+  const segs = entries.slice(0, -1);
+  if (segs.length < 2) return [clean, null];
+  const earlier = segs
+    .slice(0, -1)
+    .filter((code) => code !== 0 && code !== 141);
+  if (!earlier.length) return [clean, null];
+  const named = earlier
+    .map((code) => (code === 124 ? "an earlier command timed out" : `an earlier command exited ${code}`))
+    .join(", ");
+  return [clean, `[chain statuses: ${segs.join(" ")} — ${named}; the chain's own status is its last command's]`];
+}
+
+
 /** Strip the marker; return [cleanStderr, stagesNote|null]. */
 function takePipeStatus(stderr) {
   const re = new RegExp(`\\r?\\n?${PIPESTATUS_MARK}([0-9 ]*)\\r?\\n?$`);
@@ -586,7 +655,7 @@ function runBash(cwd, command, timeoutMs, signal) {
       resolvePromise(value);
     };
     const child = exec(
-      STATUS_SHELL ? withPipeStatus(command) : command,
+      STATUS_SHELL ? withStatusTrailer(command) : command,
       {
         cwd,
         timeout,
@@ -605,11 +674,17 @@ function runBash(cwd, command, timeoutMs, signal) {
         ...(STATUS_SHELL ? { shell: STATUS_SHELL } : {}),
       },
       (error, stdout, stderr) => {
-        const [cleanErr, stagesNote] = takePipeStatus(stderr);
+        // Strip in print order: the chain marker sits at the end
+        // of stderr (printed last by the trailer), so takeChainStatus
+        // peels it off first and takePipeStatus then sees the pipe
+        // line as the tail, exactly as before.
+        const [pipeClean, chainNote] = takeChainStatus(stderr);
+        const [cleanErr, stagesNote] = takePipeStatus(pipeClean);
         const out = truncateTail(
           (stdout || "") +
             (cleanErr ? `\n[stderr]\n${cleanErr}` : "") +
-            (stagesNote ? `\n${stagesNote}` : "")
+            (stagesNote ? `\n${stagesNote}` : "") +
+            (chainNote ? `\n${chainNote}` : "")
         );
         if (error) {
           if (error.killed && (error.signal === "SIGTERM" || error.signal === "SIGKILL")) {
