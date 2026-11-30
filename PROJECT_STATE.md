@@ -31,7 +31,7 @@ principle 5, §5.6, R3. Not yet done: the contract itself and pulling
 opencode knowledge (45 files outside `sweave/harness/`) back into its
 adapter.
 
-### Review choice on defer — done 2026-12-01 (backend 0.8.0, engine 0.8.0)
+### Review choice on defer — done 2026-11-30 (backend 0.8.0, engine 0.8.0)
 The orchestrator decides at defer time whether a finished child gets an
 automatic reviewer (user ruling, run5 review-choice): `defer` (MCP +
 engine mirror, contract strings identical — verified mechanically and

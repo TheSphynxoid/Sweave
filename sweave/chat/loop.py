@@ -3526,7 +3526,7 @@ class ChatLoop:
         ):
             return
         target_id = target.delegation_id
-        # Review choice (v20, 2026-12-01 ruling): an explicit
+        # Review choice (v20, 2026-11-30 ruling): an explicit
         # ``review: false`` on the submit suppresses the AUTOMATIC
         # reviewer only. The record still landed in ``review`` (the
         # settle path attached review_request + bundle and set

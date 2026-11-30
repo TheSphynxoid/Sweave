@@ -293,7 +293,7 @@ async def _defer(ctx: Any, params: types.CallToolRequestParams) -> types.CallToo
       omitted elsewhere defaults to False.
       Must be a bool when present (else a ``rejected:`` line, same
       discipline as the estimate non-dict guard).
-    * ``review`` (bool, optional, v20 2026-12-01): the orchestrator's
+    * ``review`` (bool, optional, v20 2026-11-30): the orchestrator's
       explicit choice on the AUTOMATIC reviewer. Omitted = reviewed
       exactly as today. True = explicit ask (a reviewer may start as
       today). False = no automatic reviewer for this child: it still

@@ -812,7 +812,7 @@ class JobRunner:
         # _harness_overrides; validated by the caller when it comes
         # from HTTP).
         harness: str | None = None,
-        # Review choice (v20, 2026-12-01): the orchestrator's
+        # Review choice (v20, 2026-11-30): the orchestrator's
         # submit-time decision on the automatic reviewer. None = not
         # stated (reviewed as today); False = the automatic reviewer
         # is suppressed (the record still lands in review for the

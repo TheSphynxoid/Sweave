@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-# Review choice (v20, 2026-12-01): the cap on the LLM-supplied skip
+# Review choice (v20, 2026-11-30): the cap on the LLM-supplied skip
 # reason, same bound as report_back's summary. Both entry points
 # (this route + the MCP/engine defer tool) enforce it.
 REVIEW_REASON_MAX_CHARS = 2000
@@ -60,7 +60,7 @@ def _validate_review_choice(
     """Validate the review-choice pair, fail fast at submit (400).
 
     The pair is the orchestrator's decision on the AUTOMATIC reviewer
-    (2026-12-01 ruling): ``review`` omitted = reviewed exactly as
+    (2026-11-30 ruling): ``review`` omitted = reviewed exactly as
     today; ``True`` = explicit ask (reviewer starts as today);
     ``False`` = no automatic reviewer — the record still lands in
     ``review`` for the human, so the decision rides the record
@@ -166,7 +166,7 @@ class TaskSubmitV2(BaseModel):
     # turn start, never persisted on the record). Unknown names are
     # a 400 (fail fast on operator typos, never silently default).
     harness: Optional[str] = None
-    # Review choice (v20, 2026-12-01 ruling): the orchestrator's
+    # Review choice (v20, 2026-11-30 ruling): the orchestrator's
     # explicit decision on the automatic reviewer. None (omitted) =
     # reviewed exactly as today; True = explicit ask; False = NO
     # automatic reviewer (the record still lands in ``review`` for the

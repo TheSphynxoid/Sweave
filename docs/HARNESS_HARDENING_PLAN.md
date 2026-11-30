@@ -962,9 +962,12 @@ both notes. Tests: `sweave-engine/test/bash-chainstatus.test.mjs`.
   Human stops: 1 (the soft-limit question; unanswered, moot once the
   reviewer ended).
 
-- **run5 (2026-11-30, laptop, server `469d8e1`), done; NOT yet
-  cherry-picked** (branch `dogfood/run5-review-choice`, 7 commits
-  `ee145c7`..`ae277ce`: schema 20 `review_choice` + reason, `defer`
+- **run5 (2026-11-30, laptop, server `469d8e1`), done; cherry-picked
+  2026-11-30** as `ad305ee`..`837e3ef` (branch
+  `dogfood/run5-review-choice`, 7 commits `ee145c7`..`ae277ce`; tags
+  `backend-v0.8.0`/`engine-v0.8.0` on `7c028fd`, `-v0.8.1` on
+  `837e3ef`; master gates: pytest 2369, ruff clean, smoke 16/16,
+  engine 222/222): schema 20 `review_choice` + reason, `defer`
   review choice on both mirrors, the backstop guard, skill, security
   row, backend/engine 0.8.1). Brief: B5 item 2, first slice (above).
   Operator gates on the branch: pytest 2368 passed, ruff clean,
@@ -1018,7 +1021,8 @@ both notes. Tests: `sweave-engine/test/bash-chainstatus.test.mjs`.
      harness — ~7s with 635 models, failing `run.py --check`'s 5s
      timeout on a checkout with the user's `models.yaml`. Fixed in
      `f89bb02` (one read per request; test pins it).
-  8. The run's code dates the ruling "2026-12-01"; it was 2026-11-30.
+  8. The run's code dated the ruling "2026-12-01"; it was 2026-11-30
+     (corrected at the cherry-pick).
 
   Human stops: 2 (the scope question; the reviewer's permission ask).
 

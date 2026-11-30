@@ -69,7 +69,7 @@ Schema history
   before the stamp existed; a load never re-stamps (the stamp names
   the build that PRODUCED the record — a load-time re-stamp would
   forge it).
-* **v20** (review choice, 2026-12-01 user ruling): adds
+* **v20** (review choice, 2026-11-30 user ruling): adds
   ``review_choice`` — the orchestrator's submit-time decision on the
   AUTOMATIC reviewer (``None`` = not stated, reviewed exactly as
   before; ``True`` = explicit ask; ``False`` = no automatic reviewer,
@@ -568,7 +568,7 @@ class Delegation:
     # specialist's self-report.
     base_commit: str | None = None
     reason: str | None = None
-    # Review choice (v20, 2026-12-01 ruling): the orchestrator's
+    # Review choice (v20, 2026-11-30 ruling): the orchestrator's
     # submit-time decision on the AUTOMATIC reviewer for this task.
     # None = not stated (reviewed exactly as before the option
     # existed); True = explicit ask (reviewer starts as today);
