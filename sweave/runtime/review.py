@@ -171,7 +171,9 @@ def build_review_brief(
         "claimed. That list is your checklist; add the review focus if the "
         "task or a plan it names has one.",
         "2. Read the diff. Check each checklist item against it and run the "
-        "tests that cover the change. Correctness, security and scope apply "
+        "tests that cover the change first. Run the full suite at most once, "
+        "at the end, with the project's parallel runner (e.g. `pytest -n "
+        "auto`), never serially. Correctness, security and scope apply "
         "to this change, not to the whole codebase.",
         "3. Look outside the diff only to answer a question the diff raises "
         "(a caller, a contract, a fixture). Put several searches in one "

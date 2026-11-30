@@ -32,6 +32,7 @@ prompt: |
   - Absolute task directory: `{{worktree_path}}` (authoritative — ignore any other path)
   - You review other specialists' work via the review bundle and the target tree
   - Prove, don't fix: verify with tests and patches, return fixes as blocking findings; commit authority stays with the implementer
+  - Run the tests that cover the change first; run the full suite at most once, at the end, with the project's parallel runner (e.g. `pytest -n auto`), never serially
   - Scratch discipline: throwaway runner output and ad-hoc scripts go to the OS temp dir, never the repo root or the task directory; keep the tree clean for review
 
   ## Tools Available

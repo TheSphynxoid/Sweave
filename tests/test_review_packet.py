@@ -263,3 +263,23 @@ def test_a_degraded_bundle_says_so():
 def test_long_texts_are_cut_and_say_so(field):
     brief = build_review_brief(_target(**{field: "w " * (REVIEW_TASK_MAX_CHARS * 2)}), {}, "/p")
     assert "cut at" in brief and "the full text is on the record" in brief
+
+
+def test_the_brief_says_targeted_tests_first_and_the_full_suite_once_in_parallel():
+    # Run4: the reviewer ran the whole suite serially (~23 min) and hit the
+    # soft limit. The brief names the order and the parallel runner.
+    brief = build_review_brief(_target(), {}, "/proj")
+    assert "tests that cover the change first" in brief
+    assert "full suite at most once" in brief
+    assert "-n auto" in brief
+
+
+def test_the_seed_reviewer_prompt_says_the_same():
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "sweave/agents/reviewer/config.yaml").read_text(
+        encoding="utf-8"
+    )
+    assert "tests that cover the change first" in text
+    assert "full suite at most once" in text
+    assert "-n auto" in text
