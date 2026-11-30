@@ -749,8 +749,9 @@ both notes. Tests: `sweave-engine/test/bash-chainstatus.test.mjs`.
   the 3 known `models.yaml` failures (also failing at `cb5c7d1`), ruff
   clean.
 
-- **run3 (2026-11-30, laptop, server `2fb23c0`), done; awaiting the
-  operator's cherry-pick.** A deliberately small brief (the `;`-chain
+- **run3 (2026-11-30, laptop, server `2fb23c0`), done; cherry-picked
+  as `f7fe1e9` + `0868813`, operator fix: the unused `withPipeStatus`
+  removed.** A deliberately small brief (the `;`-chain
   status honesty item above), run to measure the batching line
   (`ef48551`) and the review rework (R1–R3, built 2026-11-29). The
   specialist built it as `f8ce21f` (a DEBUG trap records `$?` per list

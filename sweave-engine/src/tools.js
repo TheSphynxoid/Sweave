@@ -513,15 +513,6 @@ const PIPESTATUS_MARK = "__SWEAVE_PIPESTATUS__";
 const STATUS_SHELL =
   UNIX_SHELL || (process.platform !== "win32" && existsSync("/bin/bash") ? "/bin/bash" : null);
 
-function withPipeStatus(command) {
-  return (
-    `${command}\n` +
-    `__sweave_ps=("\${PIPESTATUS[@]}"); ` +
-    `printf '\\n${PIPESTATUS_MARK}%s\\n' "\${__sweave_ps[*]}" >&2; ` +
-    `exit "\${__sweave_ps[\${#__sweave_ps[@]}-1]}"`
-  );
-}
-
 // Chain status (HARNESS_HARDENING_PLAN candidate, 2026-11-30): a
 // `;`/`&&` chain's exit status is its LAST command's, so `timeout 35
 // node --test … ; echo "exit=$?"` exits 0 while the test hung (the
@@ -544,8 +535,8 @@ function withPipeStatus(command) {
 const CHAINSTATUS_MARK = "__SWEAVE_CHAINSTATUS__";
 
 // One trailer for both notes: a chain wrapper cannot nest around A1's
-// (withPipeStatus's own exit would strand anything appended after
-// it), and the order inside is load-bearing — PIPESTATUS is read by
+// (A1's former standalone trailer ended on its own exit, which would
+// strand anything appended after it), and the order inside is load-bearing — PIPESTATUS is read by
 // the FIRST command after the user command (the trap's own last
 // assignment does not clobber it, verified live: probe p7), the two
 // markers print after `trap - DEBUG` (the trap must be off before
