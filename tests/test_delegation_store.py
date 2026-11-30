@@ -311,10 +311,36 @@ def test_v3_field_set_includes_all_m1_1_plus_m1_6_fields():
 
 def test_schema_version_is_v11():
     """v19 (build stamp): the current schema is v19 — build_stamp
-    ({backend, commit, dirty}) minted onto every new record."""
+    ({backend, commit, dirty}) minted onto every new record.
+
+    THE one pin of the current schema number: a bump edits this test and
+    no other (B5, 2026-11-30 — run4 spent 31 edits renumbering 13 files).
+    """
     from sweave.runtime.delegation_store import SCHEMA_VERSION
 
     assert SCHEMA_VERSION == 19
+
+
+def test_no_other_test_pins_the_current_schema_number():
+    """Every other test compares against ``SCHEMA_VERSION``; a literal of
+    the current number elsewhere turns each bump into a hunt."""
+    import re
+    from pathlib import Path
+
+    from sweave.runtime.delegation_store import SCHEMA_VERSION
+
+    here = Path(__file__).resolve()
+    number = re.compile(rf"\b{SCHEMA_VERSION}\b")
+    offenders = []
+    for path in sorted(here.parent.glob("test_*.py")):
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if path == here and line.strip() == f"assert SCHEMA_VERSION == {SCHEMA_VERSION}":
+                continue  # the one pin above
+            if "schema_version" in line.lower() and "==" in line and number.search(line):
+                offenders.append(f"{path.name}:{n}: {line.strip()}")
+    assert not offenders, "compare against SCHEMA_VERSION, not its number:\n" + "\n".join(
+        offenders
+    )
 
 
 def test_v15_record_loads_as_v16_with_joined_default():

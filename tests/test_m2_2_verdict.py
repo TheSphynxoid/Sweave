@@ -62,7 +62,7 @@ async def _review_delegation(tmp_path: Path, **kw):
 
 
 def test_schema_v13_verdict_defaults_none():
-    assert SCHEMA_VERSION == 19
+    assert SCHEMA_VERSION >= 12  # verdict landed in v12
     d = Delegation(agent="a", task="t")
     assert d.verdict is None
     assert d.to_dict()["verdict"] is None
@@ -83,7 +83,7 @@ def test_v11_record_loads_as_v13_with_verdict_none():
         "updated_at": "2026-09-10T00:00:00",
     }
     d = Delegation.from_dict(rec)
-    assert d.schema_version == 19
+    assert d.schema_version == SCHEMA_VERSION
     assert d.verdict is None
     assert d.worktree_owned is True
 
@@ -106,7 +106,7 @@ def test_verdict_round_trip():
     assert back.verdict is not None
     assert back.verdict["decision"] == "request_changes"
     assert back.verdict["comments"] == "fix the null check"
-    assert back.schema_version == 19
+    assert back.schema_version == SCHEMA_VERSION
 
 
 @pytest.mark.asyncio
