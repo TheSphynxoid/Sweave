@@ -86,6 +86,8 @@ class TaskSubmitV2(BaseModel):
     task: str
     agent: Optional[str] = None
     model: Optional[str] = None
+    # The selected variant beside the model (model variants, 2026-11-30).
+    variant: Optional[str] = None
     parent_session_id: Optional[str] = None
     project_name: Optional[str] = None
     # M1.1: deferral chain link (None = orchestrator-initiated).
@@ -386,6 +388,7 @@ async def submit_task_v2(
         # user's per-specialist pick (incident 2026-09-13: paid-tier
         # specialist pick never reached the wire).
         model = request.model
+        variant = request.variant
         if model is None:
             from sweave.projects import project_manager
 
@@ -395,6 +398,7 @@ async def submit_task_v2(
             )
             if specialist_rec is not None and specialist_rec.current_model:
                 model = specialist_rec.public_model()
+                variant = (specialist_rec.model_ref or {}).get("variant")
         if model is None:
             model = state.config_manager.resolve_model(agent)
         # Compute what the router would have picked (for the override log)
@@ -408,6 +412,7 @@ async def submit_task_v2(
         decision = state.router.route(request.task)
         agent = decision.agent
         model = request.model or decision.model
+        variant = request.variant
         routed_agent = agent
         routed_model = model
 
@@ -505,6 +510,7 @@ async def submit_task_v2(
         agent=agent,
         task=request.task,
         model=model,
+        variant=variant,
         parent_session_id=request.parent_session_id,
         project_name=project_name,
         parent_task_id=request.parent_task_id,

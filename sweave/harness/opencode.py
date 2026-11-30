@@ -434,6 +434,8 @@ class OpenCodeProcess:
                 # differ per provider — live probe 2026-09-10
                 # showed the bare suffix string 500s the catalog).
                 ref_ = _parse_spec_model(self.spec.model)
+                if ref_ is not None and getattr(self.spec, "variant", None):
+                    ref_["variant"] = self.spec.variant
                 if ref_ is not None:
                     wire_model = model_ref_to_wire(ref_)
                     if wire_model is not None:

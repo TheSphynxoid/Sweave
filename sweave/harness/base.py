@@ -18,6 +18,8 @@ class AgentSpec:
     tools: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     harness: str = "opencode"
+    # The selected variant, beside ``model`` (never a ``+`` in it).
+    variant: str | None = None
 
 
 class ModelRef(TypedDict, total=False):

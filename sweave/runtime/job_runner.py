@@ -790,6 +790,7 @@ class JobRunner:
         task: str,
         *,
         model: str | None = None,
+        variant: str | None = None,
         parent_session_id: str | None = None,
         project_name: str | None = None,
         manifest: Any = None,
@@ -865,6 +866,7 @@ class JobRunner:
         delegation = Delegation(
             agent=agent,
             model=model or "",
+            variant=variant,
             task=task,
             parent_session_id=parent_session_id,
             project_name=project_name,
@@ -2181,11 +2183,11 @@ class JobRunner:
                             error="worktree snapshot unavailable",
                         )
                         return
-                from sweave.runtime.specialist_store import ModelRef, parse_model_ref
+                from sweave.runtime.specialist_store import ModelRef
 
                 model_ref: ModelRef | None = None
                 if delegation.model:
-                    model_ref = parse_model_ref(delegation.model)
+                    model_ref = delegation.model_ref()
                 # Step 4: transient per-task harness override (popped —
                 # each delegation consumes its own) + engine-turn
                 # context for the permission map.
@@ -2367,11 +2369,16 @@ class JobRunner:
                 if not delegation.model and model_ref is None:
                     from sweave.runtime.specialist_store import model_ref_string
 
-                    resolved = model_ref_string(getattr(specialist, "model_ref", None))
+                    _sref = getattr(specialist, "model_ref", None)
+                    resolved = model_ref_string(_sref)
+                    _svariant = (_sref or {}).get("variant")
                     if resolved:
                         try:
-                            await store.update(delegation.delegation_id, model=resolved)
+                            await store.update(
+                                delegation.delegation_id, model=resolved, variant=_svariant
+                            )
                             delegation.model = resolved
+                            delegation.variant = _svariant
                         except Exception:  # noqa: BLE001 — a label, never fail the run
                             pass
 

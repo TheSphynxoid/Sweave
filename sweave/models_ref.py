@@ -55,6 +55,18 @@ def parse_model_ref(raw: str | dict[str, Any] | None) -> ModelRef | None:
     return parse_model_string(raw)
 
 
+def ref_from_api(model: str | None, variant: str | None) -> ModelRef | None:
+    """A request's ``model`` (+ optional ``variant``) as a ModelRef.
+
+    An explicit ``variant`` wins; a legacy ``+variant`` in ``model`` is
+    accepted once (old clients) and split here.
+    """
+    ref = parse_model_string(model)
+    if ref is not None and variant:
+        ref["variant"] = variant
+    return ref
+
+
 def qualified(ref: ModelRef | None) -> str:
     """``provider/model_id`` (or the bare id without a provider); never a ``+``."""
     if not ref:

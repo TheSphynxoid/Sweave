@@ -89,9 +89,12 @@ async def test_a_step_that_already_ends_a_line_gets_one_more_newline(tmp_path: P
     assert out == "Plan:\n\nStep two\n\nDone"
 
 
-def test_model_ref_string_is_the_inverse_of_parse():
-    for text in ("opencode-go/glm-5.3-flash", "openrouter/x/y:free+low", "bare-model"):
+def test_model_ref_string_is_the_record_spelling_without_a_variant():
+    # Model variants (2026-11-30): the variant is its own field, so the
+    # record spelling never carries a ``+`` suffix.
+    for text in ("opencode-go/glm-5.3-flash", "bare-model"):
         assert model_ref_string(parse_model_ref(text)) == text
+    assert model_ref_string(parse_model_ref("openrouter/x/y:free+low")) == "openrouter/x/y:free"
     assert model_ref_string(None) == ""
 
 

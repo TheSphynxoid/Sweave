@@ -32,7 +32,8 @@ from sweave.runtime.specialist_store import Specialist
 def test_public_model_renders_qualified_form():
     s = Specialist(name="alpha", scope="project")
     s.set_model_ref({"provider": "opencode", "model_id": "glm-5.3", "variant": "max"})
-    assert s.public_model() == "opencode/glm-5.3+max"
+    assert s.public_model() == "opencode/glm-5.3"
+    assert s.public_dict()["current_variant"] == "max"
 
 
 def test_public_model_bare_legacy_passthrough():
@@ -52,7 +53,7 @@ def test_set_model_ref_variant_round_trip():
     assert cloned.model_ref is not None
     assert cloned.model_ref["provider"] == "ollama"
     assert cloned.model_ref["variant"] == "low"
-    assert cloned.public_model() == "ollama/qwen3:8b+low"
+    assert cloned.public_model() == "ollama/qwen3:8b"
 
 
 # ---------------------------------------------------------------------------
@@ -113,10 +114,12 @@ def test_model_endpoint_persists_structured_ref_with_variant(
         "/api/specialists/alpha/model", json={"model": "ollama/qwen3:8b+low"}
     )
     assert r.status_code == 200, r.text
-    assert r.json()["current_model"] == "ollama/qwen3:8b+low"
+    assert r.json()["current_model"] == "ollama/qwen3:8b"
+    assert r.json()["current_variant"] == "low"
 
     g = client.get("/api/specialists/alpha")
-    assert g.json()["current_model"] == "ollama/qwen3:8b+low"
+    assert g.json()["current_model"] == "ollama/qwen3:8b"
+    assert g.json()["current_variant"] == "low"
 
 
 def test_model_endpoint_plain_selection_round_trip(

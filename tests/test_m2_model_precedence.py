@@ -61,7 +61,8 @@ def test_specialist_current_model_resolves_over_default(
     resolver = _resolver_with_paid_pick
     resolved = resolver.resolve("backend-specialist", None)
     assert resolved is not None
-    assert resolved.public_model() == "opencode-go/deepseek-v4.1-flash+high"
+    assert resolved.public_model() == "opencode-go/deepseek-v4.1-flash"
+    assert resolved.model_ref["variant"] == "high"
 
 
 def test_pre_model_header_bound_used_for_headers(monkeypatch, tmp_path: Path):

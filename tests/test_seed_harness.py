@@ -71,7 +71,8 @@ def test_model_and_harness_choices_compose(tmp_path: Path):
     rec = r.resolve("backend-specialist")
     assert rec is not None
     assert rec.harness == "opencode"
-    assert rec.public_model() == "zai-coding-plan/glm-5.3-flash+high"
+    assert rec.public_model() == "zai-coding-plan/glm-5.3-flash"
+    assert rec.model_ref["variant"] == "high"
     # Setting the model again must not wipe the harness choice.
     r.set_seed_model("backend-specialist", parse_model_ref("openrouter/x+y"))
     rec2 = r.resolve("backend-specialist")
@@ -216,4 +217,5 @@ def test_put_harness_and_model_together_on_seed(client: TestClient, tmp_path: Pa
     )
     assert r.status_code == 200, r.text
     assert r.json()["harness"] == "opencode"
-    assert r.json()["current_model"] == "zai-coding-plan/glm-5.3-flash+high"
+    assert r.json()["current_model"] == "zai-coding-plan/glm-5.3-flash"
+    assert r.json()["current_variant"] == "high"

@@ -454,3 +454,5 @@ class AgentSpec:
     tools: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     harness: str = "sweave-engine"
+    # The selected variant, beside ``model`` (never a ``+`` in it).
+    variant: str | None = None

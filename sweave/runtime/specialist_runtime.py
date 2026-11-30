@@ -1446,6 +1446,7 @@ class SpecialistRuntime:
                     else ROLE_SPECIALIST
                 ),
                 model=model_str,
+                variant=(used_ref or {}).get("variant"),
                 system_prompt="",
                 worktree_path=Path(worktree_path),
                 memory_bank="",
@@ -2176,6 +2177,7 @@ class SpecialistRuntime:
                 name=delegation.agent,
                 role=delegation.agent,
                 model=delegation.model or "",
+                variant=delegation.variant,
                 system_prompt="",  # already sent on session create
                 worktree_path=Path(runner.worktree_path),
                 memory_bank="",
@@ -2194,6 +2196,7 @@ class SpecialistRuntime:
             name=delegation.agent,
             role=delegation.agent,
             model=delegation.model or "",
+            variant=delegation.variant,
             system_prompt="",  # already sent on session create
             worktree_path=Path(runner.worktree_path),
             memory_bank="",

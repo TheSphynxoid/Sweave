@@ -59,6 +59,10 @@ Schema history
   the ``joined`` endpoint; the ChatLoop excludes such children from the
   synthesis join set). Written once by ``POST
   /api/delegations/{id}/joined``; None for pre-change records.
+* **v18** (model variants, 2026-11-30): adds ``variant`` beside
+  ``model``. ``model`` is ``provider/model_id`` only, never a ``+``; a
+  pre-change record's ``model+variant`` is split on load
+  (``sweave.models_ref``), and so is one handed to the constructor.
 """
 
 from __future__ import annotations
@@ -73,6 +77,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TypedDict
 
+from sweave.harness.base import ModelRef
 from sweave.runtime.handoff_types import HANDOFF_KIND, HandoffReport
 from sweave.runtime.locking import atomic_write_json
 from sweave.timestamps import parse_stamp, stamp
@@ -80,7 +85,7 @@ from sweave.timestamps import parse_stamp, stamp
 logger = logging.getLogger(__name__)
 
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 SCHEMA_VERSION_PREP = 1  # M1.prep records
 SCHEMA_VERSION_V2 = 2  # M1.1 records
 SCHEMA_VERSION_V3 = 3  # M1.6 records
@@ -98,6 +103,7 @@ SCHEMA_VERSION_V14 = 14  # session handoff records (target_session_id + report)
 SCHEMA_VERSION_V15 = 15  # session tree records (detached_at)
 SCHEMA_VERSION_V16 = 16  # concurrent-tools Step 2 records (joined_in_turn_at)
 SCHEMA_VERSION_V17 = 17  # review packet records (base_commit + reason)
+SCHEMA_VERSION_V18 = 18  # model variants records (variant)
 
 # Status transitions (closed set; JobRunner enforces them):
 #   queued   -> running
@@ -406,6 +412,8 @@ class Delegation:
     task_id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     agent: str = ""
     model: str = ""
+    # v18: the selected variant, its own field (never a ``+`` in model).
+    variant: str | None = None
     task: str = ""
     status: str = "queued"
     created_at: datetime = field(default_factory=_now)
@@ -528,6 +536,26 @@ class Delegation:
     base_commit: str | None = None
     reason: str | None = None
 
+    def __post_init__(self) -> None:
+        # One spelling on the record: a legacy ``model+variant`` handed
+        # in is split here, so no writer can persist a ``+``.
+        if self.model and "+" in self.model:
+            from sweave.models_ref import parse_model_string, qualified
+
+            ref = parse_model_string(self.model)
+            self.model = qualified(ref)
+            if ref and ref.get("variant") and not self.variant:
+                self.variant = ref["variant"]
+
+    def model_ref(self) -> ModelRef | None:
+        """This delegation's model as a ModelRef (variant folded in)."""
+        from sweave.models_ref import parse_model_string
+
+        ref = parse_model_string(self.model)
+        if ref is not None and self.variant:
+            ref["variant"] = self.variant
+        return ref
+
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         for k in (
@@ -580,8 +608,10 @@ class Delegation:
             d = _migrate_v14_to_v15(d)
         if schema_version < SCHEMA_VERSION_V16:
             d = _migrate_v15_to_v16(d)
-        if schema_version < SCHEMA_VERSION:
+        if schema_version < SCHEMA_VERSION_V17:
             d = _migrate_v16_to_v17(d)
+        if schema_version < SCHEMA_VERSION:
+            d = _migrate_v17_to_v18(d)
         # Always normalise to the current version on the record. The
         # migration step brings the field set up; this stamps the
         # version so the in-memory object matches what a fresh record
@@ -602,6 +632,19 @@ class Delegation:
         # fields doesn't poison current code.
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         return cls(**{k: v for k, v in d.items() if k in known})
+
+
+def _migrate_v17_to_v18(d: dict[str, Any]) -> dict[str, Any]:
+    """v18: split a legacy ``model+variant`` into ``model`` + ``variant``."""
+    from sweave.models_ref import parse_model_string, qualified
+
+    model = d.get("model") or ""
+    ref = parse_model_string(model) if "+" in model else None
+    if ref is not None:
+        d["model"] = qualified(ref)
+        d.setdefault("variant", ref.get("variant"))
+    d.setdefault("variant", None)
+    return d
 
 
 def _migrate_v1_to_v2(d: dict[str, Any]) -> dict[str, Any]:

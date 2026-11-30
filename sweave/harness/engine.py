@@ -584,7 +584,9 @@ class SweaveEngineProcess:
         """
         try:
             session_id = await self._ensure_session()
-            ref = message.model or _parse_spec_model(self.spec.model)
+            ref = message.model or _parse_spec_model(
+                self.spec.model, getattr(self.spec, "variant", None)
+            )
             turn_timeout = _turn_timeout(message)
             body = {
                 "session_id": session_id,
@@ -1094,7 +1096,9 @@ async def dispatch_engine_event(
                 )
 
 
-def _parse_spec_model(spec_model: str | None) -> dict[str, str] | None:
+def _parse_spec_model(
+    spec_model: str | None, variant: str | None = None
+) -> dict[str, str] | None:
     """Split a ``provider/model[+variant]`` string into a ModelRef."""
     from sweave.models_ref import parse_model_string
 
@@ -1104,8 +1108,8 @@ def _parse_spec_model(spec_model: str | None) -> dict[str, str] | None:
     if not parsed or not parsed.get("provider") or not parsed.get("model_id"):
         return None
     ref: dict[str, str] = {"provider": parsed["provider"], "model_id": parsed["model_id"]}
-    if parsed.get("variant"):
-        ref["variant"] = parsed["variant"]
+    if variant or parsed.get("variant"):
+        ref["variant"] = variant or parsed["variant"]
     return ref
 
 

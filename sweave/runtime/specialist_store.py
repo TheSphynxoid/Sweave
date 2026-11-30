@@ -125,17 +125,13 @@ def validate_worktree_policy(value: Any) -> str:
 
 
 def model_ref_string(ref: ModelRef | None) -> str:
-    """The record spelling of a model ref: ``provider/model_id[+variant]``
-    (the inverse of :func:`parse_model_ref`); ``""`` for none."""
+    """The record spelling of a model ref: ``provider/model_id`` — the
+    variant is its own field, never a ``+`` suffix; ``""`` for none."""
     if not ref:
         return ""
     provider = ref.get("provider")
     model_id = ref.get("model_id")
-    variant = ref.get("variant")
-    text = f"{provider}/{model_id}" if provider and model_id else (model_id or "")
-    if variant and provider and model_id:
-        text = f"{text}+{variant}"
-    return text
+    return f"{provider}/{model_id}" if provider and model_id else (model_id or "")
 
 
 def _parse_stored_model(raw: str | None) -> ModelRef | None:
@@ -284,11 +280,20 @@ class Specialist:
                 d[k] = parse_stamp(v)
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         kwargs = {k: v for k, v in d.items() if k in known}
-        return cls(**kwargs)
+        rec = cls(**kwargs)
+        # The public view splits the variant out (``current_variant``);
+        # reading that view back folds it into the stored ref.
+        variant = d.get("current_variant")
+        if variant and rec.current_model and not str(rec.current_model).startswith("{"):
+            ref = parse_model_ref(rec.current_model)
+            if ref is not None:
+                ref["variant"] = variant
+                rec.set_model_ref(ref)
+        return rec
 
     def public_model(self) -> str | None:
-        """Render :attr:`current_model` in the canonical
-        ``provider/model[+variant]`` string form.
+        """Render :attr:`current_model` as ``provider/model`` (the
+        variant is its own field, ``current_variant`` in the public view).
 
         A JSON-encoded :class:`ModelRef` (the v2 shape written by
         :meth:`set_model_ref`) renders so UI pickers + tests always
@@ -303,9 +308,7 @@ class Specialist:
         model_id = ref.get("model_id") if ref else None
         if not provider or not model_id:
             return self.current_model
-        base = f"{provider}/{model_id}"
-        variant = ref.get("variant") if ref else None
-        return f"{base}+{variant}" if variant else base
+        return f"{provider}/{model_id}"
 
     def public_dict(self) -> dict[str, Any]:
         """API-facing view: identity + config, nothing else.
@@ -329,6 +332,7 @@ class Specialist:
             "harness": self.harness,
             "worktree_policy": self.worktree_policy,
             "current_model": self.public_model(),
+            "current_variant": (self.model_ref or {}).get("variant") if self.current_model else None,
         }
 
 

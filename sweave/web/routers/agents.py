@@ -33,10 +33,10 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from sweave.models_ref import ref_from_api
 from sweave.runtime.specialist_store import (
     ORCHESTRATOR_NAME,
     Specialist,
-    parse_model_ref,
 )
 from sweave.web.deps import get_state
 from sweave.web.state import AppState
@@ -64,6 +64,8 @@ class AgentCreate(BaseModel):
 
 class AgentUpdate(BaseModel):
     model: Optional[str] = None
+    # The selected variant beside the model (model variants, 2026-11-30).
+    variant: Optional[str] = None
     system_prompt: Optional[str] = None
     description: Optional[str] = None
     tools: Optional[list[str]] = None
@@ -310,7 +312,7 @@ async def update_agent(
             except ValueError as e:
                 raise HTTPException(400, str(e))
         if update.model is not None:
-            merged = resolver.set_seed_model(name, parse_model_ref(update.model))
+            merged = resolver.set_seed_model(name, ref_from_api(update.model, update.variant))
             await state.publish(
                 "model.changed",
                 {"name": name, "model": merged.public_model(), "scope": "seed"},
@@ -321,7 +323,7 @@ async def update_agent(
     # Each field is patched independently; description NEVER overwrites
     # system_prompt (the M1.prep bug at routers/agents.py:131-134).
     if update.model is not None:
-        existing.current_model = update.model
+        existing.set_model_ref(ref_from_api(update.model, update.variant))
     if update.system_prompt is not None:
         existing.system_prompt = update.system_prompt
     if update.description is not None:

@@ -297,6 +297,8 @@ def test_v3_field_set_includes_all_m1_1_plus_m1_6_fields():
             # and the delegator's reason (out of manifest.intent).
             "base_commit",
             "reason",
+            # Model variants (v18): the selected variant beside model.
+            "variant",
         }
     actual = set(Delegation.__dataclass_fields__)  # type: ignore[attr-defined]
     assert actual == expected, (
@@ -310,7 +312,7 @@ def test_schema_version_is_v11():
     (fix_of + fix_round lineage on top of v12's verdict record)."""
     from sweave.runtime.delegation_store import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 17
+    assert SCHEMA_VERSION == 18
 
 
 def test_v15_record_loads_as_v16_with_joined_default():

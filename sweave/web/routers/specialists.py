@@ -29,6 +29,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from sweave.models_ref import ref_from_api
 from sweave.runtime.override_log import (
     OverrideLog,
     make_override_entry,
@@ -36,7 +37,6 @@ from sweave.runtime.override_log import (
 from sweave.runtime.specialist_store import (
     ORCHESTRATOR_NAME,
     Specialist,
-    parse_model_ref,
     validate_worktree_policy,
 )
 from sweave.web.deps import get_state
@@ -76,6 +76,9 @@ class SpecialistUpdate(BaseModel):
 
 class SetModelRequest(BaseModel):
     model: str
+    # The selected variant, beside the model (model variants, 2026-11-30).
+    # A legacy ``model+variant`` is still accepted once and split.
+    variant: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +119,7 @@ async def _apply_seed_model(
     state: AppState,
     name: str,
     model: str,
+    variant: str | None = None,
 ) -> dict:
     """Persist a per-seed model override and publish ``model.changed``.
 
@@ -126,7 +130,7 @@ async def _apply_seed_model(
     from sweave.runtime.specialist_store import parse_model_ref as _pmr
 
     resolver = _resolver(state)
-    merged = resolver.set_seed_model(name, _pmr(model))
+    merged = resolver.set_seed_model(name, ref_from_api(model, variant) if variant else _pmr(model))
     await state.publish(
         "model.changed",
         {"name": name, "model": model, "scope": "seed"},
@@ -422,13 +426,13 @@ async def set_specialist_model(
     # per-seed model override (2026-09-11) -- the seed view itself
     # stays read-only.
     if existing.scope == "seed":
-        return await _apply_seed_model(state, name, body.model)
+        return await _apply_seed_model(state, name, body.model, body.variant)
     # Persist the structured ModelRef (M1.13 step 3, ruling
     # 2026-09-10): set_model_ref stores the JSON-encoded ref so
     # provider/model/variant survive round-trip. A bare-string
     # ``current_model = body.model`` decodes elsewhere but wrote the
     # legacy v1 shape effort variants can't round-trip through.
-    existing.set_model_ref(parse_model_ref(body.model))
+    existing.set_model_ref(ref_from_api(body.model, body.variant))
     try:
         resolver.update(existing, project_dir=proj_dir if existing.scope == "project" else None)
     except ValueError as e:

@@ -64,19 +64,22 @@ def test_set_seed_model_merges_into_resolve(tmp_path: Path):
         "backend-specialist", parse_model_ref("zai-coding-plan/glm-5.3-flash+high")
     )
     assert merged.scope == "seed"
-    assert merged.public_model() == "zai-coding-plan/glm-5.3-flash+high"
+    assert merged.public_model() == "zai-coding-plan/glm-5.3-flash"
+    assert merged.model_ref["variant"] == "high"
     # The merged view keeps the seed's prompt (config.yaml is the truth)
     assert merged.system_prompt == "seed prompt for backend"
 
     rec = r.resolve("backend-specialist")
     assert rec is not None
     assert rec.scope == "seed"
-    assert rec.public_model() == "zai-coding-plan/glm-5.3-flash+high"
+    assert rec.public_model() == "zai-coding-plan/glm-5.3-flash"
+    assert rec.model_ref["variant"] == "high"
 
     listed = [s for s in r.list_resolved() if s.name == "backend-specialist"]
     assert len(listed) == 1
     assert listed[0].scope == "seed"
-    assert listed[0].public_model() == "zai-coding-plan/glm-5.3-flash+high"
+    assert listed[0].public_model() == "zai-coding-plan/glm-5.3-flash"
+    assert listed[0].model_ref["variant"] == "high"
 
 
 def test_seed_override_survives_store_round_trip(tmp_path: Path):
@@ -89,7 +92,8 @@ def test_seed_override_survives_store_round_trip(tmp_path: Path):
     ov = store.get("backend-specialist")
     assert ov is not None
     assert ov.scope == "seed"
-    assert ov.public_model() == "zai-coding-plan/glm-5.3-flash+high"
+    assert ov.public_model() == "zai-coding-plan/glm-5.3-flash"
+    assert ov.model_ref["variant"] == "high"
     assert ov.system_prompt == ""
     assert ov.description == ""
     # No runtime state on a config record (session id -> Session).
@@ -98,7 +102,8 @@ def test_seed_override_survives_store_round_trip(tmp_path: Path):
     r2 = _make_resolver(tmp_path, "backend", "backend-specialist")
     rec = r2.resolve("backend-specialist")
     assert rec is not None
-    assert rec.public_model() == "zai-coding-plan/glm-5.3-flash+high"
+    assert rec.public_model() == "zai-coding-plan/glm-5.3-flash"
+    assert rec.model_ref["variant"] == "high"
 
 
 def test_explicit_global_record_still_shadows_seed(tmp_path: Path):
@@ -173,7 +178,7 @@ def test_fold_migration_materialized_seed_copy(tmp_path: Path, monkeypatch):
     assert rec is not None
     assert rec.scope == "seed"
     assert rec.model_ref == parse_model_ref("zai-coding-plan/glm-5.3-flash+high")  # model kept
-    assert rec.public_model() == "zai-coding-plan/glm-5.3-flash+high"
+    assert rec.public_model() == "zai-coding-plan/glm-5.3-flash"
     # The stale full-record copy is dropped
     assert rec.system_prompt == ""
     assert rec.description == ""
@@ -235,13 +240,15 @@ def test_put_model_on_seed_writes_override_and_event(
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["scope"] == "seed"
-    assert data["current_model"] == "zai-coding-plan/glm-5.3-flash+high"
+    assert data["current_model"] == "zai-coding-plan/glm-5.3-flash"
+    assert data["current_variant"] == "high"
     # The list shows it under the seed group WITH the chosen model
     lst = client.get("/api/specialists").json()["specialists"]
     backend = [s for s in lst if s["name"] == "backend-specialist"]
     assert len(backend) == 1
     assert backend[0]["scope"] == "seed"
-    assert backend[0]["current_model"] == "zai-coding-plan/glm-5.3-flash+high"
+    assert backend[0]["current_model"] == "zai-coding-plan/glm-5.3-flash"
+    assert backend[0]["current_variant"] == "high"
     # The override on disk keeps only the model (no materialized copy)
     disk = json.loads(
         (tmp_path / ".sweave" / "agents.yaml").read_text(encoding="utf-8")
