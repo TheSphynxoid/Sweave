@@ -839,6 +839,60 @@ both notes. Tests: `sweave-engine/test/bash-chainstatus.test.mjs`.
 
   Human stops: 1 (the reviewer's escalation, from finding 1).
 
+- **run4 (2026-11-30, laptop, server `a5b1b19`), done; NOT yet
+  cherry-picked** (branch `dogfood/run4-builtfrom`: `212b98c` stamp,
+  `c882709` backend 0.7.0, `d65d60f` docs, `c9c3ebc` review fixes).
+  Brief: B3's `built_from` half (above). Also the first live check of
+  the cost pass (`ef48551` batching line, `4ea9741` reasoning replay).
+
+  | Delegation | Steps | Input | Cache | Time | Tools | `bash` | Compactions | Asks | Ended |
+  |---|---|---|---|---|---|---|---|---|---|
+  | orchestrator | 15 | 0.56M | 80% | 1h10 | 33 | 0 | 0 | 0 | done |
+  | backend-specialist | 111 | 9.16M | 94% | 1h05 | 156 | 62 | 0 | 0 | review |
+  | reviewer-specialist | 23 | 0.86M | 78% | 23 min | 39 | 29 | 0 | 0 | review |
+  | backend-specialist (fix round) | 9 | 1.14M | 88% | 1 min | 12 | 6 | 0 | 0 | review |
+  | reviewer (backstop) | 5 | 0.36M | 79% | 0 min | 6 | 5 | 0 | 0 | review |
+
+  Total input 12.1M (run3 12.2M) for a larger change (26 files, +535).
+  Engine journals, run3 → run4:
+
+  | Role | Multi-call steps | Steps that reasoned |
+  |---|---|---|
+  | orchestrator | 7% → **73%** | 6% → **93%** |
+  | specialist | 15% → 18% | 51% → 65% |
+  | reviewer | 48% → 68% | 64% → 100% |
+
+  Findings:
+  1. **The cost pass works for the orchestrator.** No read loop: it
+     deferred after ~10 steps (run3: 57 single-call steps first) and
+     its input fell from 9.21M to 0.56M. Reasoning replay is the likely
+     cause (reasoning share 6% → 93%); not isolated from the batching
+     line.
+  2. **The specialist is now the cost.** 111 steps at ~82K input per
+     step (peak context 96K), 76% of the run's input; batching barely
+     moved (18% multi-call). The next lever is the specialist's step
+     count, not the orchestrator.
+  3. **The reviewer did not call `verdict`** (reachable since
+     `eb5858e`); its approval ("nothing must change") lives only in its
+     text, and no verdict landed on either record.
+  4. **A soft-limit question outlived its delegation.** The reviewer
+     tripped the soft limit at 12 min (running the full suite without
+     `-n auto`); the question named the last *completed* call (a grep
+     9 min earlier) while the watcher showed the open `pytest` call,
+     and it stayed `pending` after the reviewer ended.
+  5. **Operator gates:** pytest 2344 passed, 4 failed — the 4 are
+     `tests/test_variant_offered.py`, which fail on master too in a
+     fresh checkout (they read the gitignored `models.yaml`; model
+     variants Task 6, not run4); ruff clean.
+  6. **Design question on the stamp (operator review):** it reads the
+     checkout's git state at every mint, not the build the process
+     loaded, so a server whose checkout moves or is edited while it
+     runs stamps code it is not running; and each mint / first trace
+     append runs two `git` subprocesses synchronously.
+
+  Human stops: 1 (the soft-limit question; unanswered, moot once the
+  reviewer ended).
+
 ## Non-goals
 
 No engine protocol bump unless a step proves it necessary. No new
