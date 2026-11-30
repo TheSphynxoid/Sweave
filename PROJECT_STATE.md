@@ -102,8 +102,10 @@ stamp + stats), then the rest of `docs/CONCURRENT_TOOLS_PLAN.md`
 the hardening plan. Security
 register: `docs/SECURITY_PLAN.md`.
 
-### Next dogfood run — run 3 (2026-11-28)
-Plan of record `docs/CLI_PLAN.md` (user ruling 2026-11-28): the CLI
+### CLI pass — planned for run 3, not built (2026-11-28; status 2026-11-30)
+*Run3 (2026-11-30) took a small measuring brief instead (results in the
+hardening plan's Progress); the CLI pass is unbuilt and which run builds
+it is open.* Plan of record `docs/CLI_PLAN.md` (user ruling 2026-11-28): the CLI
 pass — one CLI client, `sweave server start|stop|status|logs`,
 `sweave needs|answer|done`, `sweave watch --session`,
 `sweave connect <ssh-host>` (SSH-only; a proxy / Sweave-served remote

@@ -1,8 +1,11 @@
 # CLI pass and `sweave connect` — plan of record
 
-**Status:** planned 2026-11-28. To be built by **dogfood run 3** (user
-ruling, 2026-11-28). It runs after the provider's weekly limit resets
-(about 2026-11-29 late evening).
+**Status:** planned 2026-11-28, **not built** (checked 2026-11-30: no
+`sweave server` / `connect` / `needs` commands in `sweave/cli/`). It was
+to be built by dogfood run 3 (user ruling, 2026-11-28), but run3
+(2026-11-30) was given a small measuring brief instead (the `;`-chain
+item; see `docs/HARNESS_HARDENING_PLAN.md` *Progress*). Which run builds
+it is open.
 
 **Why:** the everyday work of running Sweave happens outside its CLI:
 - starting and stopping the server (`start_server.py` / `stop_server.py`);

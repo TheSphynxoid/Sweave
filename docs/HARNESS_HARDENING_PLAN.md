@@ -1,12 +1,14 @@
 # Harness hardening — plan of record
 
-**Status:** planned 2026-11-23 (user-ruled reshuffle), **resliced the
-same day**: A1 and the A3 bypass are done, and the next step (R, the
-model-sized history budget) is the only thing between here and resuming
-dogfooding. Supersedes the order of the remaining
-`docs/CONCURRENT_TOOLS_PLAN.md` work: Phase A and B here land before
-that plan's Steps 4, 5 and 7. **Dogfooding is paused** until Step R
-lands.
+**Status (refreshed 2026-11-30):** planned 2026-11-23 (user-ruled
+reshuffle), resliced the same day. Done: A1, the A3 bypass, Step W,
+Step R and A4, so **dogfooding resumed** (runs since 2026-11-23 are in
+*Progress*, latest **run3** 2026-11-30). The cost pass that followed
+run3 (batching line, history-size setting, reasoning replay
+`4ea9741`) is not yet measured live: the next small run checks it.
+Open here: A2b compaction, A3b ceiling redesign, then Phase B.
+Supersedes the order of the remaining `docs/CONCURRENT_TOOLS_PLAN.md`
+work: Phase A and B here land before that plan's Steps 4, 5 and 7.
 
 ## Why
 
