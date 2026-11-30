@@ -23,6 +23,14 @@
 > **Agent guide**: `AGENTS.md`. UI v2 plan is folded into DESIGN.md §6 R4.
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
+### Ruling — harness premise narrowed (user-locked 2026-11-30)
+Sweave is engine-first: `sweave-engine` is the product; OpenCode (and any
+future Claude Code / Codex adapter) is a guest admitted behind a capability
+contract, and a record names what its harness lacked. DESIGN.md §1
+principle 5, §5.6, R3. Not yet done: the contract itself and pulling
+opencode knowledge (45 files outside `sweave/harness/`) back into its
+adapter.
+
 ### Model variants — done 2026-11-30 (engine 0.6.0, backend 0.6.0, web 0.5.0)
 The `+variant` suffix is gone (user, 2026-11-30: it was a quick fix,
 never designed). A variant is a name chosen beside the model; the

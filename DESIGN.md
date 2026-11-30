@@ -23,8 +23,18 @@ Non-negotiable principles (inherited from Polly):
    human-only actions. Exception (user-locked 2026-08-29): specialists may auto-merge
    clean work into per-task **integration branches** after the Stage-0 overlap check and
    cross-review pass — the base branch itself is never auto-merged.
-5. **Harness-agnostic specs.** Agents are declared in YAML; the executor is swappable
-   (OpenCode today; Claude Code / Codex on the roadmap).
+5. **One owned engine; other harnesses are guests** (narrowed, user-locked
+   2026-11-30 — was "harness-agnostic specs, the executor is swappable").
+   Agents are still declared in YAML, but `sweave-engine` is the product:
+   features are designed for it, and it alone owns the exact provider
+   context the training-grade record needs (differentiator 2). Another
+   harness (OpenCode now; Claude Code / Codex if built) is admitted only
+   behind a stated **capability contract** — what it records, what it can
+   refuse, what it reports — and a run's record says which capabilities
+   its harness lacked, rather than a feature silently missing there.
+   Harness knowledge stays in `sweave/harness/<name>.py`; a harness name
+   anywhere else is a leak to pull back. Kept, not dropped, for
+   cross-vendor review and subscription-only harnesses. See §5.6.
 
 ### Differentiators and the self-hosting goal (user articulation, 2026-11-23)
 
@@ -396,6 +406,19 @@ OpenCodeHarness.spawn (`opencode serve`, cwd=worktree) → HTTP message → resu
 4. ~~Vanilla-JS no-build SPA~~ — superseded 2026-09-05 by the React/Vite SPA in
    `sweave-web/` (R4); FastAPI serves its built `dist/` + REST + WS.
 5. Windows-first (detached servers via scripts, backend-driven file browser).
+6. **Harness premise narrowed** (user-locked 2026-11-30). Options weighed:
+   keep every harness a peer (every feature built twice, or quietly
+   missing on one), narrow (engine-first, guests behind a capability
+   contract), drop (engine only; loses cross-vendor review and
+   subscription harnesses). Chosen: **narrow**. Evidence that picked it:
+   the engine has been default since 2026-09-13 with no fallback; no
+   Claude Code / Codex adapter was ever built; opencode is named in 45
+   files outside `sweave/harness/` (2026-11-30 count); the model-variants
+   work had to trust opencode's list from the meta file while the engine
+   resolves its own, and spend metering cannot see opencode's allowance.
+   Evidence that would reopen it: a guest harness that meets the full
+   contract, or a need the engine cannot serve. Not yet written: the
+   capability contract itself and the leak pull-back (follow-ups, R3).
 6. Chat transparency (user-locked 2026-09-09; extended 2026-09-16 — SPECIALIST_VIEW Amendment Q1–Q6): a deferring turn shows inline
    delegation cards in Chat (status + tool timeline from existing surfaces);
    the specialist drill-down is read-only record-keeping — follow-ups go via
@@ -716,9 +739,13 @@ enforcement): `docs/PLUGGABLES_PLAN.md` §3.
   (resolve / re-queue / escalate-human). v1 consumer = rule-based + reviewer Delegation;
   the small-model consumer is R6 scope.
 
-### R3 — Multi-harness
+### R3 — Multi-harness (narrowed 2026-11-30, §5.6: engine-first, guests behind a contract)
+- 📐 First: write the guest **capability contract** (what a harness records,
+  refuses and reports; the record names what its harness lacked), then pull
+  opencode knowledge back into `sweave/harness/opencode.py` (45 files outside
+  `harness/` name it, 2026-11-30).
 - `ClaudeCodeHarness`, `CodexHarness` implementing AgentProcess (subprocess/headless),
-  register in harness_registry; per-agent `harness:` field already in AgentSpec.
+  only behind that contract; per-agent `harness:` field already in AgentSpec.
 - Native engine (shipped 2026-09-13, steps 0–3: protocol + sidecar + adapter +
   build_context; step 4 pending): `SweaveEngineHarness` registered alongside
   opencode; per-specialist selection (`Specialist.harness`, field predates the
