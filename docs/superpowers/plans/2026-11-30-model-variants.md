@@ -45,7 +45,7 @@ execution ledger and summarised under *Execution summary* at the end.
 ## Planner's calls (where the spec left a choice)
 
 - `POST /variants` with a batch body, not `GET` per model: the model list is hundreds of entries, and the spec allowed a body (§6.3).
-- glm effort names also send `enable_thinking: true, clear_thinking: false`: opencode sends those flags with every glm variant, and an effort request with thinking off means nothing.
+- glm effort names also send `enable_thinking: true, clear_thinking: false`: opencode sends those flags with every glm variant, and an effort request with thinking off means nothing. *(Amended 2026-11-30 by the live gate: `enable_thinking` is DashScope's field and silenced glm's reasoning; the rule sends Zhipu's `thinking: {type, clear_thinking: false}` for `thinking`/`none` and `reasoning_effort` alone for effort names — see Execution summary.)*
 - `none` is offered only where a rule can actually turn thinking off (Anthropic, minimax, glm), or where the registry lists it as an effort value; elsewhere it would be the silent no-op the spec's anti-goals forbid.
 - When the harness cannot answer (sidecar down), a save is accepted and the engine's pre-call refusal is the guard: the backend has nothing to refuse against.
 
@@ -71,6 +71,8 @@ Rule table (ordered; first `match` wins), values from spec §6.2:
 |---|---|---|---|
 | anthropic | transport `messages` | adaptive list for the id (existing `anthropicAdaptiveEfforts`) ∪ effort values; `high`,`max` when a `budget_tokens` option exists and no adaptive list; `thinking` when the id contains `minimax`; always `none` | today's `thinkingFor` branches, minus its final verbatim fall-through |
 | glm | transport `chat`, model id matches `/glm/i` | effort values ∪ `thinking`, `none` | effort v → `{reasoning_effort: v, enable_thinking: true, clear_thinking: false}`; `thinking` → `{enable_thinking: true, clear_thinking: false}`; `none` → `{enable_thinking: false}` |
+
+*(Row amended 2026-11-30 — see the note under Planner's calls and the Execution summary; the shipped glm fields differ.)*
 | chat | transport `chat` | effort values | v → `{reasoning_effort: v}` |
 | responses | transport `responses` | effort values | v → `{reasoning: {summary: "auto", effort: v}}` |
 
