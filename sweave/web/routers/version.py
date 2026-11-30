@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from sweave.version import get_build_stamp, get_version_matrix
+from sweave.version import get_version_matrix, process_build_stamp
 
 router = APIRouter()
 
@@ -21,4 +21,4 @@ router = APIRouter()
 async def version_matrix() -> dict:
     """Part + contract versions + build stamp (never raises on
     unreadable files)."""
-    return {**get_version_matrix(), "build": get_build_stamp()}
+    return {**get_version_matrix(), "build": process_build_stamp()}

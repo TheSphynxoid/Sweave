@@ -219,7 +219,12 @@ async def lifespan(app: FastAPI):
     from sweave.runtime.delegation_store import PerProjectDelegationStores
     from sweave.runtime.job_runner import JobRunner
     from sweave.runtime.subagent_store import SubAgentRunStore
+    from sweave.version import process_build_stamp
     from sweave.web.events import WSEventBus
+
+    # Pin which build this process loaded before anything can stamp a
+    # record or a trace (sweave.version.process_build_stamp, read once).
+    process_build_stamp()
 
     config_manager = ConfigManager()
     config_manager.load()

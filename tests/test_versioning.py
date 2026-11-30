@@ -225,9 +225,10 @@ def test_build_stamp_degrades_outside_a_repo(tmp_path: Path):
     assert stamp["backend"] == "0.1.0"  # version read is independent of git
 
 
-def test_build_stamp_never_caches(tmp_path: Path):
-    """Each mint reads the tree fresh: the stamp must say what the tree
-    looked like when THIS record was written, not at process start."""
+def test_build_stamp_reader_reads_the_tree_each_call(tmp_path: Path):
+    """``get_build_stamp`` is the READER: it answers "what does this
+    checkout look like now". The stamp a process puts on its records is
+    :func:`process_build_stamp` (read once, below)."""
     root = _seed_tmp_git_repo(tmp_path)
     first = get_build_stamp(root=root)
     (root / "pyproject.toml").write_text(
@@ -236,6 +237,54 @@ def test_build_stamp_never_caches(tmp_path: Path):
     second = get_build_stamp(root=root)
     assert first["dirty"] is False and second["dirty"] is True
     assert first != second
+
+
+def test_process_stamp_is_read_once(tmp_path: Path, monkeypatch):
+    """The build that produced a run is the code the process LOADED: a
+    checkout edited (or moved) after the first read must not change the
+    stamp the process hands out (operator review of run4, 2026-11-30)."""
+    import sweave.version as v
+
+    root = _seed_tmp_git_repo(tmp_path)
+    monkeypatch.setattr(v, "_repo_root", lambda: root)
+    monkeypatch.setattr(v, "_PROCESS_STAMP", None)
+    seed = _git(root, "rev-parse", "--short", "HEAD")
+    first = v.process_build_stamp()
+    assert first["commit"] == seed and first["dirty"] is False
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "sweave"\nversion = "0.2.0"\n', encoding="utf-8"
+    )
+    assert v.process_build_stamp() == first  # edited: still the loaded build
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "moved")
+    assert _git(root, "rev-parse", "--short", "HEAD") != seed
+    assert v.process_build_stamp() == first  # moved: still the loaded build
+
+
+def test_records_traces_and_endpoint_carry_the_process_stamp(tmp_path: Path, monkeypatch):
+    """Every surface that says which build produced a run reads the ONE
+    process stamp — no surface re-reads the tree (and none runs git)."""
+    import asyncio
+
+    import sweave.version as v
+    from sweave.runtime.delegation_store import Delegation
+    from sweave.runtime.trace_log import TraceLog, read_trace
+    from sweave.web.routers.version import version_matrix
+
+    pinned = {"backend": "9.9.9", "commit": "pinned1", "dirty": False}
+    monkeypatch.setattr(v, "_PROCESS_STAMP", pinned)
+
+    rec = Delegation(agent="backend", task="x")
+    assert rec.build_stamp == pinned
+    rec.build_stamp["commit"] = "mutated"  # a record's copy is its own
+    assert v.process_build_stamp() == pinned
+
+    assert asyncio.run(version_matrix())["build"] == pinned
+
+    log = TraceLog("d-pinned", base_dir=tmp_path)
+    log.append("status_changed", {"status": "queued"})
+    log.close()
+    stamp = read_trace("d-pinned", base_dir=tmp_path)[0]
+    assert (stamp["backend"], stamp["commit"], stamp["dirty"]) == ("9.9.9", "pinned1", False)
 
 
 def test_version_endpoint_body_gains_a_build_key():

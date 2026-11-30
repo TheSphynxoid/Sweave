@@ -199,9 +199,9 @@ class TraceLog:
                     "delegation_id": self.delegation_id,
                 }
                 try:
-                    from sweave.version import get_build_stamp
+                    from sweave.version import process_build_stamp
 
-                    stamp_record.update(get_build_stamp())
+                    stamp_record.update(process_build_stamp())
                 except Exception:  # noqa: BLE001 -- a stamp never fails a write
                     pass
                 self._write_record(stamp_record)

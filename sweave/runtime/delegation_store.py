@@ -64,7 +64,7 @@ Schema history
   pre-change record's ``model+variant`` is split on load
   (``sweave.models_ref``), and so is one handed to the constructor.
 * **v19** (build stamp): adds ``build_stamp`` — ``{backend, commit,
-  dirty}`` from :func:`sweave.version.get_build_stamp` at MINT time
+  dirty}`` from :func:`sweave.version.process_build_stamp` at MINT time
   (which Sweave build produced this run). ``None`` on records written
   before the stamp existed; a load never re-stamps (the stamp names
   the build that PRODUCED the record — a load-time re-stamp would
@@ -433,7 +433,7 @@ class Delegation:
     # v18: the selected variant, its own field (never a ``+`` in model).
     variant: str | None = None
     # v19: which Sweave build minted this record — ``{backend, commit,
-    # dirty}`` from :func:`sweave.version.get_build_stamp` at mint time.
+    # dirty}`` from :func:`sweave.version.process_build_stamp` at mint time.
     # The default is the module-private mint sentinel (absent = mint ->
     # stamped once in ``__post_init__``); an explicit dict is kept
     # verbatim and an explicit ``None`` (a pre-v19 record) is never
@@ -574,15 +574,16 @@ class Delegation:
         # v19: the build stamp. The ONE writer point — every mint path
         # constructs :class:`Delegation` directly (delegation_manager,
         # chat loop x2, handoff, job runner), so a mint arrives with the
-        # sentinel and is stamped here, reading the tree FRESH (never
-        # cached: the stamp must say what the tree looked like when the
-        # record was written). Loaded records arrive with an explicit
+        # sentinel and is stamped here with the PROCESS stamp (read once
+        # at server start: the build that produced the run is the code
+        # the process loaded, not what the checkout holds by the time
+        # the record is written). Loaded records arrive with an explicit
         # value: a dict kept verbatim, or ``None`` for a pre-v19 record
         # — never re-stamped on load.
         if self.build_stamp is _BUILD_STAMP_MINT:
-            from sweave.version import get_build_stamp
+            from sweave.version import process_build_stamp
 
-            self.build_stamp = get_build_stamp()
+            self.build_stamp = process_build_stamp()
 
     def model_ref(self) -> ModelRef | None:
         """This delegation's model as a ModelRef (variant folded in)."""

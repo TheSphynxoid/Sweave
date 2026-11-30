@@ -131,9 +131,11 @@ def get_build_stamp(*, root: Path | None = None) -> dict[str, Any]:
 
     The answer every measured run should carry: the backend part
     version, the short commit of the tree that produced the run, and
-    whether that tree had uncommitted (TRACKED) changes. Read on every
-    call — never cached — so a stamp says what the tree looked like at
-    the moment the record was minted, not at process start.
+    whether that tree had uncommitted (TRACKED) changes. This is the
+    READER: it answers for the tree as it is now, on every call. What a
+    process stamps on its records is :func:`process_build_stamp` (read
+    once), because the build that produced a run is the code the process
+    loaded, not whatever the checkout holds later.
 
     * ``backend`` — :func:`backend_version` (None when unreadable).
     * ``commit`` — ``git rev-parse --short HEAD``; None when git fails
@@ -161,6 +163,28 @@ def get_build_stamp(*, root: Path | None = None) -> dict[str, Any]:
         "commit": commit.strip() or None,
         "dirty": bool(status.strip()),
     }
+
+
+#: The stamp of the build this process loaded (read once, see below).
+_PROCESS_STAMP: dict[str, Any] | None = None
+
+
+def process_build_stamp() -> dict[str, Any]:
+    """Which build is THIS process running? ``{backend, commit, dirty}``.
+
+    Question: which Sweave build produced a run? Owner: this function;
+    records (``Delegation.build_stamp``), traces (their first event) and
+    ``GET /api/version`` are its projections. Read once per process —
+    pinned by the server's lifespan at startup — and reused: a checkout
+    that is edited, committed or moved while the server runs must not
+    change the answer, because the running code did not change (operator
+    review of run4, 2026-11-30). Also keeps ``git`` off the mint and
+    trace paths. Returns a copy, so a record's stamp is its own.
+    """
+    global _PROCESS_STAMP
+    if _PROCESS_STAMP is None:
+        _PROCESS_STAMP = get_build_stamp()
+    return dict(_PROCESS_STAMP)
 
 
 def get_part_versions(*, root: Path | None = None) -> dict[str, str | None]:
