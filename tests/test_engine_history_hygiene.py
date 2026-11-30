@@ -385,10 +385,15 @@ def _spec(model: str, worktree: Path, tools=None):
     )
 
 
-def _message(text: str):
+def _message(text: str, reasoning_options=None):
     from sweave.harness.base import Message
 
-    return Message(type="user", content=text, metadata={})
+    metadata = {} if reasoning_options is None else {"reasoning_options": reasoning_options}
+    return Message(type="user", content=text, metadata=metadata)
+
+
+#: Registry facts for the variant tests (models.dev ``reasoning_options``).
+EFFORTS = [{"type": "effort", "values": ["low", "high"]}]
 
 
 class _Trace:
@@ -580,16 +585,18 @@ async def test_variant_effort_rides_responses_body(
         proc = await SweaveEngineHarness().attach(
             "eng_effort", _spec(RESP_MODEL + "+high", tmp_path, tools=[])
         )
-        result = await proc.send(_message("continue"), trace=_Trace())
+        result = await proc.send(_message("continue", EFFORTS), trace=_Trace())
     assert result.success, result.error
     assert HITS[0]["reasoning"] == {"summary": "auto", "effort": "high"}
 
 
 @needs_node
-async def test_variant_none_drops_reasoning_key(
+async def test_variant_not_offered_is_refused_before_the_call(
     stub_url, tmp_path_factory, tmp_path
 ):
-    """`+none` means thinking not requested: no reasoning key at all."""
+    """A name the model does not offer (``none`` is not in its effort
+    values) is refused before any provider call (user ruling
+    2026-11-30; it used to drop the reasoning key silently)."""
     HITS.clear()
     RSCRIPT.clear()
     from sweave.harness.engine import SweaveEngineHarness
@@ -598,9 +605,10 @@ async def test_variant_none_drops_reasoning_key(
         proc = await SweaveEngineHarness().attach(
             "eng_no_think", _spec(RESP_MODEL + "+none", tmp_path, tools=[])
         )
-        result = await proc.send(_message("continue"), trace=_Trace())
-    assert result.success, result.error
-    assert HITS[0]["reasoning"] == "ABSENT"
+        result = await proc.send(_message("continue", EFFORTS), trace=_Trace())
+    assert not result.success
+    assert 'bad:model (variant "none" not offered' in (result.error or "")
+    assert HITS == []
 
 
 @needs_node
@@ -618,14 +626,19 @@ async def test_variant_effort_fallback_strips_and_succeeds(
         proc = await SweaveEngineHarness().attach(
             "eng_effort_fb", _spec(RESP_MODEL + "+bogus-effort", tmp_path, tools=[])
         )
-        result = await proc.send(_message("continue"), trace=_Trace())
+        # The registry lists the value; the gateway still rejects it.
+        listed = [{"type": "effort", "values": ["bogus-effort"]}]
+        result = await proc.send(_message("continue", listed), trace=_Trace())
     assert result.success, result.error
     assert result.output == "RESP OK"
     assert len(HITS) == 2
     assert HITS[0]["reasoning"] == {"summary": "auto", "effort": "bogus-effort"}
     assert HITS[1]["reasoning"] == "ABSENT"
     # Effort strip signal reaches metadata for bucket classification.
-    assert result.metadata.get("variant_stripped") == "effort:bogus-effort"
+    assert result.metadata.get("variant_stripped") == {
+        "variant": "bogus-effort",
+        "fields": ["reasoning"],
+    }
 
 
 @needs_node
@@ -642,7 +655,7 @@ async def test_variant_effort_rides_chat_body(
         proc = await SweaveEngineHarness().attach(
             "eng_effort_chat", _spec(CHAT_MODEL + "+high", tmp_path, tools=[])
         )
-        result = await proc.send(_message("continue"), trace=_Trace())
+        result = await proc.send(_message("continue", EFFORTS), trace=_Trace())
     assert result.success, result.error
     assert HITS[0]["effort"] == "high"
 
@@ -748,7 +761,10 @@ async def test_reasoning_compat_fallback(stub_url, tmp_path_factory, tmp_path):
     )
     # The stripped signal reaches the harness metadata for the
     # two-bucket taxonomy (reasoning-items only here — no variant).
-    assert result.metadata.get("variant_stripped") == "reasoning-items"
+    assert result.metadata.get("variant_stripped") == {
+        "variant": None,
+        "fields": ["reasoning-items"],
+    }
 
 
 @needs_node

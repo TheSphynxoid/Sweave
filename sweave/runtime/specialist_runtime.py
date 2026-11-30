@@ -1629,11 +1629,12 @@ class SpecialistRuntime:
             # carry their remedy; neither is a mystery.
             try:
                 _stripped = (result.metadata or {}).get("variant_stripped")
-                _efforts = [
-                    part.split(":", 1)[1]
-                    for part in str(_stripped or "").split("+")
-                    if part.startswith("effort:")
-                ]
+                # Structured since protocol v6: {variant, fields}.
+                _efforts = (
+                    [_stripped["variant"]]
+                    if isinstance(_stripped, dict) and _stripped.get("variant")
+                    else []
+                )
                 if _stripped and _efforts and used_ref is not None:
                     from sweave.models_variants import effort_variants_for
 

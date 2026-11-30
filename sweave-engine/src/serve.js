@@ -15,7 +15,8 @@ import { providerFetch } from "./http-client.js";
 import { join } from "node:path";
 import { withProviderRetry, providerHttpError, DEFAULT_MAX_RETRIES } from "./retry.js";
 import { SessionStore, newMessageId, capHistory, historyBudgetFor, sanitizeHistory, historyTruncationNote, REASONING_MAX_CHARS, effectiveHistory } from "./sessions.js";
-import { resolveProvider, KNOWN_TOOLS, TOOL_BASELINE, SWEAVE_NATIVE_TOOLS, ENGINE_USER_AGENT, SESSION_HEADER, reasoningEffortFor, shouldStripReasoningFeatures } from "./providers.js";
+import { resolveProvider, KNOWN_TOOLS, TOOL_BASELINE, SWEAVE_NATIVE_TOOLS, ENGINE_USER_AGENT, SESSION_HEADER, shouldStripReasoningFeatures } from "./providers.js";
+import { variantFields, variantGate } from "./variants.js";
 import {
   historyToResponsesInput,
   providerResponsesStream,
@@ -329,6 +330,15 @@ async function runTurn(sessionId, body, res) {
     res.end();
     return;
   }
+  // Variant gate (user ruling 2026-11-30): a name the resolver cannot
+  // expand for this model on this transport is refused before any
+  // provider call — and before ensure(), so no session is minted.
+  const variantProblem = variantGate(model, resolved.flavor);
+  if (variantProblem) {
+    sseEvent(res, { event: "error", code: "bad_request", message: variantProblem, provider: model.provider });
+    res.end();
+    return;
+  }
   // ensure AFTER validation (hygiene 2026-09-20): auth/validation
   // failures used to mint permanent zero-msg sessions (116/358 in
   // the live journal) — a failed turn must not create a session.
@@ -450,8 +460,10 @@ async function runTurn(sessionId, body, res) {
             providerMessagesStream({
               baseURL: resolved.baseURL,
               key: resolved.key,
+              provider: body.model.provider,
               modelId: body.model.model_id,
               modelVariant: body.model.variant,
+              reasoningOptions: body.model.reasoning_options,
               anthropicAuth: resolved.anthropicAuth,
               anthropicApi: resolved.anthropicApi,
               sessionId,
@@ -470,8 +482,10 @@ async function runTurn(sessionId, body, res) {
             providerResponsesStream({
               baseURL: resolved.baseURL,
               key: resolved.key,
+              provider: body.model.provider,
               modelId: body.model.model_id,
               modelVariant: body.model.variant,
+              reasoningOptions: body.model.reasoning_options,
               sessionId,
               input: mappedInput,
               defs: [],
@@ -593,12 +607,17 @@ async function runTurn(sessionId, body, res) {
     // MID-stream stays terminal — loud, session kept, and a user retry
     // continues the same session (the no-rotation backstop).
     const maxRetries = body.max_retries ?? DEFAULT_MAX_RETRIES;
-    // Reasoning-effort request from the model's +variant suffix
-    // (agent parity with the opencode harness). Same strip-and-retry
-    // fallback as the loop's chat transport (serve.js deliberately
-    // duplicates the small shape instead of sharing it — see the
-    // responses branch above on why this branch is not refactored).
-    const ssEffortReq = reasoningEffortFor(body.model.variant);
+    // The variant's request fields (src/variants.js owns their
+    // meaning). Same strip-and-retry fallback as the loop's chat
+    // transport (serve.js deliberately duplicates the small shape
+    // instead of sharing it — see the responses branch above).
+    const ssVf = variantFields({
+      provider: body.model.provider,
+      modelId: body.model.model_id,
+      transport: "chat",
+      variant: body.model.variant,
+      reasoningOptions: body.model.reasoning_options,
+    });
     const ssFetchChat = (withEffort) =>
       providerFetch(`${resolved.baseURL}/chat/completions`, {
         method: "POST",
@@ -616,9 +635,7 @@ async function runTurn(sessionId, body, res) {
             model: body.model.model_id,
             stream: true,
             stream_options: { include_usage: true },
-            ...(withEffort && ssEffortReq && !ssEffortReq.none
-              ? { reasoning_effort: ssEffortReq.effort }
-              : {}),
+            ...(withEffort ? ssVf : {}),
           },
           history,
         ),
@@ -654,8 +671,7 @@ async function runTurn(sessionId, body, res) {
       upstream = await withProviderRetry(() => ssFetchOnce(true), retryOpts);
     } catch (err) {
       if (
-        ssEffortReq &&
-        !ssEffortReq.none &&
+        Object.keys(ssVf).length > 0 &&
         shouldStripReasoningFeatures(err, true)
       ) {
         try {
@@ -665,7 +681,7 @@ async function runTurn(sessionId, body, res) {
           );
         } catch {}
         upstream = await withProviderRetry(() => ssFetchOnce(false), retryOpts);
-        ssStripped = `effort:${ssEffortReq.effort}`;
+        ssStripped = { variant: body.model.variant, fields: Object.keys(ssVf) };
       } else {
         throw err;
       }

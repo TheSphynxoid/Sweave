@@ -269,10 +269,15 @@ def _spec(model: str, tools=None, worktree: Path = Path(".")):
     )
 
 
-def _message(text: str):
+def _message(text: str, reasoning_options=None):
     from sweave.harness.base import Message
 
-    return Message(type="user", content=text, metadata={})
+    metadata = {} if reasoning_options is None else {"reasoning_options": reasoning_options}
+    return Message(type="user", content=text, metadata=metadata)
+
+
+#: A pre-adaptive model's registry facts: a thinking budget control.
+BUDGET = [{"type": "budget_tokens", "min": 1024}]
 
 
 class _Trace:
@@ -453,7 +458,7 @@ async def test_variant_max_sends_budget_on_older_claude(sidecar, stub_url):
     proc = await SweaveEngineHarness().spawn(
         _spec("opencode/claude-3-5-haiku+max")
     )
-    result = await proc.send(_message("hi"), trace=_Trace())
+    result = await proc.send(_message("hi", BUDGET), trace=_Trace())
     assert result.success, result.error
     thinking = HITS[0]["thinking"]
     assert thinking["type"] == "enabled"
@@ -561,7 +566,7 @@ async def test_anthropic_direct_budget_is_snake_case(sidecar, stub_url):
     from sweave.harness.engine import SweaveEngineHarness
 
     proc = await SweaveEngineHarness().spawn(_spec("anthropic/claude-3-5-haiku+max"))
-    result = await proc.send(_message("hi"), trace=_Trace())
+    result = await proc.send(_message("hi", BUDGET), trace=_Trace())
     assert result.success, result.error
     assert HITS[0]["thinking"] == {"type": "enabled", "budget_tokens": 31999}
     assert HITS[0]["output_config"] == "ABSENT"
@@ -606,7 +611,10 @@ async def test_thinking_rejection_strips_and_succeeds(sidecar, stub_url):
     assert HITS[0]["thinking"] == {"type": "adaptive"}
     assert HITS[1]["thinking"] == "ABSENT"
     assert HITS[1]["effort"] == "ABSENT"
-    assert result.metadata.get("variant_stripped") == "effort:high"
+    assert result.metadata.get("variant_stripped") == {
+        "variant": "high",
+        "fields": ["thinking", "effort"],
+    }
 
 
 @needs_node

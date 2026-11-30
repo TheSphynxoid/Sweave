@@ -43,7 +43,8 @@ import {
   toolStateExtra,
 } from "./tools.js";
 import { SWEAVE_TOOL_NAMES, callEnginePermission, callSpendGate, callSweaveTool, sweaveToolsFor } from "./sweave.js";
-import { ENGINE_USER_AGENT, SESSION_HEADER, reasoningEffortFor, shouldStripReasoningFeatures } from "./providers.js";
+import { ENGINE_USER_AGENT, SESSION_HEADER, shouldStripReasoningFeatures } from "./providers.js";
+import { variantFields } from "./variants.js";
 import {
   historyToResponsesInput,
   providerResponsesStream,
@@ -452,7 +453,7 @@ export function needsLoop(body) {
   return false;
 }
 
-async function providerStream({ baseURL, key, provider, modelId, modelVariant, flavor, anthropicAuth, anthropicApi, sessionId, messages, defs, signal, onToken, onReasoning, onToolDelta, maxRetries, logPrefix, idleTimeoutMs }) {
+async function providerStream({ baseURL, key, provider, modelId, modelVariant, reasoningOptions, flavor, anthropicAuth, anthropicApi, sessionId, messages, defs, signal, onToken, onReasoning, onToolDelta, maxRetries, logPrefix, idleTimeoutMs }) {
   // `messages` is flavor-appropriate input (chat messages or Responses
   // input items — the caller maps history for the resolved flavor).
   // Both transports return { text, calls: [{id, name, args}], usage }.
@@ -495,7 +496,7 @@ async function providerStream({ baseURL, key, provider, modelId, modelVariant, f
       }, idleMs);
       if (typeof idleTimer.unref === "function") idleTimer.unref();
     };
-    const shared = { baseURL, key, modelId, modelVariant, sessionId, defs, onToken, onReasoning, onChunk: armIdle, signal: ac.signal };
+    const shared = { baseURL, key, provider, modelId, modelVariant, reasoningOptions, sessionId, defs, onToken, onReasoning, onChunk: armIdle, signal: ac.signal };
     try {
       armIdle();
       if (flavor === "responses") {
@@ -504,7 +505,7 @@ async function providerStream({ baseURL, key, provider, modelId, modelVariant, f
       if (flavor === "messages") {
         return await providerMessagesStream({ ...shared, anthropicAuth, anthropicApi, input: messages });
       }
-      return await providerChatStream({ ...shared, provider, messages });
+      return await providerChatStream({ ...shared, messages });
     } catch (err) {
       if (stalled) {
         // Retryable-shaped on purpose: the abort above is OUR doing, so
@@ -531,13 +532,10 @@ async function providerStream({ baseURL, key, provider, modelId, modelVariant, f
   });
 }
 
-async function providerChatStream({ baseURL, key, provider, modelId, modelVariant, sessionId, messages, defs, signal, onToken, onReasoning, onToolDelta, onChunk }) {
-  // Reasoning-effort request from the model's +variant suffix (agent
-  // parity with the opencode harness). `none` sends nothing (thinking
-  // not requested); otherwise the value rides verbatim as
-  // `reasoning_effort`, with a strip-and-retry fallback below for
-  // gateways that reject it.
-  const effortReq = reasoningEffortFor(modelVariant);
+async function providerChatStream({ baseURL, key, provider, modelId, modelVariant, reasoningOptions, sessionId, messages, defs, signal, onToken, onReasoning, onToolDelta, onChunk }) {
+  // The variant's request fields (src/variants.js owns their meaning),
+  // with a strip-and-retry fallback below for gateways that reject them.
+  const vf = variantFields({ provider, modelId, transport: "chat", variant: modelVariant, reasoningOptions });
   const doFetch = (withEffort) =>
     providerFetch(`${baseURL}/chat/completions`, {
       method: "POST",
@@ -555,9 +553,7 @@ async function providerChatStream({ baseURL, key, provider, modelId, modelVarian
           model: modelId,
           stream: true,
           stream_options: { include_usage: true },
-          ...(withEffort && effortReq && !effortReq.none
-            ? { reasoning_effort: effortReq.effort }
-            : {}),
+          ...(withEffort ? vf : {}),
           ...(defs.length > 0 ? { tools: defs.map((d) => ({ type: "function", function: d })) } : {}),
         },
         messages,
@@ -568,19 +564,19 @@ async function providerChatStream({ baseURL, key, provider, modelId, modelVarian
   // Compat-strip signal for the orchestrator's failure taxonomy
   // (provider-fault vs out-of-sync needs the stripped value).
   let compatStripped = null;
-  if (!resp.ok && resp.status === 400 && effortReq && !effortReq.none) {
+  if (!resp.ok && resp.status === 400 && Object.keys(vf).length > 0) {
     const probe = await resp.text().catch(() => "");
     if (shouldStripReasoningFeatures(
       { status: 400, message: probe, body: probe }, true
     )) {
       try {
         process.stderr.write(
-          `sweave-engine:${sessionId || "unknown"}: reasoning_effort rejected (400); ` +
-            `retrying default-effort once\n`
+          `sweave-engine:${sessionId || "unknown"}: variant fields rejected (400); ` +
+            `retrying without them once\n`
         );
       } catch {}
       resp = await doFetch(false);
-      compatStripped = `effort:${effortReq.effort}`;
+      compatStripped = { variant: modelVariant, fields: Object.keys(vf) };
     } else {
       throw providerHttpError(resp.status, resp.headers, probe.slice(0, 300));
     }
@@ -1170,6 +1166,7 @@ async function runCompaction({ session, store, effective, plan, trigger, focus, 
       provider: model.provider,
       modelId: model.model_id,
       modelVariant: model.variant,
+      reasoningOptions: model.reasoning_options,
       flavor: resolved.flavor,
       anthropicAuth: resolved.anthropicAuth,
       anthropicApi: resolved.anthropicApi,
@@ -1554,6 +1551,7 @@ export async function runLoop(loopCtx) {
       provider: model.provider,
       modelId: model.model_id,
       modelVariant: model.variant,
+      reasoningOptions: model.reasoning_options,
       flavor: resolved.flavor,
       anthropicAuth: resolved.anthropicAuth,
       anthropicApi: resolved.anthropicApi,

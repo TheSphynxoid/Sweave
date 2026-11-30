@@ -728,7 +728,7 @@ async def test_engine_attempt_plain_resume_traces_resumed(
 # ---------------------------------------------------------------------------
 
 
-def _script_with_stripped(stripped: str):
+def _script_with_stripped(stripped: dict):
     from sweave.harness.base import AgentResult
 
     async def script(message, trace):
@@ -763,7 +763,7 @@ async def test_variant_refused_verified_means_drift(monkeypatch, tmp_path: Path)
     re-sync remedy — provider-side drift, not a mystery."""
     seen: list = []
     _advertise(monkeypatch, "opencode-go", "glm-5.3-flash", ["low", "high", "max"])
-    _register_fake(monkeypatch, _script_with_stripped("effort:max"), seen)
+    _register_fake(monkeypatch, _script_with_stripped({"variant": "max", "fields": ["reasoning_effort"]}), seen)
     runtime = _runtime()
     trace = _Trace()
     delegation = _delegation()
@@ -795,7 +795,7 @@ async def test_variant_refused_unverified_names_remedy(monkeypatch, tmp_path: Pa
     advertised list (or custom-confirm) as remedy — knowledge gap,
     same out-of-sync bucket."""
     seen: list = []
-    _register_fake(monkeypatch, _script_with_stripped("effort:bogus"), seen)
+    _register_fake(monkeypatch, _script_with_stripped({"variant": "bogus", "fields": ["reasoning_effort"]}), seen)
     runtime = _runtime()
     trace = _Trace()
     delegation = _delegation()
@@ -851,7 +851,7 @@ async def test_variant_refused_verified_claude(monkeypatch, tmp_path: Path):
     registry-advertised Claude effort traces verified True."""
     seen: list = []
     _advertise(monkeypatch, "opencode", "claude-sonnet-4-6", ["low", "medium", "high"])
-    _register_fake(monkeypatch, _script_with_stripped("effort:high"), seen)
+    _register_fake(monkeypatch, _script_with_stripped({"variant": "high", "fields": ["reasoning_effort"]}), seen)
     runtime = _runtime()
     trace = _Trace()
     out, fallback = await runtime._run_engine_attempt(

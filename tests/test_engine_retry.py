@@ -301,14 +301,19 @@ async def test_variant_effort_sent_and_stripped_on_400(
     proc = await SweaveEngineHarness().attach(
         "eng_retry_effort", _spec(tmp_path, model="openrouter/retry-probe+high")
     )
-    result, _ = await _send(proc)
+    result, _ = await _send(
+        proc, metadata={"reasoning_options": [{"type": "effort", "values": ["high"]}]}
+    )
     assert result.success, result.error
     assert result.output == "recovered"
     assert STUB["hits"] == 2
     assert STUB["bodies"][0].get("reasoning_effort") == "high"
     assert "reasoning_effort" not in STUB["bodies"][1]
     # The stripped effort value reaches the harness metadata.
-    assert result.metadata.get("variant_stripped") == "effort:high"
+    assert result.metadata.get("variant_stripped") == {
+        "variant": "high",
+        "fields": ["reasoning_effort"],
+    }
 
 
 @needs_node

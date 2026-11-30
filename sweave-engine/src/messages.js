@@ -37,7 +37,7 @@ import { ENGINE_USER_AGENT, SESSION_HEADER } from "./providers.js";
 import { sanitizeHistory, capHistory, historyTruncationNote } from "./sessions.js";
 import { providerHttpError } from "./retry.js";
 import { providerFetch } from "./http-client.js";
-import { anthropicUsesModernAdaptiveThinking, anthropicAdaptiveEfforts } from "./variants.js";
+import { variantFields } from "./variants.js";
 
 export const MESSAGES_DEFAULT_MAX_TOKENS = 32000;
 export const MESSAGES_MIN_MAX_TOKENS = 4096;
@@ -50,67 +50,11 @@ export const MESSAGES_MIN_MAX_TOKENS = 4096;
 // and this is opencode's conversion.
 
 /**
- * Convert a `+variant` suffix to Anthropic thinking config for the
- * request body, given the model's id and the request's max_tokens.
- * Returns `{}` (nothing sent) when thinking stays default/off.
- *
- * Rules mirror opencode's variants() for the anthropic transports:
- * - `none`: omitted (default = no extended thinking), except minimax
- *   whose anthropic interface defaults thinking ON → explicit disabled.
- * - `thinking` (minimax toggle): adaptive without an effort value.
- * - adaptive-listed values: `{thinking:{type:"adaptive"[+summarized
- *   on omitted-display models]}, effort}` — effort rides TOP-LEVEL,
- *   exactly as opencode sends it.
- * - high/max on older budget-only models: computed budgetTokens from
- *   OUR max_tokens (opencode uses the model's output limit; ours is
- *   the tighter, always-valid bound: budget < max_tokens holds by
- *   construction, including after max_tokens halving).
- * - anything else: adaptive + verbatim effort (gateway decides; the
- *   thinking strip-retry below protects).
- */
-export function thinkingFor(modelId, variant, maxTokens) {
-  const id = String(modelId || "");
-  const v = variant === undefined || variant === null ? "" : String(variant).trim();
-  const isMinimax = id.toLowerCase().includes("minimax");
-  if (!v || v.toLowerCase() === "none") {
-    if (isMinimax && v) return { thinking: { type: "disabled" } };
-    return {};
-  }
-  if (v.toLowerCase() === "thinking") return { thinking: { type: "adaptive" } };
-  const adaptive = anthropicAdaptiveEfforts(id);
-  if (adaptive && adaptive.includes(v)) {
-    return {
-      thinking: {
-        type: "adaptive",
-        ...(anthropicUsesModernAdaptiveThinking(id)
-          ? { display: "summarized" }
-          : {}),
-      },
-      effort: v,
-    };
-  }
-  if ((v === "high" || v === "max") && Number.isFinite(maxTokens)) {
-    const cap = Math.max(1024, Math.floor(maxTokens) - 1);
-    const budget =
-      v === "high"
-        ? Math.min(16000, Math.floor(cap / 2))
-        : Math.min(31999, cap);
-    return {
-      thinking: { type: "enabled", budgetTokens: Math.max(1024, budget) },
-    };
-  }
-  return {
-    thinking: { type: "adaptive", display: "summarized" },
-    effort: v,
-  };
-}
-
-/**
- * Re-shape thinkingFor's gateway body for Anthropic's own Messages
+ * Re-shape the variant's gateway body (src/variants.js) for Anthropic's own Messages
  * API, which documents effort as `output_config.effort` (a top-level
  * `effort` is an unknown field there) and the legacy budget as
  * `budget_tokens`. Same decisions, different spelling: the mapping
- * from variant to thinking stays in one place (thinkingFor).
+ * from variant to thinking stays in one place (variants.js).
  */
 export function apiThinking(body) {
   const out = {};
@@ -232,8 +176,10 @@ function extractAnthropicError(bodyText) {
 export async function providerMessagesStream({
   baseURL,
   key,
+  provider,
   modelId,
   modelVariant,
+  reasoningOptions,
   sessionId,
   input,
   defs,
@@ -269,7 +215,7 @@ export async function providerMessagesStream({
     // values derive from it, so a halved ceiling keeps
     // budget < max_tokens valid on every attempt.
     const gatewayThinking = withThinking
-      ? thinkingFor(modelId, modelVariant, maxTokens)
+      ? variantFields({ provider, modelId, transport: "messages", variant: modelVariant, reasoningOptions, maxTokens })
       : {};
     const thinking = anthropicApi ? apiThinking(gatewayThinking) : gatewayThinking;
     const sentThinking = Object.keys(thinking).length > 0;
@@ -326,10 +272,12 @@ export async function providerMessagesStream({
         /thinking|effort|signature/i.test(text)
       ) {
         thinkingOn = false;
-        strippedEffort =
-          modelVariant !== undefined && modelVariant !== null
-            ? `effort:${String(modelVariant).trim()}`
-            : "thinking-config";
+        strippedEffort = {
+          variant: modelVariant ?? null,
+          fields: Object.keys(
+            variantFields({ provider, modelId, transport: "messages", variant: modelVariant, reasoningOptions, maxTokens })
+          ),
+        };
         try {
           process.stderr.write(
             `sweave-engine:${sessionId || "unknown"}: thinking config rejected (400); ` +

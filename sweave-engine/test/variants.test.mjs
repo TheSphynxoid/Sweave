@@ -88,3 +88,13 @@ test("a model with no reasoning options offers nothing", () => {
 test("the old verbatim fall-through is gone", () => {
   assert.match(anthropic("claude-opus-4-7", "ultra").refused, /^variant "ultra" not offered/);
 });
+
+test("the run gate refuses an unoffered variant and passes an offered one", async () => {
+  const { variantGate } = await import("../src/variants.js");
+  assert.equal(variantGate({ provider: "p", model_id: "m", variant: "turbo", reasoning_options: LOW_HIGH }, "chat"),
+    'bad:model (variant "turbo" not offered for p/m; offered: high, low)');
+  assert.equal(variantGate({ provider: "p", model_id: "m", variant: "low", reasoning_options: LOW_HIGH }, "chat"), null);
+  assert.equal(variantGate({ provider: "p", model_id: "m" }, "chat"), null);
+  assert.equal(variantGate({ provider: "p", model_id: "m", variant: "high" }, "chat"),
+    'bad:model (variant "high" not offered for p/m; offered: (none))');
+});

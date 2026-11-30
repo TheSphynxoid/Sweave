@@ -610,6 +610,12 @@ class SweaveEngineProcess:
             # R): the model's context window (tokens, registry
             # ``limit.context``) and an optional share override. Absent
             # or invalid = the engine's fixed history constants.
+            # The registry's reasoning facts for the model (protocol v6):
+            # the engine's variant resolver reads them; absent = the
+            # model offers no variants.
+            _ro = message.metadata.get("reasoning_options")
+            if isinstance(_ro, list) and body["model"]:
+                body["model"]["reasoning_options"] = [o for o in _ro if isinstance(o, dict)]
             _limit = message.metadata.get("context_limit")
             if (
                 isinstance(_limit, int | float)
@@ -734,7 +740,7 @@ class SweaveEngineProcess:
             # runtime classifies provider-fault vs out-of-sync from it.
             user_message_id: str | None = None
             session_fresh = False
-            variant_stripped: str | None = None
+            variant_stripped: dict[str, Any] | None = None
             # A compact run legitimately ends with NO token text (the
             # compaction events are the work) — empty output is
             # success when compaction activity was seen (or compact
@@ -969,7 +975,7 @@ class SweaveEngineProcess:
                             if event.get("session_fresh") is True:
                                 session_fresh = True
                             stripped = event.get("variant_stripped")
-                            if isinstance(stripped, str) and stripped:
+                            if isinstance(stripped, dict) and stripped:
                                 variant_stripped = stripped
                             pass
             except ProtocolMismatch:

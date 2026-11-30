@@ -149,3 +149,34 @@ export function resolveVariant({ provider, modelId, transport, variant, reasonin
   const rule = ruleFor({ provider, modelId, transport });
   return { body: rule.expand({ provider, modelId, transport, variant, reasoningOptions, maxTokens }) };
 }
+
+/**
+ * The request fields for a run's variant (`{}` when none is set).
+ * Throws on a name the table cannot expand: the run gate
+ * (variantGate) refuses those before any provider call, so reaching
+ * here with one is a bug, never a request to send.
+ */
+export function variantFields({ provider, modelId, transport, variant, reasoningOptions, maxTokens }) {
+  if (variant === undefined || variant === null || variant === "") return {};
+  const r = resolveVariant({ provider, modelId, transport, variant, reasoningOptions: reasoningOptions || [], maxTokens });
+  if (r.refused) throw new Error(`bad:model (${r.refused})`);
+  return r.body;
+}
+
+/**
+ * The run gate: `bad:model (...)` when the run body's variant is not
+ * offered for its model on `transport`, else null. One check for the
+ * loop and the single-shot path (serve.js runTurn).
+ */
+export function variantGate(model, transport) {
+  if (!model || model.variant === undefined || model.variant === null || model.variant === "") return null;
+  const r = resolveVariant({
+    provider: model.provider,
+    modelId: model.model_id,
+    transport,
+    variant: model.variant,
+    reasoningOptions: Array.isArray(model.reasoning_options) ? model.reasoning_options : [],
+    maxTokens: 32000,
+  });
+  return r.refused ? `bad:model (${r.refused})` : null;
+}

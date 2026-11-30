@@ -11,7 +11,8 @@
 // function_call / function_call_output); unknown item shapes are
 // dropped, never sent.
 
-import { ENGINE_USER_AGENT, SESSION_HEADER, reasoningEffortFor, shouldStripReasoningFeatures } from "./providers.js";
+import { ENGINE_USER_AGENT, SESSION_HEADER, shouldStripReasoningFeatures } from "./providers.js";
+import { variantFields } from "./variants.js";
 import { sanitizeHistory, capHistory, historyTruncationNote } from "./sessions.js";
 import { providerHttpError } from "./retry.js";
 import { providerFetch } from "./http-client.js";
@@ -86,8 +87,10 @@ export function responsesToolDefs(defs) {
 export async function providerResponsesStream({
   baseURL,
   key,
+  provider,
   modelId,
   modelVariant,
+  reasoningOptions,
   sessionId,
   input,
   defs,
@@ -96,16 +99,13 @@ export async function providerResponsesStream({
   onReasoning,
   onChunk,
 }) {
-  // Reasoning-effort request from the model's +variant suffix (agent
-  // parity with the opencode harness, which sends variant natively).
-  // `none` drops the reasoning key (thinking not requested);
-  // otherwise effort rides verbatim next to the summary unlock.
-  const effortReq = reasoningEffortFor(modelVariant);
+  // The variant's request fields (src/variants.js owns their meaning:
+  // `reasoning: {summary, effort}` here). No variant keeps the summary
+  // unlock alone.
+  const vf = variantFields({ provider, modelId, transport: "responses", variant: modelVariant, reasoningOptions });
   const reasoningParam = (strip) => {
     if (strip) return undefined;
-    if (effortReq && effortReq.none) return undefined;
-    if (effortReq) return { summary: "auto", effort: effortReq.effort };
-    return { summary: "auto" };
+    return vf.reasoning || { summary: "auto" };
   };
   const attempt = (clientInput, stripReasoning) =>
     providerResponsesAttempt({
@@ -134,7 +134,7 @@ export async function providerResponsesStream({
     const carriesReasoning =
       Array.isArray(input) &&
       input.some((i) => i && i.type === "reasoning");
-    const sentFeatures = carriesReasoning || Boolean(effortReq && !effortReq.none);
+    const sentFeatures = carriesReasoning || Object.keys(vf).length > 0;
     if (!shouldStripReasoningFeatures(err, sentFeatures)) {
       throw err;
     }
@@ -151,10 +151,10 @@ export async function providerResponsesStream({
     // Name WHAT was stripped for the orchestrator's failure taxonomy
     // (provider-fault vs out-of-sync needs the value, not just the
     // fact): the effort value, the replayed items, or both.
-    const strippedWhat = [];
-    if (effortReq && !effortReq.none) strippedWhat.push(`effort:${effortReq.effort}`);
-    if (carriesReasoning) strippedWhat.push("reasoning-items");
-    out.reasoningCompatStripped = strippedWhat.join("+") || true;
+    out.reasoningCompatStripped = {
+      variant: modelVariant ?? null,
+      fields: [...Object.keys(vf), ...(carriesReasoning ? ["reasoning-items"] : [])],
+    };
     return out;
   }
 }
