@@ -301,6 +301,10 @@ def test_v3_field_set_includes_all_m1_1_plus_m1_6_fields():
             "variant",
             # Build stamp (v19): which Sweave build minted the record.
             "build_stamp",
+            # Review choice (v20): the orchestrator's submit-time
+            # decision on the automatic reviewer + its why.
+            "review_choice",
+            "review_choice_reason",
         }
     actual = set(Delegation.__dataclass_fields__)  # type: ignore[attr-defined]
     assert actual == expected, (
@@ -309,16 +313,18 @@ def test_v3_field_set_includes_all_m1_1_plus_m1_6_fields():
     )
 
 
-def test_schema_version_is_v11():
-    """v19 (build stamp): the current schema is v19 — build_stamp
-    ({backend, commit, dirty}) minted onto every new record.
+def test_schema_version_is_current():
+    """v20 (review choice): the current schema is v20 — review_choice
+    (the orchestrator's submit-time automatic-reviewer decision) +
+    review_choice_reason (its why, required when review_choice is
+    False).
 
     THE one pin of the current schema number: a bump edits this test and
     no other (B5, 2026-11-30 — run4 spent 31 edits renumbering 13 files).
     """
     from sweave.runtime.delegation_store import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 19
+    assert SCHEMA_VERSION == 20
 
 
 def test_no_other_test_pins_the_current_schema_number():
@@ -370,6 +376,59 @@ def test_v15_record_loads_as_v16_with_joined_default():
     d2 = Delegation.from_dict(d.to_dict())
     assert d2.schema_version == SCHEMA_VERSION
     assert d2.joined_in_turn_at is None
+
+
+def test_v19_record_loads_as_v20_with_review_choice_default():
+    """A v19 record (pre review-choice) carries neither field; both
+    default to None — not stated is the old behavior (the reviewer
+    decision comes from coverage exactly as before). This IS the
+    migration test: pre-change record bytes load."""
+    from sweave.runtime.delegation_store import SCHEMA_VERSION
+
+    v19_record = {
+        "schema_version": 19,
+        "delegation_id": "del-v19",
+        "task_id": "t19",
+        "agent": "backend",
+        "model": "",
+        "task": "x",
+        "status": "review",
+        "created_at": "2026-11-01T00:00:00",
+        "updated_at": "2026-11-01T00:00:00",
+        "kind": "task",
+        "build_stamp": {"backend": "0.7.0", "commit": "abc1234", "dirty": False},
+    }
+    d = Delegation.from_dict(v19_record)
+    assert d.schema_version == SCHEMA_VERSION
+    assert d.review_choice is None
+    assert d.review_choice_reason is None
+    # The v19 stamp is NOT re-stamped or altered by the migration.
+    assert d.build_stamp == {"backend": "0.7.0", "commit": "abc1234", "dirty": False}
+    # Round-trips at the current version with the fields present (None).
+    d2 = Delegation.from_dict(d.to_dict())
+    assert d2.schema_version == SCHEMA_VERSION
+    assert d2.review_choice is None
+    assert d2.review_choice_reason is None
+
+
+def test_review_choice_roundtrip():
+    """An explicit choice (with its reason) survives a to_dict/
+    from_dict round trip verbatim — False (with reason), True, and the
+    absent default."""
+    d = Delegation(
+        agent="backend", task="t",
+        review_choice=False,
+        review_choice_reason="cosmetic fix; the human reviews it inline",
+    )
+    assert d.schema_version == SCHEMA_VERSION
+    d2 = Delegation.from_dict(d.to_dict())
+    assert d2.review_choice is False
+    assert d2.review_choice_reason == "cosmetic fix; the human reviews it inline"
+
+    d3 = Delegation(agent="backend", task="t", review_choice=True)
+    d4 = Delegation.from_dict(d3.to_dict())
+    assert d4.review_choice is True
+    assert d4.review_choice_reason is None
 
 
 def test_joined_in_turn_at_roundtrip():

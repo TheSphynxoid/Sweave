@@ -69,6 +69,13 @@ Schema history
   before the stamp existed; a load never re-stamps (the stamp names
   the build that PRODUCED the record — a load-time re-stamp would
   forge it).
+* **v20** (review choice, 2026-12-01 user ruling): adds
+  ``review_choice`` — the orchestrator's submit-time decision on the
+  AUTOMATIC reviewer (``None`` = not stated, reviewed exactly as
+  before; ``True`` = explicit ask; ``False`` = no automatic reviewer,
+  the record still lands in ``review`` for the human to promote) — and
+  ``review_choice_reason`` (the why, required when ``False``, capped
+  at 2000 chars). One writer: the v2 submit path.
 """
 
 from __future__ import annotations
@@ -91,7 +98,7 @@ from sweave.timestamps import parse_stamp, stamp
 logger = logging.getLogger(__name__)
 
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 SCHEMA_VERSION_PREP = 1  # M1.prep records
 SCHEMA_VERSION_V2 = 2  # M1.1 records
 SCHEMA_VERSION_V3 = 3  # M1.6 records
@@ -111,6 +118,7 @@ SCHEMA_VERSION_V16 = 16  # concurrent-tools Step 2 records (joined_in_turn_at)
 SCHEMA_VERSION_V17 = 17  # review packet records (base_commit + reason)
 SCHEMA_VERSION_V18 = 18  # model variants records (variant)
 SCHEMA_VERSION_V19 = 19  # build stamp records (build_stamp)
+SCHEMA_VERSION_V20 = 20  # review-choice records (review_choice + reason)
 
 # Status transitions (closed set; JobRunner enforces them):
 #   queued   -> running
@@ -560,6 +568,22 @@ class Delegation:
     # specialist's self-report.
     base_commit: str | None = None
     reason: str | None = None
+    # Review choice (v20, 2026-12-01 ruling): the orchestrator's
+    # submit-time decision on the AUTOMATIC reviewer for this task.
+    # None = not stated (reviewed exactly as before the option
+    # existed); True = explicit ask (reviewer starts as today);
+    # False = the automatic reviewer is SUPPRESSED — the record still
+    # lands in ``review`` with review_request + bundle and the human
+    # still promotes; only the backstop's auto-start is skipped
+    # (ChatLoop._backstop_review_target, the one spawn site). One
+    # writer: the v2 submit path (TaskSubmitV2 -> JobRunner.submit).
+    # ``review_choice_reason`` carries the why whenever the choice is
+    # explicit (required when False, <= 2000 chars at both entry
+    # points); None when the choice is absent. Absent and None are the
+    # same state here — no sentinel (the v19 build-stamp trap does not
+    # apply: nothing needs to distinguish a load from a mint).
+    review_choice: bool | None = None
+    review_choice_reason: str | None = None
 
     def __post_init__(self) -> None:
         # One spelling on the record: a legacy ``model+variant`` handed
@@ -652,6 +676,8 @@ class Delegation:
             d = _migrate_v17_to_v18(d)
         if schema_version < SCHEMA_VERSION_V19:
             d = _migrate_v18_to_v19(d)
+        if schema_version < SCHEMA_VERSION_V20:
+            d = _migrate_v19_to_v20(d)
         # Always normalise to the current version on the record. The
         # migration step brings the field set up; this stamps the
         # version so the in-memory object matches what a fresh record
@@ -697,6 +723,20 @@ def _migrate_v18_to_v19(d: dict[str, Any]) -> dict[str, Any]:
     to the constructor, so ``__post_init__`` never re-stamps a load.)
     """
     d.setdefault("build_stamp", None)
+    return d
+
+
+def _migrate_v19_to_v20(d: dict[str, Any]) -> dict[str, Any]:
+    """Bring a v19 record forward to the v20 field set (review choice).
+
+    v19 records predate the defer ``review`` choice: neither field
+    exists. Both default to None = not stated — the reviewer decision
+    is made from coverage exactly as before the option shipped.
+    Absent and None are the same state here (nothing distinguishes a
+    load from a mint, so no build-stamp-style sentinel applies).
+    """
+    d.setdefault("review_choice", None)
+    d.setdefault("review_choice_reason", None)
     return d
 
 
