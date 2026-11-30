@@ -2,7 +2,7 @@
 
 Question: where does a selected variant live once it is saved?
 Owner: the record that stores the selection — ``Delegation.variant``
-(schema 18) and the specialist record's JSON model ref. A model value is
+(schema 19) and the specialist record's JSON model ref. A model value is
 never written with a ``+`` (spec §3 anti-goal); a legacy ``+`` string is
 read once through ``sweave.models_ref`` and split.
 """

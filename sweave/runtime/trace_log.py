@@ -181,8 +181,14 @@ class TraceLog:
             # trace; the event vocabulary is free-form orchestrator-side
             # (GOTCHAS.md "Session lifecycle" gotcha 8) and consumers
             # filter by event name (the spend meter folds a fixed set).
-            # The existence check sits under the write lock so two
-            # racing first appends cannot both stamp. The stamp keeps
+            # The existence check sits under THIS INSTANCE's write lock,
+            # so racing first appends on one TraceLog cannot both stamp;
+            # the lock is per-instance and separate instances for the
+            # same delegation path exist (job_runner's runner +
+            # permission-bridge instances, short-lived router instances)
+            # — one writer per delegation is the module contract, not
+            # something this lock enforces across instances. The stamp
+            # keeps
             # the stamp-small rule (version + short sha + flag, no
             # paths); a stamp failure degrades to missing fields — it
             # never loses the caller's event.

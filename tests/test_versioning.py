@@ -55,7 +55,12 @@ def test_version_endpoint_shape():
     from sweave.web.routers.version import version_matrix
 
     body = asyncio.run(version_matrix())
-    assert set(body) >= {"backend", "engine", "web", "engine_protocol", "delegation_schema"}
+    # EXACT set, not a superset: the A6 "nothing sensitive at the top
+    # level" half of the security register row is pinned here — a new
+    # top-level key must be a deliberate, reviewed addition.
+    assert set(body) == {
+        "backend", "engine", "web", "engine_protocol", "delegation_schema", "build",
+    }
 
 
 def test_cli_version_command_registered():
