@@ -37,6 +37,7 @@ import { ENGINE_USER_AGENT, SESSION_HEADER } from "./providers.js";
 import { sanitizeHistory, capHistory, historyTruncationNote } from "./sessions.js";
 import { providerHttpError } from "./retry.js";
 import { providerFetch } from "./http-client.js";
+import { anthropicUsesModernAdaptiveThinking, anthropicAdaptiveEfforts } from "./variants.js";
 
 export const MESSAGES_DEFAULT_MAX_TOKENS = 32000;
 export const MESSAGES_MIN_MAX_TOKENS = 4096;
@@ -47,36 +48,6 @@ export const MESSAGES_MIN_MAX_TOKENS = 4096;
 // names, which is why a verbatim `reasoning_effort` (the chat/responses
 // approach) cannot work here: SOMETHING must convert names to numbers,
 // and this is opencode's conversion.
-
-function anthropicUsesModernAdaptiveThinking(apiId) {
-  if (!String(apiId || "").toLowerCase().includes("claude-")) return false;
-  // Family-first (claude-opus-4.7) and version-first (claude-4.7-opus);
-  // minors capped at two digits so release dates (claude-opus-4-20250514)
-  // never read as versions. Unparseable → modern (opencode default).
-  const version = /claude-(?:[a-z]+-)?(\d+)(?:[.-](\d{1,2}))?(?:[.@-]|$)/i.exec(
-    String(apiId)
-  );
-  if (!version) return true;
-  const major = Number(version[1]);
-  const minor = Number(version[2] ?? 0);
-  return major > 4 || (major === 4 && minor >= 7);
-}
-
-function anthropicAdaptiveEfforts(apiId) {
-  if (anthropicUsesModernAdaptiveThinking(apiId)) {
-    return ["low", "medium", "high", "xhigh", "max"];
-  }
-  const id = String(apiId || "");
-  if (
-    [
-      "opus-4-6", "opus-4.6", "4-6-opus", "4.6-opus",
-      "sonnet-4-6", "sonnet-4.6", "4-6-sonnet", "4.6-sonnet",
-    ].some((v) => id.includes(v))
-  ) {
-    return ["low", "medium", "high", "max"];
-  }
-  return null;
-}
 
 /**
  * Convert a `+variant` suffix to Anthropic thinking config for the
