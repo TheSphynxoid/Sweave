@@ -177,10 +177,11 @@ becomes a variant select fed by the harness's offered list.
 
 ## 7. Open — the user's to decide
 
-**Q1. Protocol.** Meaning of `body.model.variant` changes (a name the
-engine expands, not an effort word passed through) and a sidecar
-endpoint `GET /variants` is added. Bump to protocol v6, or treat both
-as additive under v5?
+**Q1. Protocol — ruled 2026-11-30 (user): bump to v6.** The meaning
+of `body.model.variant` changes (a name the engine expands, not an
+effort word passed through), `model.reasoning_options` and the sidecar
+endpoint `GET /variants` are added. `protocol.py` and `serve.js` move
+to v6 together, as the parity test requires.
 
 **Q2. Unknown names.** Today an unknown name rides through as an
 effort word ("yesterday's unknown value is tomorrow's effort level").
