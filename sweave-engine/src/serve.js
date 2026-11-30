@@ -15,8 +15,8 @@ import { providerFetch } from "./http-client.js";
 import { join } from "node:path";
 import { withProviderRetry, providerHttpError, DEFAULT_MAX_RETRIES } from "./retry.js";
 import { SessionStore, newMessageId, capHistory, historyBudgetFor, sanitizeHistory, historyTruncationNote, REASONING_MAX_CHARS, effectiveHistory } from "./sessions.js";
-import { resolveProvider, KNOWN_TOOLS, TOOL_BASELINE, SWEAVE_NATIVE_TOOLS, ENGINE_USER_AGENT, SESSION_HEADER, shouldStripReasoningFeatures } from "./providers.js";
-import { variantFields, variantGate } from "./variants.js";
+import { resolveProvider, flavorFor, KNOWN_TOOLS, TOOL_BASELINE, SWEAVE_NATIVE_TOOLS, ENGINE_USER_AGENT, SESSION_HEADER, shouldStripReasoningFeatures } from "./providers.js";
+import { variantFields, variantGate, offeredVariants } from "./variants.js";
 import {
   historyToResponsesInput,
   providerResponsesStream,
@@ -30,7 +30,7 @@ import { chatRequestBody, extractReasoningDelta, historyToProviderMessages, need
 // Owner: sweave/engine/protocol.py PROTOCOL_VERSION. This literal is its
 // projection; tests/test_engine_protocol.py asserts they agree. No env
 // override: an engine must not be able to report a version it does not speak.
-const PROTOCOL_VERSION = "5";
+const PROTOCOL_VERSION = "6";
 const VERSION_HEADER = "X-Sweave-Engine-Protocol";
 
 // Sidecar part version (versioning ruling 2026-09-20): read once at
@@ -104,11 +104,21 @@ function validateRun(body) {
   if (!body.model || typeof body.model !== "object") return "bad:model (must be a ModelRef object)";
   if (!body.model.provider) return "bad:model (engine needs a resolved provider)";
   if (!body.model.model_id) return "bad:model (engine needs a model_id)";
-  // The +variant suffix (reasoning effort) rides verbatim to the
-  // transports; it must be a string when present (never an object —
-  // that shape would serialize garbage into the provider body).
+  // The variant is a NAME src/variants.js expands (protocol v6); it
+  // must be a string when present (never an object — that shape would
+  // serialize garbage into the provider body) and never a +suffix.
   if (body.model.variant !== undefined && typeof body.model.variant !== "string") {
     return "bad:model (variant must be a string when present)";
+  }
+  if (typeof body.model.variant === "string" && body.model.variant.includes("+")) {
+    return "bad:model (variant must be a name, not a +suffix)";
+  }
+  if (
+    body.model.reasoning_options !== undefined &&
+    !(Array.isArray(body.model.reasoning_options) &&
+      body.model.reasoning_options.every((o) => o && typeof o === "object" && !Array.isArray(o)))
+  ) {
+    return "bad:model (reasoning_options must be a list of objects when present)";
   }
   if (typeof body.turn_timeout !== "number" || !(body.turn_timeout > 0)) {
     return "bad:turn_timeout (must be > 0 seconds)";
@@ -865,6 +875,34 @@ const server = createServer(async (req, res) => {
         } catch {}
       }
       return;
+    }
+    if (req.method === "POST" && url.pathname === "/variants") {
+      // Which variant names each model offers through this engine
+      // (protocol v6). Read-only, never touches a credential: the
+      // transport comes from flavorFor, the meaning from variants.js.
+      let body;
+      try {
+        body = await readBody(req);
+      } catch (e) {
+        return sendJson(res, 400, { error: "bad_request", reason: String((e && e.message) || e) });
+      }
+      const models = body && body.models;
+      if (!Array.isArray(models) || !models.every((m) => m && typeof m.provider === "string" && typeof m.model_id === "string")) {
+        return sendJson(res, 400, { error: "bad_request", reason: "bad:models (must be a list of {provider, model_id})" });
+      }
+      const variants = {};
+      for (const m of models) {
+        const f = flavorFor(m.provider, m.model_id);
+        variants[`${m.provider}/${m.model_id}`] = f.ok
+          ? offeredVariants({
+              provider: m.provider,
+              modelId: m.model_id,
+              transport: f.flavor,
+              reasoningOptions: Array.isArray(m.reasoning_options) ? m.reasoning_options : [],
+            })
+          : [];
+      }
+      return sendJson(res, 200, { variants });
     }
     if (req.method === "POST" && url.pathname === "/abort") {
       let body;

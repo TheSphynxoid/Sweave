@@ -48,7 +48,7 @@ _BODY = {
 def test_repeat_threshold_is_an_additive_run_field():
     assert "repeat_command_threshold" in RUN_REQUEST_OPTIONAL
     # No protocol bump: required fields unchanged, version still 4.
-    assert PROTOCOL_VERSION == "5"
+    assert PROTOCOL_VERSION == "6"
     assert "permission_map" in RUN_REQUEST_REQUIRED
 
 

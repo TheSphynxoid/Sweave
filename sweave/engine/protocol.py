@@ -30,7 +30,12 @@ from typing import Any
 #: emits ``spend.waiting`` / ``spend.resumed``, and fails a turn with the
 #: :data:`SPEND_ERRORS` codes. A v4 engine would skip the gate silently,
 #: so the version refuses instead.
-PROTOCOL_VERSION = "5"
+#: v6 (2026-11-30, model variants, user ruling): ``model.variant`` is a
+#: NAME the engine's resolver expands (never a ``+`` suffix, never passed
+#: through), ``model.reasoning_options`` carries the registry's facts,
+#: and ``POST /variants`` answers which names each model offers. A v5
+#: engine would send an unknown name verbatim, so the version refuses.
+PROTOCOL_VERSION = "6"
 
 #: Header carrying :data:`PROTOCOL_VERSION` on every protocol message.
 PROTOCOL_VERSION_HEADER = "X-Sweave-Engine-Protocol"
@@ -278,6 +283,16 @@ def validate_run_request(body: dict[str, Any]) -> dict[str, Any]:
     model = body["model"]
     if not isinstance(model, dict):
         raise ValueError("bad:model (must be a ModelRef object)")
+    if "variant" in model:
+        if not isinstance(model["variant"], str):
+            raise ValueError("bad:model (variant must be a string when present)")
+        if "+" in model["variant"]:
+            raise ValueError("bad:model (variant must be a name, not a +suffix)")
+    if "reasoning_options" in model and not (
+        isinstance(model["reasoning_options"], list)
+        and all(isinstance(o, dict) for o in model["reasoning_options"])
+    ):
+        raise ValueError("bad:model (reasoning_options must be a list of objects when present)")
     turn_timeout = body["turn_timeout"]
     if not isinstance(turn_timeout, int | float) or not turn_timeout > 0:
         raise ValueError("bad:turn_timeout (must be > 0 seconds)")

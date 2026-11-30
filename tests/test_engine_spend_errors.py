@@ -30,7 +30,7 @@ def _run_body(**extra):
 def test_protocol_is_v5_and_names_the_spend_codes():
     from sweave.engine.protocol import PROTOCOL_VERSION, SPEND_ERRORS
 
-    assert PROTOCOL_VERSION == "5"
+    assert PROTOCOL_VERSION == "6"
     assert SPEND_ERRORS == SPEND_CODES
 
 
@@ -38,7 +38,7 @@ def test_serve_js_mirrors_the_version():
     js = (Path(__file__).resolve().parents[1] / "sweave-engine" / "src" / "serve.js").read_text(
         encoding="utf-8"
     )
-    assert 'const PROTOCOL_VERSION = "5";' in js
+    assert 'const PROTOCOL_VERSION = "6";' in js
 
 
 def test_v4_engine_is_refused():

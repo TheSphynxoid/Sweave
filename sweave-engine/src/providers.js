@@ -214,9 +214,14 @@ function sweaveStoreKey(provider) {
  * code, never a new event shape. The gate runs before credentials so
  * a keyed-but-unspeakable model still fails at turn start.
  */
-export function resolveProvider(provider, modelId) {
+/**
+ * The wire flavor a model speaks on a provider: `{ ok, flavor }`, or
+ * `{ ok: false, code, reason }` for an unmapped provider or a pending
+ * transport. Never reads a credential. One owner of the
+ * classification: resolveProvider and `POST /variants` both ask it.
+ */
+export function flavorFor(provider, modelId, { telemetry = false } = {}) {
   const spec = TABLE[provider];
-  const baseOverride = process.env[`SWEAVE_ENGINE_BASE_${provider.toUpperCase().replace(/[^A-Z0-9]/gi, "_")}`];
   if (!spec) {
     return {
       ok: false,
@@ -254,7 +259,7 @@ export function resolveProvider(provider, modelId) {
     // still ATTEMPTED (a loud 4xx surfaces anyway), but the attempt
     // is named on stderr so a wrong-flavor guess is diagnosable
     // instead of mysterious.
-    if (!known) {
+    if (!known && telemetry) {
       try {
         process.stderr.write(
           `sweave-engine: model ${JSON.stringify(modelId)} not in the ${provider} flavor table; attempting ${flavor}\n`
@@ -262,6 +267,15 @@ export function resolveProvider(provider, modelId) {
       } catch {}
     }
   }
+  return { ok: true, flavor };
+}
+
+export function resolveProvider(provider, modelId) {
+  const spec = TABLE[provider];
+  const baseOverride = process.env[`SWEAVE_ENGINE_BASE_${provider.toUpperCase().replace(/[^A-Z0-9]/gi, "_")}`];
+  const classified = flavorFor(provider, modelId, { telemetry: true });
+  if (!classified.ok) return classified;
+  const flavor = classified.flavor;
   const baseURL = baseOverride || spec.baseURL;
   const anthropicAuth = spec.anthropicAuth === true;
   const anthropicApi = spec.anthropicApi === true;

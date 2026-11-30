@@ -297,7 +297,7 @@ def test_compact_field_and_compaction_event_are_in_both_vocabularies():
 
     assert "compact" in RUN_REQUEST_OPTIONAL
     assert "compaction" in TRACE_EVENT_NAMES
-    assert PROTOCOL_VERSION == "5"
+    assert PROTOCOL_VERSION == "6"
     # A compact run may omit composed_prompt entirely; a normal run may
     # not (the field stays required without compact).
     ok = _valid_run_body(compact={"focus": "keep decisions"})
@@ -328,3 +328,32 @@ def test_compact_field_and_compaction_event_are_in_both_vocabularies():
     assert re.search(r"bad:compact \(focus must be a string <= 2000 chars when present\)", serve), (
         "serve.js validateRun must refuse an oversized/non-string focus"
     )
+
+
+def test_protocol_v6_variants_are_names_with_registry_facts():
+    """Model variants (user ruling 2026-11-30): v6. ``model.variant`` is
+    a name the engine expands, never a ``+`` suffix; ``reasoning_options``
+    carries the registry's facts for the resolver."""
+    assert PROTOCOL_VERSION == "6"
+    ok = {"provider": "p", "model_id": "m", "variant": "high",
+          "reasoning_options": [{"type": "effort", "values": ["high"]}]}
+    validate_run_request(_valid_run_body(model=ok))
+    with pytest.raises(ValueError, match=r"bad:model \(variant must be a name, not a \+suffix\)"):
+        validate_run_request(_valid_run_body(model={**ok, "variant": "m+high"}))
+    with pytest.raises(ValueError, match=r"bad:model \(variant must be a string when present\)"):
+        validate_run_request(_valid_run_body(model={**ok, "variant": 3}))
+    with pytest.raises(
+        ValueError, match=r"bad:model \(reasoning_options must be a list of objects when present\)"
+    ):
+        validate_run_request(_valid_run_body(model={**ok, "reasoning_options": "effort"}))
+
+
+def test_sidecar_validates_the_same_model_rules():
+    """serve.js validateRun mirrors the two new bad:model messages."""
+    from pathlib import Path
+
+    serve = (Path(__file__).resolve().parents[1] / "sweave-engine" / "src" / "serve.js").read_text(
+        encoding="utf-8"
+    )
+    assert "bad:model (variant must be a name, not a +suffix)" in serve
+    assert "bad:model (reasoning_options must be a list of objects when present)" in serve
