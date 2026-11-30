@@ -244,6 +244,88 @@ async def test_backstop_without_runner_is_silent(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_backstop_skips_a_record_with_review_choice_false(tmp_path: Path):
+    """v20 (2026-12-01 ruling): an explicit ``review: false`` on the
+    submit suppresses the AUTOMATIC reviewer only. The record still
+    sits in ``review`` with its review_request (the human needs the
+    diff material and promotes by hand), but it is NOT uncovered — no
+    reviewer spawns, nothing is claimed, and the skip decision is
+    traceable (``review_skipped`` with the reason, at the enforcement
+    site)."""
+    from sweave.runtime.trace_log import read_trace
+
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    store = await stores.for_project(tmp_path)
+    runner = _StubRunner(store, _manager())
+    chat = _chat_loop(pm, stores, runner, tmp_path)
+    session, chat_rec, impl = await _seed_turn(store, pm)
+    await store.update(
+        impl.delegation_id,
+        review_choice=False,
+        review_choice_reason="cosmetic; the human reviews it inline",
+    )
+
+    await chat._backstop_uncovered_reviews(session.id, chat_rec.delegation_id)
+
+    assert runner.submits == []
+    assert chat._review_backstop_claims == set()
+    skipped = [
+        e for e in read_trace(chat_rec.delegation_id)
+        if e.get("event") == "review_skipped"
+    ]
+    assert len(skipped) == 1
+    assert skipped[0]["target"] == impl.delegation_id
+    assert "cosmetic" in skipped[0]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_child_with_review_choice_false_gets_no_late_reviewer(tmp_path: Path):
+    """The same suppression on the late path (the child settles after
+    its turn already ended): review_entered routes through the SAME
+    guard in _backstop_review_target, so one choice covers both
+    triggers."""
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    store = await stores.for_project(tmp_path)
+    runner = _StubRunner(store, _manager())
+    chat = _chat_loop(pm, stores, runner, tmp_path)
+    _session, _chat_rec, impl = await _seed_ended_turn(store, pm)
+    await store.update(
+        impl.delegation_id,
+        review_choice=False,
+        review_choice_reason="human will review it herself",
+    )
+
+    await chat.review_entered(impl, store)
+
+    assert runner.submits == []
+    assert chat._review_backstop_claims == set()
+
+
+@pytest.mark.asyncio
+async def test_review_choice_true_still_gets_a_reviewer(tmp_path: Path):
+    """None and True both mean 'a reviewer may start' — an explicit ask
+    changes nothing about the backstop."""
+    pm = _project_manager(tmp_path)
+    stores = PerProjectDelegationStores()
+    store = await stores.for_project(tmp_path)
+    runner = _StubRunner(store, _manager())
+    chat = _chat_loop(pm, stores, runner, tmp_path)
+    session, chat_rec, impl = await _seed_turn(store, pm)
+    await store.update(
+        impl.delegation_id,
+        review_choice=True,
+        review_choice_reason="security-sensitive area",
+    )
+
+    await chat._backstop_uncovered_reviews(session.id, chat_rec.delegation_id)
+
+    assert len(runner.submits) == 1
+    assert runner.submits[0]["agent"] == "reviewer"
+
+
+@pytest.mark.asyncio
 async def test_backstop_skips_a_stopped_turn(tmp_path: Path):
     """B2 dogfood run 2026-11-23: a Stop that raced the turn's own
     failure routed through the Stop-race gate, which RETURNS the

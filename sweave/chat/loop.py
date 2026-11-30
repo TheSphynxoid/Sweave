@@ -3526,6 +3526,28 @@ class ChatLoop:
         ):
             return
         target_id = target.delegation_id
+        # Review choice (v20, 2026-12-01 ruling): an explicit
+        # ``review: false`` on the submit suppresses the AUTOMATIC
+        # reviewer only. The record still landed in ``review`` (the
+        # settle path attached review_request + bundle and set
+        # needs_attention — the human needs the diff material to judge
+        # an unreviewed skip), so the human promotes by hand; this
+        # guard takes the task out of the backstop's "uncovered" set
+        # instead. Both triggers (turn end via
+        # _backstop_uncovered_reviews, review entry via review_entered)
+        # come through here, so ONE guard covers every automatic
+        # reviewer start; choice None/True behave exactly as before.
+        choice = getattr(target, "review_choice", None)
+        if choice is False:
+            skip_reason = getattr(target, "review_choice_reason", None) or ""
+            try:
+                TraceLog(turn_id).append(
+                    "review_skipped",
+                    {"target": target_id, "reason": skip_reason[:200]},
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return
         if target_id in self._review_backstop_claims:
             return
         if self._review_target_covered(store, target):
