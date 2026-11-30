@@ -2,12 +2,16 @@
 
 A stdio MCP server that exposes tools to the opencode sessions:
 
-* ``defer(target, task, reason?, estimate?)`` -- hand work to a named specialist
-  via ``POST /api/v2/tasks`` (parent_task_id = caller's delegation;
+* ``defer(target, task, reason?, estimate?, blocking?, review?,
+  review_reason?)`` -- hand work to a named specialist via
+  ``POST /api/v2/tasks`` (parent_task_id = caller's delegation;
   agent = target). The submit path runs DelegationManager.validate
   (depth / loop / budget) and the per-specialist ServeRunner; the
   MCP server is a thin client of the existing JobRunner pipeline.
   ``estimate`` is the M2.0 record-only ``{tokens, seconds}`` object.
+  ``review``/``review_reason`` is the orchestrator's submit-time
+  choice on the automatic reviewer (false = none; still lands in
+  review for the human).
 
 * ``list_specialists()`` -- return the resolved specialist names with
   a one-line description (no secrets). Helps the orchestrator pick
@@ -289,6 +293,21 @@ async def _defer(ctx: Any, params: types.CallToolRequestParams) -> types.CallToo
       omitted elsewhere defaults to False.
       Must be a bool when present (else a ``rejected:`` line, same
       discipline as the estimate non-dict guard).
+    * ``review`` (bool, optional, v20 2026-12-01): the orchestrator's
+      explicit choice on the AUTOMATIC reviewer. Omitted = reviewed
+      exactly as today. True = explicit ask (a reviewer may start as
+      today). False = no automatic reviewer for this child: it still
+      lands in ``review`` (needs_attention + the promote card stay —
+      the human sees the diff material and promotes); only the
+      backstop's reviewer auto-start is suppressed. Must be a bool
+      when present (else a ``rejected:`` line).
+    * ``review_reason`` (str, optional): required and non-empty when
+      ``review`` is False (a skip without a reason is rejected:
+      ``'review_reason' is required when review is false`` — fix the
+      call and retry); refused without an explicit ``review`` (the
+      delegator's rationale already has ``reason``). Capped at 2000
+      chars (the report_back summary bound — an LLM-supplied string
+      persisted on the record).
 
     Returns plain text:
     * success: "queued: <delegation_id> (target=<target>, depth=<n>)"
@@ -303,6 +322,8 @@ async def _defer(ctx: Any, params: types.CallToolRequestParams) -> types.CallToo
     caller_delegation_id = args.get("caller_delegation_id")
     estimate = args.get("estimate")
     blocking = args.get("blocking")
+    review = args.get("review")
+    review_reason = args.get("review_reason")
 
     if not isinstance(target, str) or not target.strip():
         return _result_text("rejected: 'target' is required and must be a non-empty string", is_error=True)
@@ -331,6 +352,41 @@ async def _defer(ctx: Any, params: types.CallToolRequestParams) -> types.CallToo
             "by default)",
             is_error=True,
         )
+    if review is not None and not isinstance(review, bool):
+        return _result_text(
+            "rejected: 'review' must be a boolean when present "
+            "(true = reviewer starts as today, false = no automatic "
+            "reviewer; omitted = reviewed as today)",
+            is_error=True,
+        )
+    if review_reason is not None and not isinstance(review_reason, str):
+        return _result_text(
+            "rejected: 'review_reason' must be a string when present",
+            is_error=True,
+        )
+    if review_reason is not None and review is None:
+        return _result_text(
+            "rejected: 'review_reason' is only valid when 'review' is "
+            "stated (pass review: true or review: false)",
+            is_error=True,
+        )
+    if review is False and not (review_reason and review_reason.strip()):
+        # A skip without a why is refused at the boundary — the
+        # orchestrator fixes the call and retries (malformed-call
+        # remedy class).
+        return _result_text(
+            "rejected: 'review_reason' is required when review is false",
+            is_error=True,
+        )
+    if review_reason is not None and len(review_reason) > 2000:
+        # Same bound as report_back's summary (the v2 route pins it as
+        # REVIEW_REASON_MAX_CHARS): the reason is an LLM-supplied
+        # string persisted on the record, so both entry points cap it.
+        return _result_text(
+            "rejected: 'review_reason' must be at most 2000 characters "
+            "when present",
+            is_error=True,
+        )
 
     body: dict[str, Any] = {
         "task": task,
@@ -343,6 +399,10 @@ async def _defer(ctx: Any, params: types.CallToolRequestParams) -> types.CallToo
         body["estimate"] = estimate
     if blocking is not None:
         body["blocking"] = blocking
+    if review is not None:
+        body["review"] = review
+        if review_reason is not None:
+            body["review_reason"] = review_reason
 
     token = _token_from_env_or_file()
     try:
@@ -753,7 +813,10 @@ async def _list_tools_handler(
                     "a follow-up turn synthesizes blocking children) "
                     "or `rejected: <reason>` (specialist busy / depth / "
                     "budget — end your turn and follow up, or pick "
-                    "another target)."
+                    "another target). Optional `review`: false skips "
+                    "the automatic reviewer for the child (it still "
+                    "lands in review for the human to promote) and "
+                    "requires `review_reason`."
                 ),
                 inputSchema={
                     "type": "object",
@@ -778,6 +841,25 @@ async def _list_tools_handler(
                                 "True = your turn waits for it and "
                                 "synthesizes the result; false = "
                                 "fire-and-forget to Children."
+                            ),
+                        },
+                        "review": {
+                            "type": "boolean",
+                            "description": (
+                                "Review choice. true = a reviewer may "
+                                "start as today; false = no automatic "
+                                "reviewer (the task still lands in "
+                                "review for the human to promote) — "
+                                "requires review_reason. Omitted = "
+                                "reviewed as today."
+                            ),
+                        },
+                        "review_reason": {
+                            "type": "string",
+                            "description": (
+                                "Why the reviewer is skipped (required "
+                                "when review is false, at most 2000 "
+                                "chars)."
                             ),
                         },
                     },

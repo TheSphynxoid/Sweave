@@ -43,6 +43,17 @@ while the opencode path returns `queued:` + a synthesis turn.
 the result is in your tool result (`done:`/`failed:`) or the engine
 re-invokes you with it (`queued:`/`timeout:`).
 
+**Review choice (optional).** `defer` takes `review: true|false` — your
+explicit choice on the automatic reviewer. Omitted = reviewed as today.
+`review: false` = no automatic reviewer for that child: it still lands
+in `review` for the human to promote (the promote card and
+`needs_attention` are unchanged), so you skip the reviewer, not the
+review. A skip REQUIRES a non-empty `review_reason` (at most 2000
+chars) — a skip without one is rejected, fix the call and retry.
+`review_reason` without an explicit `review` is also rejected (the
+delegator's rationale already has `reason`). `review: true` needs no
+reason.
+
 For every `queued:` path the synthesis wait is bounded by the turn
 timeout. If a joined child is still unsettled at the deadline, the
 synthesis says so ("Join coverage PARTIAL") — don't treat the missing
@@ -109,7 +120,7 @@ Every failure names a cause. Three remedy classes:
 | `rejected: no delegation identity on this turn (runtime wiring — end your turn and report it; do not invent an id)` | **harness fault — do not retry**; never invent an id; end your turn and report it |
 | `rejected: specialist busy …` | the specialist has an unsettled child on this chain — end your turn; **its result arrives in a follow-up turn**, or pick a different target |
 | `rejected: depth …` / `rejected: chain budget exceeded …` | chain cap hit — wrap up the chain or let a child settle, then **fix the call and retry** |
-| `rejected: '<field>' is required …`, `rejected: 'estimate' must be an object …`, `rejected: 'blocking' must be a boolean …`, `rejected: at most 5 questions per ask_human call …`, `rejected: unknown sweave tool: <name>`, `rejected: only the orchestrator can …` | malformed call — **fix the call and retry** |
+| `rejected: '<field>' is required …`, `rejected: 'estimate' must be an object …`, `rejected: 'blocking' must be a boolean …`, `rejected: 'review' must be a boolean …`, `rejected: 'review_reason' is required when review is false` / `only valid when 'review' is stated` / `must be at most 2000 characters …`, `rejected: at most 5 questions per ask_human call …`, `rejected: unknown sweave tool: <name>`, `rejected: only the orchestrator can …` | malformed call — **fix the call and retry** |
 | `error: <message>` | transport/server failure — **harness fault, do not retry** blindly; report the message and end your turn |
 | a child `failed:` with `spend_halted` (global spending limit reached), `spend_stopped` (the human stopped the run at its per-run limit), `spend_unpriced` (a limit is armed but the model's spend cannot be counted) or `spend_gate_unreachable` (no spend verdict, no call was made) | a **spending limit**, not a fault in the work — **do not re-defer** (every model call is refused until the human acts); tell the human which limit stopped it and end your turn |
 

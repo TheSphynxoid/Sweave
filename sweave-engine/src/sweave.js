@@ -102,7 +102,7 @@ export const SWEAVE_TOOL_DEFS = [
   {
     name: "defer",
     description:
-      "Hand implementation work to a specialist. Keyed on what the call returns: `done:`/`failed:` = the child's result is in hand (blocking true resolved the join) — continue; `queued:` = accepted, end your turn and the follow-up turn delivers it; `timeout:` = still running, it lands in the Children lane — do not re-defer. Never poll (re-deferring or re-reading delegation state files).",
+      "Hand implementation work to a specialist. Keyed on what the call returns: `done:`/`failed:` = the child's result is in hand (blocking true resolved the join) — continue; `queued:` = accepted, end your turn and the follow-up turn delivers it; `timeout:` = still running, it lands in the Children lane — do not re-defer. Never poll (re-deferring or re-reading delegation state files). Optional `review`: false skips the automatic reviewer for the child (it still lands in review for the human to promote) and requires `review_reason`.",
     parameters: {
       type: "object",
       properties: {
@@ -114,6 +114,16 @@ export const SWEAVE_TOOL_DEFS = [
           type: "boolean",
           description:
             "true = joins this turn: if `defer` returns `done:`/`failed:` the result is in hand, continue; if it returns `queued:` end your turn and the follow-up turn delivers it. false = fire-and-forget into the Children lane (always `queued:`). Never poll (re-deferring or re-reading delegation state files).",
+        },
+        review: {
+          type: "boolean",
+          description:
+            "Review choice. true = a reviewer may start as today; false = no automatic reviewer (the task still lands in review for the human to promote) — requires review_reason. Omitted = reviewed as today.",
+        },
+        review_reason: {
+          type: "string",
+          description:
+            "Why the reviewer is skipped (required when review is false, at most 2000 chars).",
         },
       },
       required: ["target", "task"],
@@ -407,10 +417,47 @@ export async function callDefer(args, runCtx) {
       text: "rejected: 'blocking' must be a boolean when present (true = join the synthesis wait-set, false/absent = fire-and-forget)",
     };
   }
+  // Review choice (v20, 2026-12-01): the strings below are IDENTICAL
+  // to the MCP server's (_defer in sweave/mcp/__init__.py) — contract
+  // parity, the ask_human batch discipline.
+  if (a.review !== undefined && typeof a.review !== "boolean") {
+    return {
+      ok: false,
+      text: "rejected: 'review' must be a boolean when present (true = reviewer starts as today, false = no automatic reviewer; omitted = reviewed as today)",
+    };
+  }
+  if (a.review_reason !== undefined && typeof a.review_reason !== "string") {
+    return {
+      ok: false,
+      text: "rejected: 'review_reason' must be a string when present",
+    };
+  }
+  if (a.review_reason !== undefined && a.review === undefined) {
+    return {
+      ok: false,
+      text: "rejected: 'review_reason' is only valid when 'review' is stated (pass review: true or review: false)",
+    };
+  }
+  if (a.review === false && !(a.review_reason && a.review_reason.trim())) {
+    return {
+      ok: false,
+      text: "rejected: 'review_reason' is required when review is false",
+    };
+  }
+  if (a.review_reason !== undefined && a.review_reason.length > 2000) {
+    return {
+      ok: false,
+      text: "rejected: 'review_reason' must be at most 2000 characters when present",
+    };
+  }
   const body = { task, agent: target, parent_task_id: caller };
   if (a.reason) body.reason = a.reason;
   if (a.estimate !== undefined) body.estimate = a.estimate;
   if (a.blocking !== undefined) body.blocking = a.blocking;
+  if (a.review !== undefined) {
+    body.review = a.review;
+    if (a.review_reason !== undefined) body.review_reason = a.review_reason;
+  }
   let childId = "?";
   try {
     const data = await post("/api/v2/tasks", body, runCtx.signal);

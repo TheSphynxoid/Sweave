@@ -140,6 +140,207 @@ def test_defer_schema_advertises_blocking(monkeypatch):
     defer = next(t for t in result.tools if t.name == "defer")
     assert "blocking" in defer.input_schema["properties"]
     assert defer.input_schema["required"] == ["target", "task", "caller_delegation_id"]
+    # Review choice (v20): both slots advertised.
+    assert "review" in defer.input_schema["properties"]
+    assert "review_reason" in defer.input_schema["properties"]
+
+
+@pytest.mark.asyncio
+async def test_defer_passes_review_false_with_reason(monkeypatch):
+    """review: false + a reason posts both onto the submit body; the
+    tool result is still the plain `queued:` line (the settle path is
+    unchanged by the choice)."""
+    captured: list[tuple[str, dict]] = []
+
+    async def fake_post(path: str, body: dict, token: str) -> dict:
+        captured.append((path, body))
+        return {"delegation_id": "del-r1", "status": "queued"}
+
+    monkeypatch.setattr("sweave.mcp._http_post", fake_post)
+
+    from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
+
+    req = CallToolRequestParams(
+        name="defer",
+        arguments={
+            "target": "backend",
+            "task": "do it",
+            "caller_delegation_id": "del-parent",
+            "review": False,
+            "review_reason": "cosmetic; the human reviews it inline",
+        },
+    )
+    result = await _defer(ctx=None, params=req)
+    assert result.is_error is False
+    assert "queued: del-r1" in result.content[0].text
+    assert captured[0][1]["review"] is False
+    assert captured[0][1]["review_reason"] == "cosmetic; the human reviews it inline"
+
+
+@pytest.mark.asyncio
+async def test_defer_review_true_without_reason_is_fine(monkeypatch):
+    """An explicit ask posts review: true and no reason slot."""
+    captured: list[tuple[str, dict]] = []
+
+    async def fake_post(path: str, body: dict, token: str) -> dict:
+        captured.append((path, body))
+        return {"delegation_id": "del-r2", "status": "queued"}
+
+    monkeypatch.setattr("sweave.mcp._http_post", fake_post)
+
+    from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
+
+    req = CallToolRequestParams(
+        name="defer",
+        arguments={
+            "target": "backend",
+            "task": "do it",
+            "caller_delegation_id": "del-parent",
+            "review": True,
+        },
+    )
+    result = await _defer(ctx=None, params=req)
+    assert result.is_error is False
+    assert captured[0][1]["review"] is True
+    assert "review_reason" not in captured[0][1]
+
+
+@pytest.mark.asyncio
+async def test_defer_rejects_skip_without_reason():
+    """A skip without a why is refused at the boundary with the locked
+    string (malformed-call remedy: fix the call and retry)."""
+    from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
+
+    req = CallToolRequestParams(
+        name="defer",
+        arguments={
+            "target": "backend",
+            "task": "do it",
+            "caller_delegation_id": "del-parent",
+            "review": False,
+        },
+    )
+    result = await _defer(ctx=None, params=req)
+    assert result.is_error is True
+    text = result.content[0].text
+    assert text == "rejected: 'review_reason' is required when review is false"
+
+
+@pytest.mark.asyncio
+async def test_defer_rejects_review_reason_without_review():
+    """The reason only accompanies an explicit choice (one referent per
+    word — the delegator's rationale already has ``reason``)."""
+    from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
+
+    req = CallToolRequestParams(
+        name="defer",
+        arguments={
+            "target": "backend",
+            "task": "do it",
+            "caller_delegation_id": "del-parent",
+            "review_reason": "why",
+        },
+    )
+    result = await _defer(ctx=None, params=req)
+    assert result.is_error is True
+    text = result.content[0].text
+    assert "rejected:" in text
+    assert "only valid when 'review' is stated" in text
+
+
+@pytest.mark.asyncio
+async def test_defer_rejects_nonbool_review_and_bad_reason_type():
+    """Non-bool review and non-string reason are malformed calls."""
+    from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
+
+    req = CallToolRequestParams(
+        name="defer",
+        arguments={
+            "target": "backend",
+            "task": "do it",
+            "caller_delegation_id": "del-parent",
+            "review": "yes please",
+        },
+    )
+    result = await _defer(ctx=None, params=req)
+    assert result.is_error is True
+    text = result.content[0].text
+    assert text.startswith("rejected: 'review' must be a boolean")
+
+    req2 = CallToolRequestParams(
+        name="defer",
+        arguments={
+            "target": "backend",
+            "task": "do it",
+            "caller_delegation_id": "del-parent",
+            "review": True,
+            "review_reason": 42,
+        },
+    )
+    result2 = await _defer(ctx=None, params=req2)
+    assert result2.is_error is True
+    assert (
+        result2.content[0].text
+        == "rejected: 'review_reason' must be a string when present"
+    )
+
+
+@pytest.mark.asyncio
+async def test_defer_caps_review_reason_at_2000_chars(monkeypatch):
+    """Same bound as report_back's summary: the reason is an
+    LLM-supplied string persisted on the record."""
+    from mcp.types import CallToolRequestParams
+
+    from sweave.mcp import _defer
+
+    req = CallToolRequestParams(
+        name="defer",
+        arguments={
+            "target": "backend",
+            "task": "do it",
+            "caller_delegation_id": "del-parent",
+            "review": False,
+            "review_reason": "x" * 2001,
+        },
+    )
+    result = await _defer(ctx=None, params=req)
+    assert result.is_error is True
+    assert (
+        result.content[0].text
+        == "rejected: 'review_reason' must be at most 2000 characters "
+        "when present"
+    )
+
+    captured: list[tuple[str, dict]] = []
+
+    async def fake_post(path: str, body: dict, token: str) -> dict:
+        captured.append((path, body))
+        return {"delegation_id": "del-r3", "status": "queued"}
+
+    monkeypatch.setattr("sweave.mcp._http_post", fake_post)
+    req2 = CallToolRequestParams(
+        name="defer",
+        arguments={
+            "target": "backend",
+            "task": "do it",
+            "caller_delegation_id": "del-parent",
+            "review": False,
+            "review_reason": "x" * 2000,
+        },
+    )
+    result2 = await _defer(ctx=None, params=req2)
+    assert result2.is_error is False
+    assert captured[0][1]["review_reason"] == "x" * 2000
 
 
 @pytest.mark.asyncio
