@@ -173,9 +173,9 @@ becomes a variant select fed by the harness's offered list.
   is refused at save time with the offered list in the message.
 - Engine: a name its resolver cannot expand → `bad:model (variant
   "<v>" not offered for <provider>/<model>; offered: …)`, before any
-  provider call. (Subject to §7 Q2.)
+  provider call.
 
-## 7. Open — the user's to decide
+## 7. Rulings (were open)
 
 **Q1. Protocol — ruled 2026-11-30 (user): bump to v6.** The meaning
 of `body.model.variant` changes (a name the engine expands, not an
@@ -183,11 +183,12 @@ effort word passed through), `model.reasoning_options` and the sidecar
 endpoint `GET /variants` are added. `protocol.py` and `serve.js` move
 to v6 together, as the parity test requires.
 
-**Q2. Unknown names.** Today an unknown name rides through as an
-effort word ("yesterday's unknown value is tomorrow's effort level").
-Under this design: refuse before the call (proposed — no silent
-no-op, refuse rather than repair), or keep a pass-through rule as the
-table's last entry?
+**Q2. Unknown names — ruled 2026-11-30 (user): refuse.** A name the
+harness does not offer for the model is refused at save time by the
+backend and before any provider call by the engine, each with the
+offered list in the message. The old pass-through ("yesterday's
+unknown value is tomorrow's effort level") is removed; a new provider
+value becomes usable by adding it to the rule table.
 
 ## 8. Left to the builder
 
@@ -208,6 +209,6 @@ table's last entry?
 - Migration touches every stored model value; the parse test suite is
   the guard, and an unparseable legacy value loads as a bare model id
   with a logged warning, never a crash.
-- Refusing unknown names (Q2) may break a custom name someone relies
+- Refusing unknown names (Q2, ruled) may break a custom name someone relies
   on (`+thinking` on a custom provider); the refusal message names the
   offered set so the fix is one edit.
