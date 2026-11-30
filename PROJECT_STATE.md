@@ -48,6 +48,17 @@ Behaviour to know: the engine's list appears only after its sidecar
 starts (first engine turn); the global default stays bare (no default
 variant). Spec/plan: `docs/superpowers/specs|plans/2026-11-30-model-variants*`.
 
+### B5 prep — done 2026-11-30 (engine 0.7.0)
+Three cuts for the specialist/reviewer cost run4 measured (hardening
+plan B5 item 1): tests compare against `SCHEMA_VERSION` instead of its
+number (one pin in `tests/test_delegation_store.py`, plus a guard), so a
+schema bump no longer touches a dozen test files; the engine's `edit`
+takes `edits: [{oldString, newString, replaceAll?}]` — several
+replacements in one file, applied in order, all or nothing, one
+permission check on `filePath`; the review brief and the seed reviewer
+prompt say: covering tests first, full suite at most once, parallel.
+Next: run5 builds the review policy (B5 item 2).
+
 ### Build stamp — done 2026-11-30 (backend 0.7.0)
 Every measured run now says which Sweave build produced it:
 `sweave.version.process_build_stamp` (backend version + short commit +

@@ -331,6 +331,11 @@ the new watcher.
      (several replacements in one file, all-or-nothing); the reviewer
      runs the tests the change touches, then the full suite once with
      `-n auto`.
+     *Done 2026-11-30:* `a076bc0` (tests compare against
+     `SCHEMA_VERSION`; a guard test flags a literal of the current
+     number), `cd03a85` (`edit` takes `edits: [...]`, 9 engine tests),
+     and the reviewer brief + seed reviewer prompt (targeted tests
+     first, full suite at most once, parallel; 2 tests pin the text).
   2. **Run5's brief — review policy:** `defer` gains a review request
      (the orchestrator decides before the work starts); the runtime
      starts the review when asked, or when a **backstop** fires on the
