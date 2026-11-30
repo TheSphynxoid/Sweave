@@ -163,3 +163,149 @@ async def test_submit_stores_blocking(tmp_path: Path):
     # Default path still False.
     d2 = await runner.submit(agent="backend", task="t2", project_name="p")
     assert d2.blocking is False
+
+
+# ---------------------------------------------------------------------------
+# Review choice (v20, 2026-12-01 ruling): the orchestrator's submit-time
+# decision on the automatic reviewer.
+# ---------------------------------------------------------------------------
+
+
+def test_review_choice_pair_validation():
+    """The pair validator: omitted = unchanged behavior; False REQUIRES
+    a non-empty reason (the plan's locked string); the reason alone is
+    refused (one referent per word — the delegator's rationale already
+    has ``reason``); a too-long reason is refused; True accepts (and
+    keeps) an optional reason."""
+    from fastapi import HTTPException
+
+    from sweave.web.routers.delegations import _validate_review_choice
+
+    # Omitted pair = the default (reviewed as today).
+    assert _validate_review_choice(None, None) == (None, None)
+    # Explicit True, no reason — fine, reason stays None.
+    assert _validate_review_choice(True, None) == (True, None)
+    # Explicit True with a reason — kept (the reason rides the choice).
+    assert _validate_review_choice(True, "because") == (True, "because")
+    # Explicit False requires a non-empty reason (whitespace counts as
+    # empty).
+    assert _validate_review_choice(False, "trivial; human reviews it") == (
+        False,
+        "trivial; human reviews it",
+    )
+    for missing in (None, "", "   "):
+        try:
+            _validate_review_choice(False, missing)
+        except HTTPException as e:
+            assert e.status_code == 400
+            assert "'review_reason' is required when review is false" in str(
+                e.detail
+            )
+        else:  # pragma: no cover
+            raise AssertionError("expected HTTP 400 for a reason-less skip")
+    # The reason only accompanies an explicit choice.
+    try:
+        _validate_review_choice(None, "orphan reason")
+    except HTTPException as e:
+        assert e.status_code == 400
+        assert "only valid when 'review' is stated" in str(e.detail)
+    else:  # pragma: no cover
+        raise AssertionError("expected HTTP 400 for an orphan review_reason")
+    # Cap: same bound as report_back's summary (LLM-supplied string
+    # persisted on a record).
+    try:
+        _validate_review_choice(False, "x" * 2001)
+    except HTTPException as e:
+        assert e.status_code == 400
+        assert "at most 2000" in str(e.detail)
+    else:  # pragma: no cover
+        raise AssertionError("expected HTTP 400 for an over-cap reason")
+    assert _validate_review_choice(False, "x" * 2000) == (False, "x" * 2000)
+
+
+def test_api_review_choice_route(client: TestClient):
+    """POST /api/v2/tasks validates the pair and persists it on the
+    record. Fail fast at submit: a malformed pair is a 400, never a
+    mystery default three layers down (harness-override discipline)."""
+    # A skip with a reason lands on the record (still status queued —
+    # the settle path is untouched by the choice).
+    r = client.post(
+        "/api/v2/tasks",
+        json={
+            "task": "x",
+            "agent": "backend",
+            "review": False,
+            "review_reason": "cosmetic; the human reviews it inline",
+        },
+    )
+    assert r.status_code == 200, r.text
+    did = r.json()["delegation_id"]
+    rec = client.get(f"/api/delegations/{did}").json()
+    assert rec["review_choice"] is False
+    assert rec["review_choice_reason"] == "cosmetic; the human reviews it inline"
+
+    # A skip without a reason: 400 with the locked string.
+    r = client.post(
+        "/api/v2/tasks",
+        json={"task": "x", "agent": "backend", "review": False},
+    )
+    assert r.status_code == 400
+    assert "'review_reason' is required when review is false" in r.text
+
+    # The reason without a choice: 400 (one referent per word).
+    r = client.post(
+        "/api/v2/tasks",
+        json={"task": "x", "agent": "backend", "review_reason": "why"},
+    )
+    assert r.status_code == 400
+    assert "only valid when 'review' is stated" in r.text
+
+    # Over-cap reason: 400.
+    r = client.post(
+        "/api/v2/tasks",
+        json={
+            "task": "x",
+            "agent": "backend",
+            "review": False,
+            "review_reason": "x" * 2001,
+        },
+    )
+    assert r.status_code == 400
+    assert "at most 2000" in r.text
+
+    # Omitted choice: the record carries None (reviewed as today).
+    r = client.post("/api/v2/tasks", json={"task": "x", "agent": "backend"})
+    assert r.status_code == 200, r.text
+    rec = client.get(f"/api/delegations/{r.json()['delegation_id']}").json()
+    assert rec["review_choice"] is None
+    assert rec["review_choice_reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_submit_stores_review_choice(tmp_path: Path):
+    """JobRunner.submit persists the pair on the record; the default is
+    the unchanged behavior (None/None)."""
+    from sweave.runtime.delegation_store import PerProjectDelegationStores
+    from sweave.runtime.job_runner import JobRunner
+    from sweave.tools import DelegateTaskTool
+
+    project_dir = tmp_path / "proj"
+    project_dir.mkdir()
+    stores = PerProjectDelegationStores()
+    runner = JobRunner(
+        delegate_tool=DelegateTaskTool.__new__(DelegateTaskTool),
+        delegation_stores=stores,
+    )
+    d = await runner.submit(
+        agent="backend",
+        task="t",
+        project_name="p",
+        review_choice=False,
+        review_choice_reason="cosmetic",
+    )
+    assert d.review_choice is False
+    assert d.review_choice_reason == "cosmetic"
+    # Default path: not stated.
+    d2 = await runner.submit(agent="backend", task="t2", project_name="p")
+    assert d2.review_choice is None
+    assert d2.review_choice_reason is None

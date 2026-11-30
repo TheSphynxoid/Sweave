@@ -812,6 +812,15 @@ class JobRunner:
         # _harness_overrides; validated by the caller when it comes
         # from HTTP).
         harness: str | None = None,
+        # Review choice (v20, 2026-12-01): the orchestrator's
+        # submit-time decision on the automatic reviewer. None = not
+        # stated (reviewed as today); False = the automatic reviewer
+        # is suppressed (the record still lands in review for the
+        # human). One writer: the v2 submit path; the backstop reads
+        # the record. The pair is validated by the caller (HTTP 400)
+        # — submit itself trusts it like any other mint field.
+        review_choice: bool | None = None,
+        review_choice_reason: str | None = None,
     ) -> Delegation:
         """Submit *task* to *agent*. Returns the freshly-created delegation.
 
@@ -881,6 +890,8 @@ class JobRunner:
             blocking=blocking,
             fix_of=fix_of,
             fix_round=fix_round,
+            review_choice=review_choice,
+            review_choice_reason=review_choice_reason,
             status="queued",
         )
         store = await self._store_for(delegation)

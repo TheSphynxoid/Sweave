@@ -48,6 +48,53 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+# Review choice (v20, 2026-12-01): the cap on the LLM-supplied skip
+# reason, same bound as report_back's summary. Both entry points
+# (this route + the MCP/engine defer tool) enforce it.
+REVIEW_REASON_MAX_CHARS = 2000
+
+
+def _validate_review_choice(
+    review: Optional[bool], review_reason: Optional[str]
+) -> tuple[Optional[bool], Optional[str]]:
+    """Validate the review-choice pair, fail fast at submit (400).
+
+    The pair is the orchestrator's decision on the AUTOMATIC reviewer
+    (2026-12-01 ruling): ``review`` omitted = reviewed exactly as
+    today; ``True`` = explicit ask (reviewer starts as today);
+    ``False`` = no automatic reviewer — the record still lands in
+    ``review`` for the human, so the decision rides the record
+    (review_choice / review_choice_reason) and the backstop consumes
+    it. A skip without a stated reason is refused here, never a
+    mystery default three layers down — the same discipline as the
+    harness-override 400.
+
+    Returns the normalized (review_choice, review_choice_reason);
+    raises HTTPException(400) on a malformed pair.
+    """
+    if review is None:
+        if review_reason is not None:
+            raise HTTPException(
+                400,
+                "'review_reason' is only valid when 'review' is stated "
+                "(pass review: true or review: false)",
+            )
+        return None, None
+    if not (review_reason and review_reason.strip()):
+        if review is False:
+            raise HTTPException(
+                400, "'review_reason' is required when review is false"
+            )
+        return review, None
+    if len(review_reason) > REVIEW_REASON_MAX_CHARS:
+        raise HTTPException(
+            400,
+            f"'review_reason' must be at most {REVIEW_REASON_MAX_CHARS} "
+            "characters",
+        )
+    return review, review_reason
+
+
 def _validate_harness_override(value: Optional[str]) -> Optional[str]:
     """Validate a per-task ``harness`` override (step 4).
 
@@ -115,6 +162,15 @@ class TaskSubmitV2(BaseModel):
     # turn start, never persisted on the record). Unknown names are
     # a 400 (fail fast on operator typos, never silently default).
     harness: Optional[str] = None
+    # Review choice (v20, 2026-12-01 ruling): the orchestrator's
+    # explicit decision on the automatic reviewer. None (omitted) =
+    # reviewed exactly as today; True = explicit ask; False = NO
+    # automatic reviewer (the record still lands in ``review`` for the
+    # human to promote). False REQUIRES a non-empty ``review_reason``
+    # (400 — fail fast at submit, never a mystery default three layers
+    # down). Persisted on the record; the backstop consumes it.
+    review: Optional[bool] = None
+    review_reason: Optional[str] = None
 
 
 class TaskSubmitV2Response(BaseModel):
@@ -371,6 +427,13 @@ async def submit_task_v2(
     except UnsafeIdentifier as e:
         raise HTTPException(400, str(e)) from e
 
+    # Review choice (v20): validate the pair BEFORE anything else —
+    # a malformed pair leaves no reservation behind (the chain
+    # validate/commit split below reserves only after every check).
+    review_choice, review_choice_reason = _validate_review_choice(
+        request.review, request.review_reason
+    )
+
     # Resolve agent + model via the same path as the legacy /api/tasks.
     # When the user supplies an explicit ``agent``, capture the router's
     # *fallback* decision so the override log can record the discrepancy
@@ -535,6 +598,11 @@ async def submit_task_v2(
         # names fail fast here so a typo never becomes a mystery
         # default three layers down.
         harness=_validate_harness_override(request.harness),
+        # Review choice (v20): the orchestrator's submit-time decision
+        # on the automatic reviewer, persisted on the record; the
+        # backstop (ChatLoop._backstop_review_target) is the consumer.
+        review_choice=review_choice,
+        review_choice_reason=review_choice_reason,
     )
 
     # The chain reservation is committed HERE, not in validate(): validate
