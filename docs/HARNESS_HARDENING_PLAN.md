@@ -399,7 +399,8 @@ mojibakes em dashes (`â€”`), seen a second time this run.
 Tests that need the gitignored `models.yaml` / `models.meta.json`;
 package data for `sweave/skills/**`.
 **`;`-chain status honesty (candidate, found 2026-11-23 by the A4
-acceptance cut — NOT built yet):** a `;`-chain (unlike a pipeline)
+acceptance cut — BUILT 2026-11-30, `f8ce21f` on
+`dogfood/run3-chainstatus`):** a `;`-chain (unlike a pipeline)
 reports only its LAST command's status, so a hung inner test run
 reads as tool-reported success (`timeout 35 node --test … ;
 echo "exit=$?"` exits 0). A1's stage trailer covers pipelines under
@@ -407,7 +408,13 @@ bash (`runBash` PIPESTATUS), not `;`/`&&` chains — the A4 detector
 now sees these loops, but the model still reads a masked failure as
 a green result. Candidate fix: runBash names each `;`/`&&` chain
 segment's exit the way it already names pipeline stages. Do NOT
-build inside A4; name an owner first.
+build inside A4; name an owner first. Built (owner: `runBash`): a
+DEBUG trap records `$?` per list member and the merged status
+trailer names a failing earlier segment (`an earlier command
+exited N`, `124` worded as a timeout) without changing the chain's
+own ok/not-ok status; cmd.exe path untouched. Known residual,
+pinned by test: a pipeline buried mid-chain stays invisible to
+both notes. Tests: `sweave-engine/test/bash-chainstatus.test.mjs`.
 
 ## Spec debt (specified, not built or broken)
 
