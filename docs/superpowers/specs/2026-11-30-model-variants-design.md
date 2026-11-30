@@ -1,7 +1,9 @@
 # Model variants — design
 
-Status: **draft, awaiting user approval** (2026-11-30). Approach A
-(the harness resolves) chosen by the user the same day.
+Status: **done** (2026-11-30, plan
+`docs/superpowers/plans/2026-11-30-model-variants.md`). Approach A
+(the harness resolves) chosen by the user the same day. One amendment
+from the live gate: glm's wire field (§6.2).
 
 ## 1. Intent
 
@@ -41,8 +43,8 @@ able to express more than one effort word.
   serves the meta list to the dropdown; `ConfigManager` validates a
   stored default against it.
 - **What it cannot say.** One effort word. opencode maps a variant to
-  provider options (glm: `enable_thinking: true, clear_thinking:
-  false`); we cannot express that, nor a toggle, nor a budget.
+  provider options (glm: `thinking: {type: "enabled", clear_thinking:
+  false}`); we cannot express that, nor a toggle, nor a budget.
 
 ## 3. Goals, non-goals, anti-goals
 
@@ -124,7 +126,11 @@ resolveVariant({ provider, modelId, transport, variant, reasoningOptions, maxTok
   provider / model id pattern / transport, as opencode's `variants()`
   does. The existing Anthropic rules (adaptive vs budget, minimax
   `thinking` toggle) move here unchanged; glm gets `thinking` / `none`
-  (`enable_thinking`, `clear_thinking: false`); the generic chat rule
+  (Zhipu's `thinking: {type: "enabled" | "disabled", clear_thinking:
+  false}` — **amended 2026-11-30**: this line first said
+  `enable_thinking`, which is DashScope's field; the live gate showed
+  it silences glm's reasoning through opencode-go, and opencode's
+  transform sends Zhipu's object); the generic chat rule
   maps models.dev `effort` values to `reasoning_effort`, a `toggle`
   option to `thinking` / `none`, and `budget_tokens` to budgets.
 - The engine has no registry of its own: the run body's `model` gains

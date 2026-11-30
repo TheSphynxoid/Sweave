@@ -1,5 +1,9 @@
 # Model Variants Implementation Plan
 
+**Status: done 2026-11-30** — Tasks 1-9 landed (`1f6cfb8`..), engine
+protocol v6, delegation schema 18; executed inline, rulings in the
+execution ledger and summarised under *Execution summary* at the end.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace the `+variant` suffix with a structured variant selection whose meaning the harness owns, able to expand to any provider options.
@@ -275,3 +279,30 @@ def test_opencode_offers_serve_variants(): ...
 - [ ] **Step 2: Live check** on the isolated server (fake home, glm-5.3-flash): one turn with variant `thinking` — the trace shows reasoning; one with `turbo` — refused before any provider call.
 - [ ] **Step 3: Update the docs above; commit** `docs: model variants`.
 - [ ] **Step 4: Bump** engine, backend, web minor with `scripts/bump_versions.py`; commit; tag `engine-vX.Y.Z`, `backend-vX.Y.Z`, `web-vX.Y.Z` on that commit.
+
+## Execution summary (2026-11-30)
+
+Executed inline (superpowers:executing-plans). Deviations, each a
+ledgered ruling:
+
+- **glm wire (live gate).** The glm rule's `thinking`/`none`/effort
+  fields were `enable_thinking`/`clear_thinking` (DashScope's). Live,
+  `thinking` returned no reasoning (0 tokens) while no variant reasoned
+  (21). Fixed to Zhipu's `thinking: {type, clear_thinking: false}`
+  (opencode transform.ts), effort to `reasoning_effort` alone
+  (`508e02b`); re-verified live: thinking 136 reasoning tokens, none 0,
+  high 17, max 98; `turbo` refused before any provider call.
+- **Endpoint name.** `GET /api/models` (the plan's `/api/config/models`
+  does not exist); its `variants` is now `{harness: {model: [...]}}`.
+- **No-spawn offered list.** The engine answers `offered_variants` only
+  from a running sidecar; a settings read never starts one. Until the
+  first engine turn the UI shows a stored variant read-only.
+- **One owner of "which names exist".** `ConfigManager` no longer
+  judges variants; the routes ask the harness (`sweave/web/variants.py`).
+- **Global default has no variant select.** It is stored bare (ruling
+  2026-09-10); a select there would do nothing.
+- **Backend for the UI.** `POST/PUT /api/specialists` take
+  `current_variant` and store through `set_model_ref` (a create with a
+  legacy `+` string used to persist it raw).
+- **Legacy registry rows.** An old `m+max` row reads as `m` (logged
+  once), so a model listed only through variant rows stays known.

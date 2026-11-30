@@ -257,7 +257,9 @@ amendments.
 | `sweave-web/src/` | React UI (wave-1, R4): pages, components, contexts; build output `dist/` served by the backend |
 | `sweave/tools/__init__.py` | DelegateTaskTool (task→worktree→spawn), RouteTaskTool, MemoryTool |
 | `sweave/harness/{base,opencode,engine,detect}.py` | AgentSpec/AgentProcess protocol; OpenCode impl; native-engine adapter (opt-in, never default until step 4) |
-| `sweave/engine/protocol.py` | Versioned engine↔orchestrator contract (v4; bumps are user-locked — read before extending; `serve.js` mirrors the version) |
+| `sweave/engine/protocol.py` | Versioned engine↔orchestrator contract (v6; bumps are user-locked — read before extending; `serve.js` mirrors the version) |
+| `sweave-engine/src/variants.js` | The engine's variant resolver: which names a model offers per transport and the request fields each sends; a name it cannot expand is refused before any provider call (`POST /variants` serves the offered list) |
+| `sweave/models_ref.py` | The one reader of legacy `provider/model+variant` strings (`parse_model_string`, `ref_from_api`, `qualified`); a variant is stored as its own field, never a `+` |
 | `sweave-engine/src/` | Zero-dep Node sidecar: serve/loop/tools/sweave/sessions/providers |
 | `sweave/chat/context.py` | build_context(): AGENTS.md chain + skill index + section budget + context.built audit |
 | `sweave/workspace/manager.py` | git worktrees `.worktrees/{task_id}/{agent}` + PR |
@@ -295,7 +297,7 @@ read that whole group first.
 | bulk-edit UTF-8 source files (string replaces, encodings) | sweave-web UI (last item) |
 | add a global-side-effect provider in sweave-web (WS, EventSource, long-poll) | sweave-web UI |
 | run on Linux / the remote box, or add a test that spawns a subprocess | Linux and the remote box |
-| touch the engine's provider mapping (reasoning replay, Sweave tool names, provider headers) | Engine provider wire |
+| touch the engine's provider mapping (reasoning replay, Sweave tool names, provider headers, variants) | Engine provider wire |
 | touch the spend meter/gate, pricing bases, or add a test that writes config through a server route | Spend limits |
 
 ## Doc-editing discipline (binds every session)

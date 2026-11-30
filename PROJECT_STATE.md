@@ -23,6 +23,23 @@
 > **Agent guide**: `AGENTS.md`. UI v2 plan is folded into DESIGN.md §6 R4.
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
+### Model variants — done 2026-11-30 (engine 0.6.0, backend 0.6.0, web 0.5.0)
+The `+variant` suffix is gone (user, 2026-11-30: it was a quick fix,
+never designed). A variant is a name chosen beside the model; the
+harness owns which names a model offers and what each sends (engine:
+`sweave-engine/src/variants.js`, protocol **v6** with `POST /variants`;
+opencode: its serve's list). Delegation schema **18** stores
+`variant`; specialists expose `current_variant`; `models.yaml` has one
+row per model; legacy `+` strings are read once by
+`sweave/models_ref.py`. Unknown names are refused at save (when the
+harness answers) and always before any provider call. UI: a variant
+select beside the model picker. Live gate on glm-5.3-flash caught a
+wrong wire field in the first glm rule (`enable_thinking` silenced
+reasoning) — fixed to Zhipu's `thinking` object and re-verified.
+Behaviour to know: the engine's list appears only after its sidecar
+starts (first engine turn); the global default stays bare (no default
+variant). Spec/plan: `docs/superpowers/specs|plans/2026-11-30-model-variants*`.
+
 ### Cost pass + dogfood run 3 — 2026-11-30 (engine 0.5.0, backend 0.5.0, web 0.4.0)
 Goal: make dogfood runs, and later Claude runs, affordable (cost =
 steps x per-step context; cache share was already 94-98%). Landed:

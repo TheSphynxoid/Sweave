@@ -2078,3 +2078,19 @@ None were Linux bugs in the product's logic; all were things Windows hid.
    `x-opencode-session` gets `400 MissingSessionID`. A replay or probe
    script must send `ENGINE_USER_AGENT` and `SESSION_HEADER` from
    `providers.js`, like the engine does.
+4. **A variant is a name the resolver expands — never a value passed
+   through.** `src/variants.js` says which names a model offers and
+   what each sends; a name no rule offers is refused before any
+   provider call. To support a new provider option, add or edit a rule
+   (and its request-body test); do not forward the name as an effort
+   word. Check the wire field against the provider's own API or
+   opencode's `transform.ts`, then live: glm's first rule sent
+   DashScope's `enable_thinking`, which *silenced* glm's reasoning
+   through opencode-go (0 reasoning tokens vs 21 with no variant);
+   Zhipu's field is `thinking: {type: "enabled", clear_thinking: false}`.
+   A one-prompt comparison can mislead — an easy prompt reasons 0
+   tokens with or without a variant; use one that needs thought.
+5. **The offered list needs a running sidecar.** `GET /api/models`
+   lists the engine's names only once its sidecar is up (a settings
+   read never starts it). Before the first engine turn, saves are
+   accepted unchecked and the engine's run-time refusal is the guard.
