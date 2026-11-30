@@ -294,6 +294,17 @@ the new watcher.
 - **B3. Commit stamp and stats.** `built_from` (version + short commit +
   dirty) on `/api/version`, every delegation record and trace; the Stats
   page gains the Measurement fields above, comparable run over run.
+  **Split 2026-11-30 (user):** the `built_from` half is **run4**'s brief
+  (also the live check of the cost pass: reasoning replay, batching);
+  the Stats half is a later run. Run4 brief, as sent:
+  > Every run we measure should say exactly which Sweave build produced
+  > it, and today I write that down by hand. Add a build stamp: the
+  > backend version, the short git commit, and whether the working tree
+  > had uncommitted changes. Show it on `GET /api/version` (and
+  > `sweave version`), write it onto every new delegation record, and put
+  > it in each delegation's trace. Records written before this must still
+  > load. Leave the Stats page alone for now. Keep it small, with tests,
+  > and have it reviewed.
 
 - **B4. Soft interrupt (user request 2026-11-23).** Two ways to stop a
   running specialist: *hard* (exists: `POST /abort` on the sidecar
