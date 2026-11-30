@@ -164,3 +164,22 @@ def test_default_model_save_refuses_unoffered_variant(client: TestClient, monkey
     r = client.post("/api/models", json={"model": f"{model}+turbo"})
     assert r.status_code == 400, r.text
     assert "offered: high" in r.json()["detail"]
+
+
+def test_models_endpoint_reads_the_metadata_file_once(client: TestClient, monkeypatch):  # noqa: F811
+    """GET /api/models parsed models.meta.json once per model per harness
+    (635 models x 2 harnesses took ~7s and tripped run.py's 5s smoke
+    timeout, 2026-11-30). The whole map is read once per request."""
+    from sweave.config.manager import ConfigManager
+
+    _registry(monkeypatch, models=tuple(f"zai/m{i}" for i in range(50)))
+    reads: list[object] = []
+    real = ConfigManager.get_model_meta
+
+    def counting(self, qualified_id=None):
+        reads.append(qualified_id)
+        return real(self, qualified_id)
+
+    monkeypatch.setattr(ConfigManager, "get_model_meta", counting)
+    assert client.get("/api/models").status_code == 200
+    assert len(reads) <= 1, f"{len(reads)} metadata reads for one request"

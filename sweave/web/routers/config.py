@@ -107,11 +107,13 @@ async def get_models(state: AppState = Depends(get_state)):
     # running — a settings read never starts it) is left out; the UI
     # then shows the stored variant without a list.
     all_models = state.config_manager.get_all_models()
+    # One read of the metadata file per request: get_model_meta(id)
+    # re-parses models.meta.json on every call, and this asks for every
+    # model once per harness (635 models took ~7s, 2026-11-30).
+    meta = state.config_manager.get_model_meta() or {}
     variants: dict[str, dict[str, list[str]]] = {}
     for harness_name in harness_registry.list():
-        answer = await ask_harness(
-            harness_name, all_models, state.config_manager.get_model_meta
-        )
+        answer = await ask_harness(harness_name, all_models, lambda q: meta.get(q) or {})
         if answer is not None:
             variants[harness_name] = {q: v for q, v in answer.items() if v}
     return {
