@@ -371,6 +371,16 @@ _REMEDY_MARKERS = (
     "follow-up turn",
 )
 
+# Locked reject strings: the full verbatim line the skill's remedy row
+# quotes AND both defer mirrors (MCP server + engine) return. A locked
+# string may not drift apart independently — the skill body and the
+# tools are pinned to the same bytes (N3, review-choice patch
+# 2026-12-01; the same discipline the ask_human batch rejections
+# follow).
+_LOCKED_REJECT_STRINGS = (
+    "rejected: 'review_reason' is required when review is false",
+)
+
 
 def _shipped_skill_record():
     """The sweave-harness record as bare discovery finds it."""
@@ -402,6 +412,31 @@ def test_drift_guard_remedy_classes_present():
     body = Path(record.path).read_text(encoding="utf-8")
     for marker in _REMEDY_MARKERS:
         assert marker in body, f"missing remedy class {marker!r}"
+
+
+def test_drift_guard_locked_reject_strings_in_skill_and_both_mirrors():
+    """A locked reject string appears verbatim in the skill body AND in
+    both defer mirrors' sources — none of the three can drift alone.
+
+    The skill is what agents read; the MCP server and the engine are
+    what they call. One accept/reject decision, spelled once: the
+    string lives in both tool surfaces (hand-mirrored, the ask_human
+    batch parity discipline) and is quoted by the remedy row the
+    drift guards already pin.
+    """
+    record = _shipped_skill_record()
+    skill_body = Path(record.path).read_text(encoding="utf-8")
+    repo = Path(__file__).resolve().parents[1]
+    mcp_source = (repo / "sweave" / "mcp" / "__init__.py").read_text(
+        encoding="utf-8"
+    )
+    engine_source = (repo / "sweave-engine" / "src" / "sweave.js").read_text(
+        encoding="utf-8"
+    )
+    for locked in _LOCKED_REJECT_STRINGS:
+        assert locked in skill_body, f"skill body lost the locked string {locked!r}"
+        assert locked in mcp_source, f"MCP mirror lost the locked string {locked!r}"
+        assert locked in engine_source, f"engine mirror lost the locked string {locked!r}"
 
 
 def test_skill_index_lists_builtin_for_bare_project(tmp_path):

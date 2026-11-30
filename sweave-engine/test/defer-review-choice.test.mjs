@@ -158,3 +158,71 @@ test("an omitted choice posts neither slot (unchanged behavior)", async () => {
     assert.equal("review_reason" in seen[0].body, false);
   });
 });
+
+// JSON null reads as ABSENT on both mirrors (N1, patch 2026-12-01):
+// MCP's args.get() maps null to None; the engine's nullish checks
+// match, so the two defer surfaces cannot fork the accept/reject
+// decision on an explicit null.
+
+test("review null alone is absent — queued, no slots posted", async () => {
+  await withStub(async (seen) => {
+    const out = await callDefer(deferArgs({ review: null }), rc());
+    assert.equal(out.ok, true, out.text);
+    assert.equal("review" in seen[0].body, false);
+    assert.equal("review_reason" in seen[0].body, false);
+  });
+});
+
+test("review_reason null alone is absent too — queued, no slots posted", async () => {
+  await withStub(async (seen) => {
+    const out = await callDefer(deferArgs({ review_reason: null }), rc());
+    assert.equal(out.ok, true, out.text);
+    assert.equal("review" in seen[0].body, false);
+    assert.equal("review_reason" in seen[0].body, false);
+  });
+});
+
+test("review null and review_reason null together are both absent", async () => {
+  await withStub(async (seen) => {
+    const out = await callDefer(
+      deferArgs({ review: null, review_reason: null }),
+      rc(),
+    );
+    assert.equal(out.ok, true, out.text);
+    assert.equal("review" in seen[0].body, false);
+    assert.equal("review_reason" in seen[0].body, false);
+  });
+});
+
+test("review null is ABSENT, so a real reason beside it is still an orphan", async () => {
+  const out = await callDefer(
+    deferArgs({ review: null, review_reason: "why" }),
+    rc(),
+  );
+  assert.equal(out.ok, false);
+  assert.equal(
+    out.text,
+    "rejected: 'review_reason' is only valid when 'review' is stated (pass review: true or review: false)",
+  );
+});
+
+test("review false with a null reason is refused with the locked string", async () => {
+  const out = await callDefer(
+    deferArgs({ review: false, review_reason: null }),
+    rc(),
+  );
+  assert.equal(out.ok, false);
+  assert.equal(out.text, "rejected: 'review_reason' is required when review is false");
+});
+
+test("review true with a null reason posts review only (no reason slot)", async () => {
+  await withStub(async (seen) => {
+    const out = await callDefer(
+      deferArgs({ review: true, review_reason: null }),
+      rc(),
+    );
+    assert.equal(out.ok, true, out.text);
+    assert.equal(seen[0].body.review, true);
+    assert.equal("review_reason" in seen[0].body, false);
+  });
+});

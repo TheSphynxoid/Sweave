@@ -413,12 +413,17 @@ def test_review_choice_pair_validation():
     else:  # pragma: no cover
         raise AssertionError("expected HTTP 400 for an orphan review_reason")
     # Cap: same bound as report_back's summary (LLM-supplied string
-    # persisted on a record).
+    # persisted on a record). The message is pinned EXACTLY: the MCP
+    # and engine mirrors spell it the same way ("when present"), so
+    # the 400 the orchestrator reads cannot depend on which surface
+    # sent it (N2, patch 2026-12-01).
     try:
         _validate_review_choice(False, "x" * 2001)
     except HTTPException as e:
         assert e.status_code == 400
-        assert "at most 2000" in str(e.detail)
+        assert str(e.detail) == (
+            "'review_reason' must be at most 2000 characters when present"
+        )
     else:  # pragma: no cover
         raise AssertionError("expected HTTP 400 for an over-cap reason")
     assert _validate_review_choice(False, "x" * 2000) == (False, "x" * 2000)
@@ -472,7 +477,10 @@ def test_api_review_choice_route(client: TestClient):
         },
     )
     assert r.status_code == 400
-    assert "at most 2000" in r.text
+    assert (
+        "'review_reason' must be at most 2000 characters when present"
+        in r.text
+    )
 
     # Omitted choice: the record carries None (reviewed as today).
     r = client.post("/api/v2/tasks", json={"task": "x", "agent": "backend"})

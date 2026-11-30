@@ -87,10 +87,14 @@ def _validate_review_choice(
             )
         return review, None
     if len(review_reason) > REVIEW_REASON_MAX_CHARS:
+        # One rule, one spelling: the MCP/engine mirrors say the same
+        # words ("when present") — the route re-validates their
+        # traffic, so the 400 the orchestrator sees cannot depend on
+        # which surface sent it.
         raise HTTPException(
             400,
             f"'review_reason' must be at most {REVIEW_REASON_MAX_CHARS} "
-            "characters",
+            "characters when present",
         )
     return review, review_reason
 

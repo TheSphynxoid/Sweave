@@ -419,20 +419,24 @@ export async function callDefer(args, runCtx) {
   }
   // Review choice (v20, 2026-12-01): the strings below are IDENTICAL
   // to the MCP server's (_defer in sweave/mcp/__init__.py) — contract
-  // parity, the ask_human batch discipline.
-  if (a.review !== undefined && typeof a.review !== "boolean") {
+  // parity, the ask_human batch discipline. JSON null reads as ABSENT
+  // on both mirrors (patch 2026-12-01): MCP's args.get() maps null to
+  // None; these nullish (!= null) checks match that lenient reading,
+  // so "review": null cannot fork the accept/reject decision between
+  // the two defer surfaces.
+  if (a.review != null && typeof a.review !== "boolean") {
     return {
       ok: false,
       text: "rejected: 'review' must be a boolean when present (true = reviewer starts as today, false = no automatic reviewer; omitted = reviewed as today)",
     };
   }
-  if (a.review_reason !== undefined && typeof a.review_reason !== "string") {
+  if (a.review_reason != null && typeof a.review_reason !== "string") {
     return {
       ok: false,
       text: "rejected: 'review_reason' must be a string when present",
     };
   }
-  if (a.review_reason !== undefined && a.review === undefined) {
+  if (a.review_reason != null && a.review == null) {
     return {
       ok: false,
       text: "rejected: 'review_reason' is only valid when 'review' is stated (pass review: true or review: false)",
@@ -444,7 +448,7 @@ export async function callDefer(args, runCtx) {
       text: "rejected: 'review_reason' is required when review is false",
     };
   }
-  if (a.review_reason !== undefined && a.review_reason.length > 2000) {
+  if (a.review_reason != null && a.review_reason.length > 2000) {
     return {
       ok: false,
       text: "rejected: 'review_reason' must be at most 2000 characters when present",
@@ -454,9 +458,9 @@ export async function callDefer(args, runCtx) {
   if (a.reason) body.reason = a.reason;
   if (a.estimate !== undefined) body.estimate = a.estimate;
   if (a.blocking !== undefined) body.blocking = a.blocking;
-  if (a.review !== undefined) {
+  if (a.review != null) {
     body.review = a.review;
-    if (a.review_reason !== undefined) body.review_reason = a.review_reason;
+    if (a.review_reason != null) body.review_reason = a.review_reason;
   }
   let childId = "?";
   try {
