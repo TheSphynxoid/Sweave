@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -103,6 +104,63 @@ def web_version(*, root: Path | None = None) -> str | None:
     backend builds ``dist/`` from)."""
     base = root or _repo_root()
     return _package_json_version(base / PART_FILES["web"])
+
+
+def _git_out(args: list[str], *, cwd: Path) -> str | None:
+    """One git query's stdout when it succeeds, else ``None``.
+
+    ``None`` covers every failure the same way: git not installed, the
+    directory is not a repo, a timeout. Never raises — a stamp failure
+    must never fail a delegation or the endpoint.
+    """
+    from sweave.platform import run_no_window
+
+    try:
+        proc = run_no_window(
+            ["git", *args], cwd=str(cwd), capture_output=True, text=True, timeout=10
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout or ""
+
+
+def get_build_stamp(*, root: Path | None = None) -> dict[str, Any]:
+    """Which Sweave build is this? ``{backend, commit, dirty}``.
+
+    The answer every measured run should carry: the backend part
+    version, the short commit of the tree that produced the run, and
+    whether that tree had uncommitted (TRACKED) changes. Read on every
+    call — never cached — so a stamp says what the tree looked like at
+    the moment the record was minted, not at process start.
+
+    * ``backend`` — :func:`backend_version` (None when unreadable).
+    * ``commit`` — ``git rev-parse --short HEAD``; None when git fails
+      or the directory is not a repo (installed / site-packages runs).
+    * ``dirty`` — ``git status --porcelain -uno`` output non-empty:
+      TRACKED changes only (False outside a repo or when git fails).
+      Evidenced default (B2): untracked files (web.log, .worktrees,
+      scratch) would make "dirty" meaningless for the question the
+      stamp answers — "does this checkout match the stamped commit" —
+      so they are ignored; the evidence that would change it is a
+      measured case where untracked files are part of what a run
+      produced.
+
+    Never raises: every surface that renders the stamp (delegation
+    records, traces, ``GET /api/version``, ``sweave version``) degrades
+    to ``None``/``False`` like every other read in this module. stdlib
+    ``subprocess`` only — no new dependency, so DESIGN.md §8 needs no
+    adoption entry.
+    """
+    base = root or _repo_root()
+    commit = _git_out(["rev-parse", "--short", "HEAD"], cwd=base) or ""
+    status = _git_out(["status", "--porcelain", "-uno"], cwd=base) or ""
+    return {
+        "backend": backend_version(root=root),
+        "commit": commit.strip() or None,
+        "dirty": bool(status.strip()),
+    }
 
 
 def get_part_versions(*, root: Path | None = None) -> dict[str, str | None]:

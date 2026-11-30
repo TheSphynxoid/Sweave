@@ -460,7 +460,7 @@ def _check_hindsight_embedded() -> bool:
 @app.command()
 def version():
     """Print the part + contract version matrix."""
-    from sweave.version import get_version_matrix
+    from sweave.version import get_build_stamp, get_version_matrix
 
     matrix = get_version_matrix()
     table = Table(title="Sweave versions")
@@ -469,6 +469,14 @@ def version():
     for key in ("backend", "engine", "web", "engine_protocol", "delegation_schema"):
         value = matrix.get(key)
         table.add_row(key, str(value) if value is not None else "[red]unreadable[/red]")
+    # Build stamp (v19): which build produced what this run measures.
+    # Rendered from version.py like every other row — never computed here.
+    build = get_build_stamp()
+    build_text = "unreadable" if build.get("commit") is None else (
+        f"{build.get('backend') or 'unreadable'} {build['commit']}"
+        + (" (dirty)" if build.get("dirty") else " (clean)")
+    )
+    table.add_row("build", build_text)
     console.print(table)
 
 

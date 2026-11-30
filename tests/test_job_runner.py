@@ -92,7 +92,9 @@ async def test_submit_writes_trace_file(tmp_path: Path):
 
     d = await runner.submit("backend", "x", project_name="p1")
     await runner.wait(d.delegation_id, timeout=5)
-    events = read_trace(d.delegation_id)
+    # Skip the first-append build_stamp event (v19) — this test pins the
+    # delegation's own status/prompt sequencing.
+    events = [e for e in read_trace(d.delegation_id) if e["event"] != "build_stamp"]
     assert len(events) >= 3
     assert [e["event"] for e in events[:3]] == [
         "status_changed", "status_changed", "prompt_sent",

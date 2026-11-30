@@ -49,7 +49,7 @@ def test_schema_is_v7_with_no_waitset_fields():
     Concurrent tools Step 2 update: schema is now v16 WITH
     joined_in_turn_at (the delivered-in-turn receipt).
     """
-    assert SCHEMA_VERSION == 18
+    assert SCHEMA_VERSION == 19
     fields = set(Delegation.__dataclass_fields__)  # type: ignore[attr-defined]
     assert "blocking" in fields
     assert "review_request" in fields

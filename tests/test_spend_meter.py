@@ -201,10 +201,14 @@ def test_trace_listener_called_and_isolated(tmp_path):
     finally:
         remove_boom()
         remove_seen()
-    assert seen and seen[0]["event"] == "tokens_used" and seen[0]["delegation_id"] == "d1"
+    # The first append also carries the v19 build_stamp event before the
+    # caller's event — this test is about listener isolation, so look at
+    # the metered event only.
+    tokens = [r for r in seen if r["event"] == "tokens_used"]
+    assert tokens and tokens[0]["delegation_id"] == "d1"
     assert (tmp_path / "d1.jsonl").exists()
     TraceLog("d1", base_dir=tmp_path).append("tokens_used", {"input": 6})
-    assert len(seen) == 1  # removed listeners stay removed
+    assert len(seen) == 2  # removed listeners stay removed
 
 
 def test_build_spend_meter_seeds_from_traces_and_listens(tmp_path):

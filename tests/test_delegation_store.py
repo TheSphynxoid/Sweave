@@ -299,6 +299,8 @@ def test_v3_field_set_includes_all_m1_1_plus_m1_6_fields():
             "reason",
             # Model variants (v18): the selected variant beside model.
             "variant",
+            # Build stamp (v19): which Sweave build minted the record.
+            "build_stamp",
         }
     actual = set(Delegation.__dataclass_fields__)  # type: ignore[attr-defined]
     assert actual == expected, (
@@ -308,11 +310,11 @@ def test_v3_field_set_includes_all_m1_1_plus_m1_6_fields():
 
 
 def test_schema_version_is_v11():
-    """M2.2 follow-up (fix rounds): the current schema is v13
-    (fix_of + fix_round lineage on top of v12's verdict record)."""
+    """v19 (build stamp): the current schema is v19 — build_stamp
+    ({backend, commit, dirty}) minted onto every new record."""
     from sweave.runtime.delegation_store import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 18
+    assert SCHEMA_VERSION == 19
 
 
 def test_v15_record_loads_as_v16_with_joined_default():
@@ -497,3 +499,81 @@ async def test_update_if_applies_only_when_precondition_holds(tmp_path):
     hit = await store.update_if(d.delegation_id, lambda r: r.status == "queued", status="running")
     assert hit is not None and store.get(d.delegation_id).status == "running"
     assert await store.update_if("nope", lambda r: True, status="done") is None
+
+
+# --- v19 build stamp -------------------------------------------------------
+
+
+def _stamp_sha() -> str:
+    """The repo's short HEAD (the stamp minted by these tests should
+    name it — the tests shell git, so they are integration tier)."""
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    return subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=str(root),
+        capture_output=True, text=True, timeout=60,
+    ).stdout.strip()
+
+
+@pytest.mark.integration
+def test_fresh_delegation_carries_a_build_stamp():
+    """A mint stamps {backend, commit, dirty} — which Sweave build
+    produced this run — at construction, never lazily later."""
+    d = Delegation(agent="backend", task="x")
+    built = d.build_stamp
+    assert isinstance(built, dict)
+    assert set(built) == {"backend", "commit", "dirty"}
+    assert built["commit"] == _stamp_sha()
+    assert isinstance(built["dirty"], bool)
+    assert built["backend"] is None or isinstance(built["backend"], str)
+
+
+@pytest.mark.integration
+def test_v18_record_loads_with_build_stamp_none_and_schema_19():
+    """The user's explicit requirement: a record written before the
+    stamp existed still loads — with ``build_stamp`` None (a load never
+    re-stamps: the stamp names the build that PRODUCED the record) and
+    ``schema_version`` re-stamped to the current version."""
+    v18_record = {
+        "schema_version": 18,
+        "delegation_id": "del-v18-stamp",
+        "task_id": "t18",
+        "agent": "backend",
+        "model": "zai/glm-5.3",
+        "task": "x",
+        "status": "done",
+        "created_at": "2026-11-01T10:00:00",
+        "updated_at": "2026-11-01T10:00:00",
+    }
+    d = Delegation.from_dict(v18_record)
+    assert d.schema_version == SCHEMA_VERSION
+    assert d.build_stamp is None
+
+
+@pytest.mark.integration
+def test_loaded_build_stamp_is_kept_verbatim():
+    """A record that already carries a stamp keeps it verbatim through
+    from_dict — never re-stamped (two git calls and a forged answer)."""
+    stored = {"backend": "0.6.0", "commit": "deadbee", "dirty": True}
+    d = Delegation.from_dict({
+        "schema_version": 19,
+        "delegation_id": "del-v19-stamp",
+        "task_id": "t19",
+        "agent": "backend",
+        "model": "",
+        "task": "x",
+        "status": "queued",
+        "created_at": "2026-11-01T10:00:00",
+        "updated_at": "2026-11-01T10:00:00",
+        "build_stamp": stored,
+    })
+    assert d.build_stamp == stored
+
+
+@pytest.mark.integration
+def test_build_stamp_round_trips_through_to_dict():
+    d = Delegation(agent="backend", task="x")
+    d2 = Delegation.from_dict(d.to_dict())
+    assert d2.build_stamp == d.build_stamp

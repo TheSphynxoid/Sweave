@@ -4,7 +4,9 @@ Parts identify (backend/engine/web semver in their own files);
 contracts gate (protocol + Delegation schema). Bumps go through
 ``scripts/bump_versions.py`` — these tests pin the reader, the
 matrix shape, and the script mechanics (dry-run + real bump on tmp
-copies + tag format in a tmp git repo).
+copies + tag format in a tmp git repo). The build stamp (v19: which
+Sweave build produced a run) is pinned here too — tmp-git-repo
+commit/dirty reads, non-repo degrade, and the endpoint/CLI surfaces.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import subprocess
 from pathlib import Path
 
 from sweave.version import (
+    get_build_stamp,
     get_part_versions,
     get_version_matrix,
     parse_semver,
@@ -143,3 +146,111 @@ def test_bump_tag_format_in_tmp_repo(tmp_path: Path):
         ["git", "tag"], cwd=str(root), capture_output=True, text=True, timeout=60
     ).stdout.split()
     assert "engine-v0.2.0" in tags
+
+
+# --- v19 build stamp --------------------------------------------------------
+
+
+def _seed_tmp_git_repo(tmp_path: Path) -> Path:
+    """A tmp checkout the way the bump tests seed one: real part files +
+    one commit, so ``get_build_stamp(root=...)`` has a tree to read."""
+    root = _seed_tmp_root(tmp_path)
+    subprocess.run(["git", "init"], cwd=str(root), capture_output=True, timeout=60)
+    subprocess.run(["git", "add", "-A"], cwd=str(root), capture_output=True, timeout=60)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "seed"],
+        cwd=str(root), capture_output=True, timeout=60,
+    )
+    return root
+
+
+def _git(root: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", *args], cwd=str(root), capture_output=True, text=True, timeout=60
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+def test_build_stamp_commit_matches_head_in_tmp_repo(tmp_path: Path):
+    root = _seed_tmp_git_repo(tmp_path)
+    stamp = get_build_stamp(root=root)
+    assert set(stamp) == {"backend", "commit", "dirty"}
+    assert stamp["commit"] == _git(root, "rev-parse", "--short", "HEAD")
+    # A fresh clean tmp repo is not dirty.
+    assert stamp["dirty"] is False
+    # The stamp reads the version from the SAME root it runs git in.
+    assert stamp["backend"] == "0.1.0"
+
+
+def test_build_stamp_dirty_true_after_tracked_edit(tmp_path: Path):
+    root = _seed_tmp_git_repo(tmp_path)
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "sweave"\nversion = "0.9.9"\n', encoding="utf-8"
+    )
+    stamp = get_build_stamp(root=root)
+    assert stamp["dirty"] is True
+    # The commit is still HEAD — dirty qualifies it, it never replaces it.
+    assert stamp["commit"] == _git(root, "rev-parse", "--short", "HEAD")
+    assert stamp["backend"] == "0.9.9"
+
+
+def test_build_stamp_ignores_untracked_files(tmp_path: Path):
+    """Tracked changes only: untracked files (web.log, .worktrees,
+    scratch) would make "dirty" meaningless for "does this checkout
+    match the stamped commit" (evidenced default, B2)."""
+    root = _seed_tmp_git_repo(tmp_path)
+    (root / "web.log").write_text("noise\n", encoding="utf-8")
+    (root / "scratch").mkdir()
+    (root / "scratch" / "junk.txt").write_text("junk\n", encoding="utf-8")
+    assert get_build_stamp(root=root)["dirty"] is False
+
+
+def test_build_stamp_degrades_outside_a_repo(tmp_path: Path):
+    """A non-repo root (installed / site-packages run) commits None and
+    dirty False — never a raise."""
+    root = tmp_path / "not-a-repo"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "sweave"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    stamp = get_build_stamp(root=root)
+    assert stamp["commit"] is None
+    assert stamp["dirty"] is False
+    assert stamp["backend"] == "0.1.0"  # version read is independent of git
+
+
+def test_build_stamp_never_caches(tmp_path: Path):
+    """Each mint reads the tree fresh: the stamp must say what the tree
+    looked like when THIS record was written, not at process start."""
+    root = _seed_tmp_git_repo(tmp_path)
+    first = get_build_stamp(root=root)
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "sweave"\nversion = "0.2.0"\n', encoding="utf-8"
+    )
+    second = get_build_stamp(root=root)
+    assert first["dirty"] is False and second["dirty"] is True
+    assert first != second
+
+
+def test_version_endpoint_body_gains_a_build_key():
+    import asyncio
+
+    from sweave.web.routers.version import version_matrix
+
+    body = asyncio.run(version_matrix())
+    assert set(body["build"]) == {"backend", "commit", "dirty"}
+    assert isinstance(body["build"]["dirty"], bool)
+    # The running repo IS a repo: the endpoint names its own commit.
+    assert body["build"]["commit"] == _git(REPO_ROOT, "rev-parse", "--short", "HEAD")
+
+
+def test_cli_version_output_contains_the_commit():
+    from typer.testing import CliRunner
+
+    from sweave.cli.main import app
+
+    result = CliRunner().invoke(app, ["version"])
+    assert result.exit_code == 0, result.output
+    assert _git(REPO_ROOT, "rev-parse", "--short", "HEAD") in result.output
+    assert "build" in result.output

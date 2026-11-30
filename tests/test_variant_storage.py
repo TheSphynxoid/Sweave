@@ -20,12 +20,12 @@ from tests.test_m1_2_step3 import _create_project, client  # noqa: F401 — fixt
 
 
 def test_schema_is_18():
-    assert SCHEMA_VERSION == 18
+    assert SCHEMA_VERSION == 19
 
 
 def test_legacy_delegation_migrates_variant():
     d = Delegation.from_dict({"schema_version": 17, "agent": "a", "model": "p/m+high", "task": "t"})
-    assert (d.model, d.variant, d.schema_version) == ("p/m", "high", 18)
+    assert (d.model, d.variant, d.schema_version) == ("p/m", "high", 19)
 
 
 def test_constructed_delegation_splits_a_plus_model():

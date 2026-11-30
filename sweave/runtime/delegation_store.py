@@ -63,6 +63,12 @@ Schema history
   ``model``. ``model`` is ``provider/model_id`` only, never a ``+``; a
   pre-change record's ``model+variant`` is split on load
   (``sweave.models_ref``), and so is one handed to the constructor.
+* **v19** (build stamp): adds ``build_stamp`` — ``{backend, commit,
+  dirty}`` from :func:`sweave.version.get_build_stamp` at MINT time
+  (which Sweave build produced this run). ``None`` on records written
+  before the stamp existed; a load never re-stamps (the stamp names
+  the build that PRODUCED the record — a load-time re-stamp would
+  forge it).
 """
 
 from __future__ import annotations
@@ -85,7 +91,7 @@ from sweave.timestamps import parse_stamp, stamp
 logger = logging.getLogger(__name__)
 
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 SCHEMA_VERSION_PREP = 1  # M1.prep records
 SCHEMA_VERSION_V2 = 2  # M1.1 records
 SCHEMA_VERSION_V3 = 3  # M1.6 records
@@ -104,6 +110,7 @@ SCHEMA_VERSION_V15 = 15  # session tree records (detached_at)
 SCHEMA_VERSION_V16 = 16  # concurrent-tools Step 2 records (joined_in_turn_at)
 SCHEMA_VERSION_V17 = 17  # review packet records (base_commit + reason)
 SCHEMA_VERSION_V18 = 18  # model variants records (variant)
+SCHEMA_VERSION_V19 = 19  # build stamp records (build_stamp)
 
 # Status transitions (closed set; JobRunner enforces them):
 #   queued   -> running
@@ -398,6 +405,17 @@ class Verdict(TypedDict, total=False):
     fix_assignee: str | None
 
 
+#: Mint-time sentinel for :attr:`Delegation.build_stamp`: it is the
+#: field's DEFAULT (the caller supplied nothing = a fresh mint, so
+#: ``__post_init__`` stamps it). ``None`` is a REAL value on the field —
+#: "no stamp: this record was written before v19" — and must survive a
+#: load untouched, so the default cannot be None (a load would be
+#: indistinguishable from a mint and every old record would be
+#: re-stamped on boot). The sentinel never survives ``__post_init__``
+#: and is therefore never serialized.
+_BUILD_STAMP_MINT = object()
+
+
 @dataclass
 class Delegation:
     """One unit of work delegated to a specialist agent.
@@ -414,6 +432,13 @@ class Delegation:
     model: str = ""
     # v18: the selected variant, its own field (never a ``+`` in model).
     variant: str | None = None
+    # v19: which Sweave build minted this record — ``{backend, commit,
+    # dirty}`` from :func:`sweave.version.get_build_stamp` at mint time.
+    # The default is the module-private mint sentinel (absent = mint ->
+    # stamped once in ``__post_init__``); an explicit dict is kept
+    # verbatim and an explicit ``None`` (a pre-v19 record) is never
+    # re-stamped — the stamp names the build that PRODUCED the run.
+    build_stamp: dict[str, Any] | None = _BUILD_STAMP_MINT  # type: ignore[assignment]
     task: str = ""
     status: str = "queued"
     created_at: datetime = field(default_factory=_now)
@@ -546,6 +571,18 @@ class Delegation:
             self.model = qualified(ref)
             if ref and ref.get("variant") and not self.variant:
                 self.variant = ref["variant"]
+        # v19: the build stamp. The ONE writer point — every mint path
+        # constructs :class:`Delegation` directly (delegation_manager,
+        # chat loop x2, handoff, job runner), so a mint arrives with the
+        # sentinel and is stamped here, reading the tree FRESH (never
+        # cached: the stamp must say what the tree looked like when the
+        # record was written). Loaded records arrive with an explicit
+        # value: a dict kept verbatim, or ``None`` for a pre-v19 record
+        # — never re-stamped on load.
+        if self.build_stamp is _BUILD_STAMP_MINT:
+            from sweave.version import get_build_stamp
+
+            self.build_stamp = get_build_stamp()
 
     def model_ref(self) -> ModelRef | None:
         """This delegation's model as a ModelRef (variant folded in)."""
@@ -610,8 +647,10 @@ class Delegation:
             d = _migrate_v15_to_v16(d)
         if schema_version < SCHEMA_VERSION_V17:
             d = _migrate_v16_to_v17(d)
-        if schema_version < SCHEMA_VERSION:
+        if schema_version < SCHEMA_VERSION_V18:
             d = _migrate_v17_to_v18(d)
+        if schema_version < SCHEMA_VERSION_V19:
+            d = _migrate_v18_to_v19(d)
         # Always normalise to the current version on the record. The
         # migration step brings the field set up; this stamps the
         # version so the in-memory object matches what a fresh record
@@ -644,6 +683,19 @@ def _migrate_v17_to_v18(d: dict[str, Any]) -> dict[str, Any]:
         d["model"] = qualified(ref)
         d.setdefault("variant", ref.get("variant"))
     d.setdefault("variant", None)
+    return d
+
+
+def _migrate_v18_to_v19(d: dict[str, Any]) -> dict[str, Any]:
+    """Bring a v18 record forward to the v19 field set (build stamp).
+
+    v18 records predate the stamp: no ``build_stamp`` field. It stays
+    ``None`` — the record was produced by a build that did not stamp,
+    and a fresh mint-time stamp would FORGE the answer to "which Sweave
+    build produced this run". (``from_dict`` passes the explicit value
+    to the constructor, so ``__post_init__`` never re-stamps a load.)
+    """
+    d.setdefault("build_stamp", None)
     return d
 
 

@@ -366,7 +366,13 @@ async def test_drift_during_the_crash_window_is_refused_not_repaired(
     assert (direct / "human.txt").read_text(encoding="utf-8") == "mine\n"
     assert (direct / "state.txt").read_text(encoding="utf-8") == "changed-1\n"
     assert all(not m.metadata.get("undo_hidden") for m in wedged.messages)
-    events = [e["event"] for e in read_trace(f"undo-{ctx['session_id']}")]
+    # Skip the first-append build_stamp event (v19) — this test pins
+    # the undo recovery events landing in the session's own trace file.
+    events = [
+        e["event"]
+        for e in read_trace(f"undo-{ctx['session_id']}")
+        if e["event"] != "build_stamp"
+    ]
     assert events == ["undo_recovery_started", "undo_recovery_blocked"]
 
 

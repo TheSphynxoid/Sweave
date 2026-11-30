@@ -98,7 +98,7 @@ def test_v1_record_loads_as_v7_with_estimate_none():
         Concurrent tools Step 2 update: schema is now v16 (the
         delivered-in-turn receipt)."""
     d = Delegation.from_dict(_minimal_record(1))
-    assert d.schema_version == 18
+    assert d.schema_version == 19
     assert d.estimate is None
     assert d.kind == "task"
     assert d.needs_attention is False
@@ -121,7 +121,7 @@ def test_v6_record_loads_as_v7_with_estimate_none():
     M2.2 update: lands at v12 now.
     M2.2 follow-up update: lands at v13 now."""
     d = Delegation.from_dict(_minimal_record(6))
-    assert d.schema_version == 18
+    assert d.schema_version == 19
     assert d.estimate is None
 
 
@@ -137,7 +137,7 @@ def test_v7_estimate_round_trips():
     assert data["estimate"] == {"tokens": 1500, "seconds": 90.5}
     back = Delegation.from_dict(data)
     assert back.estimate == {"tokens": 1500, "seconds": 90.5}
-    assert back.schema_version == 18
+    assert back.schema_version == 19
 
 
 def test_estimate_defaults_to_none():
