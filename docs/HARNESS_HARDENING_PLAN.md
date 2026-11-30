@@ -305,6 +305,46 @@ the new watcher.
   > it in each delegation's trace. Records written before this must still
   > load. Leave the Stats page alone for now. Keep it small, with tests,
   > and have it reviewed.
+  **Done** (run4, cherry-picked 2026-11-30; operator fix `a0480e3`:
+  read once at server start). The Stats half is still open.
+
+- **B5. Cost pass 2 + review policy (user, 2026-11-30, from run4).**
+  Run4 spent 12.1M where about 4–5M should do: the specialist took
+  ~2× the steps it needed, and the same task was reviewed twice.
+  Evidence (run4 journals): 31 of the specialist's 67 edits renumbered
+  the schema 18→19 across 13 test files; 91 of 111 steps made one call
+  (`edit` carries one replacement); the orchestrator's own reviewer
+  (parented to the chat turn, so no `verdict`) and the runtime backstop
+  reviewer (parented to the task, filed the approve) both reviewed it;
+  the first reviewer ran the full suite serially for 23 min.
+  Owners: `SCHEMA_VERSION` (`sweave/runtime/delegation_store.py`; ONE
+  test pins its number); `editPath` (`sweave-engine/src/tools.js`; a
+  batch stays one file, so the permission check is unchanged);
+  starting a review: the runtime (`ChatLoop._backstop_review_target`),
+  with the orchestrator's request and the size/contract rule as inputs
+  (user ruling 2026-11-30, after a literature pass: selective
+  verification — SWE-Verifier — keeps quality at lower cost, the
+  implementer must not judge its own need for review, and change-level
+  risk is read from the change itself, as in JIT defect prediction).
+  1. **Prep, built in the operator session before run5:** tests read
+     `SCHEMA_VERSION` (one pin stays); `edit` takes `edits: [...]`
+     (several replacements in one file, all-or-nothing); the reviewer
+     runs the tests the change touches, then the full suite once with
+     `-n auto`.
+  2. **Run5's brief — review policy:** `defer` gains a review request
+     (the orchestrator decides before the work starts); the runtime
+     starts the review when asked, or when a **backstop** fires on the
+     finished change — over a size threshold or touching a contract
+     owner (engine protocol, delegation schema, delegation tools/skill)
+     — and posts a notice saying which; the orchestrator no longer
+     starts reviewers itself; every decision (asked? measured? fired?)
+     is recorded. Thresholds are a B2 policy: evidenced default + knob.
+     A contract change: skill, drift guard and security row in the same
+     commit.
+  3. **Later:** review during a run (after B4: needs B4's channel into a
+     running turn; a reviewer can already read the live worktree), and
+     the study harness (review policy as a recorded setting, outcome
+     labels, a fixed brief set, audit sampling of skipped reviews).
 
 - **B4. Soft interrupt (user request 2026-11-23).** Two ways to stop a
   running specialist: *hard* (exists: `POST /abort` on the sidecar
@@ -872,9 +912,13 @@ both notes. Tests: `sweave-engine/test/bash-chainstatus.test.mjs`.
      step (peak context 96K), 76% of the run's input; batching barely
      moved (18% multi-call). The next lever is the specialist's step
      count, not the orchestrator.
-  3. **The reviewer did not call `verdict`** (reachable since
-     `eb5858e`); its approval ("nothing must change") lives only in its
-     text, and no verdict landed on either record.
+  3. **The task was reviewed twice** (corrected 2026-11-30: a first
+     read said no verdict landed — it did). The orchestrator's own
+     reviewer was parented to the chat turn, so `verdict` was not
+     offered and its approval stayed text; the runtime backstop saw no
+     reviewer on the task and started a second one, which filed the
+     approve. The orchestrator then sent the fixes as a new task, not a
+     fix round, and that task was never judged. See B5.
   4. **A soft-limit question outlived its delegation.** The reviewer
      tripped the soft limit at 12 min (running the full suite without
      `-n auto`); the question named the last *completed* call (a grep
