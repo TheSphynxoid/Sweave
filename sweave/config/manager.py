@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -107,6 +108,35 @@ class ConfigReloader(FileSystemEventHandler):
         self.observer.join()
 
 
+#: Logged once per process: a legacy models.yaml / models.custom.yaml
+#: still carries ``model+variant`` rows (model variants, 2026-11-30).
+_VARIANT_ROWS_LOGGED = False
+
+
+def _rows_without_variants(providers: dict[str, Any]) -> dict[str, Any]:
+    """Registry rows with any legacy ``+variant`` ignored (``m+max`` -> ``m``).
+
+    A variant is a selection beside the model, not a registry row; the
+    next ``sweave models sync`` rewrites the file without them. The
+    reading rule is :func:`sweave.models_sync.drop_variant_rows`.
+    """
+    global _VARIANT_ROWS_LOGGED
+    from sweave.models_sync import drop_variant_rows
+
+    rows, dropped = drop_variant_rows(
+        {p: r for p, r in (providers or {}).items() if isinstance(r, list)}
+    )
+    if dropped and not _VARIANT_ROWS_LOGGED:
+        _VARIANT_ROWS_LOGGED = True
+        logging.getLogger(__name__).warning(
+            "models registry: ignoring %d legacy variant rows (model+variant); "
+            "variants are chosen beside the model now. Re-run `sweave models "
+            "sync` and drop them from models.custom.yaml.",
+            dropped,
+        )
+    return {**(providers or {}), **rows}
+
+
 class ConfigManager:
     """Manages configuration with hot-reload support."""
 
@@ -160,6 +190,9 @@ class ConfigManager:
         customs_default = self._merge_custom_registry(models_path)
         if customs_default:
             self._models_config.default = customs_default
+        self._models_config.providers = _rows_without_variants(
+            self._models_config.providers
+        )
 
         # Fast-track migration (once, idempotent): a legacy
         # models.yaml ``default`` with no config.yaml home is adopted

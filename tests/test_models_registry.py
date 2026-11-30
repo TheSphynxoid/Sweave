@@ -214,8 +214,10 @@ def _tmp_config(tmp_path: Path) -> Path:
     return config_path
 
 
-def test_customs_file_merges_additively(tmp_path: Path):
-    """models.custom.yaml adds providers/rows/variants; base rows intact."""
+def test_customs_file_merges_additively(tmp_path: Path, caplog):
+    """models.custom.yaml adds providers/rows; base rows intact. A legacy
+    ``+variant`` row is read with the ``+`` ignored (model variants,
+    2026-11-30: a variant is not a registry row), logged once."""
     config_path = _tmp_config(tmp_path)
     (tmp_path / "models.custom.yaml").write_text(
         yaml.safe_dump(
@@ -231,12 +233,20 @@ def test_customs_file_merges_additively(tmp_path: Path):
         ),
         encoding="utf-8",
     )
+    import logging
+
+    import sweave.config.manager as manager_mod
+
+    manager_mod._VARIANT_ROWS_LOGGED = False
     cm = ConfigManager(config_path=config_path)
-    cm.load()
+    with caplog.at_level(logging.WARNING, logger="sweave.config.manager"):
+        cm.load()
+        cm.load()
     all_models = cm.get_all_models()
     assert "opencode/a-model" in all_models
-    assert "opencode/a-model+high" in all_models
-    assert "mine/m+max" in all_models
+    assert "mine/m" in all_models
+    assert not [m for m in all_models if "+" in m]
+    assert len([r for r in caplog.records if "variant rows" in r.getMessage()]) == 1
 
 
 def test_customs_meta_overlays_the_sidecar(tmp_path: Path):
@@ -309,7 +319,9 @@ def test_customs_default_override(tmp_path: Path):
     assert cm.get_default_model() == "ollama/b-model+low"
 
 
-def test_set_default_model_accepts_variant_row(tmp_path: Path):
+def test_legacy_variant_row_reads_as_its_model(tmp_path: Path):
+    """Model variants (2026-11-30): a customs ``b-model+low`` row is the
+    model ``b-model``; a default set through it is stored bare."""
     config_path = _tmp_config(tmp_path)
     (tmp_path / "models.custom.yaml").write_text(
         yaml.safe_dump(
@@ -320,7 +332,8 @@ def test_set_default_model_accepts_variant_row(tmp_path: Path):
     )
     cm = ConfigManager(config_path=config_path)
     cm.load()
-    assert cm.set_default_model("ollama/b-model+low") == "ollama/b-model+low"
+    assert "ollama/b-model" in cm.get_all_models()
+    assert cm.set_default_model("ollama/b-model+low") == "ollama/b-model"
 
 
 def test_get_model_meta(tmp_path: Path):

@@ -87,18 +87,15 @@ def models(
     set_: str = typer.Option(None, "--set", "-s", help="Set model (format: role=model)"),
     reset: bool = typer.Option(False, "--reset", help="Reset to defaults"),
     sync: bool = typer.Option(
-        False, "--sync", help="Regenerate models.yaml from the opencode serve (with variants)"
+        False, "--sync", help="Regenerate models.yaml from models.dev + the opencode serve"
     ),
     sync_all: bool = typer.Option(
         False, "--all", help="With --sync: include the full upstream universe (213 providers)"
     ),
-    sync_variants: bool = typer.Option(
-        False, "--with-variants", help="With --sync: write +variant rows (default: base rows only, effort is a separate dropdown)"
-    ),
 ):
     """Manage model configuration."""
     if sync:
-        _sync_models(include_all_upstream=sync_all, include_variant_rows=sync_variants)
+        _sync_models(include_all_upstream=sync_all)
     elif list_:
         _list_models()
     elif set_:
@@ -140,12 +137,12 @@ def _reset_models():
     console.print("[yellow]Reset not yet implemented[/yellow]")
 
 
-def _sync_models(include_all_upstream: bool = False, include_variant_rows: bool = False):
+def _sync_models(include_all_upstream: bool = False):
     """Regenerate models.yaml from models.dev + a scratch opencode serve.
 
-    models.dev is the neutral base (model ids, effort-derived variant
-    rows, metadata sidecar); the serve overlay appends the local
-    layer (custom providers, serve-only models, extra variants).
+    models.dev is the neutral base (model ids, metadata sidecar with
+    the reasoning facts); the serve overlay appends the local layer
+    (custom providers, serve-only models).
     Default scope is the registry's current providers plus anything
     the serve reports (``--all`` dumps the full 213-provider
     universe). Review with ``git diff``; restart the server after.
@@ -160,7 +157,6 @@ def _sync_models(include_all_upstream: bool = False, include_variant_rows: bool 
         report = sync_registry(
             registry_path,
             include_all_upstream=include_all_upstream,
-            include_variant_rows=include_variant_rows,
             on_event=console.print,
         )
     except RuntimeError as e:
@@ -169,7 +165,7 @@ def _sync_models(include_all_upstream: bool = False, include_variant_rows: bool 
     console.print(
         f"[green]synced {report['path']}: "
         f"{report['providers']} providers, {report['models']} rows "
-        f"({report['variant_rows']} variant rows, {report['meta_entries']} meta entries, "
+        f"({report['meta_entries']} meta entries, "
         f"source={report['source']})[/green]"
     )
     console.print(f"+{report['added']} added, -{report['removed']} removed")

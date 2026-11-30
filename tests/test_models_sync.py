@@ -2,14 +2,12 @@
 
 Covers the pure parts of ``sweave.models_sync`` (no serve is
 spawned here — the serve fetch is thin I/O over /config/providers):
-* provider/model/variant ordering is sorted (re-syncs are no-op
-  diffs when nothing changed upstream)
-* every advertised variant becomes a ``{id}+{variant}`` row
-* non-dict / variant-less entries contribute the base row only
+* provider/model ordering is sorted (re-syncs are no-op diffs when
+  nothing changed upstream)
+* one row per model, never a ``{id}+{variant}`` row (model variants,
+  2026-11-30: reasoning facts live in the meta sidecar only)
 * diff reports per-provider added/removed sets
-* write -> reload round-trips through ConfigManager's registry
-  shape, and every generated variant row parses back with its
-  variant via ``parse_model_ref``
+* write -> reload round-trips through ConfigManager's registry shape
 """
 
 from __future__ import annotations
@@ -25,13 +23,12 @@ from sweave.models_sync import (
     build_registry,
     build_upstream_registry,
     diff_registries,
+    drop_variant_rows,
     effort_variants,
     ensure_nonempty,
     merge_custom_rows,
-    strip_variant_rows,
     write_registry,
 )
-from sweave.runtime.specialist_store import parse_model_ref
 
 PAYLOAD = {
     "openrouter": {
@@ -51,20 +48,14 @@ PAYLOAD = {
 }
 
 
-def test_build_registry_sorted_with_variant_rows():
+def test_build_registry_sorted_one_row_per_model():
     registry = build_registry(PAYLOAD)
     assert list(registry) == ["ollama", "openrouter"]
     assert registry["ollama"] == ["qwen3:8b"]
     assert registry["openrouter"] == [
         "openai/gpt-5",
-        "openai/gpt-5+high",
-        "openai/gpt-5+low",
-        "openai/gpt-5+medium",
-        "openai/gpt-5+minimal",
         "plain/model",
         "thinkingmachines/inkling:free",
-        "thinkingmachines/inkling:free+low",
-        "thinkingmachines/inkling:free+none",
         "weird",
     ]
 
@@ -127,20 +118,12 @@ def test_write_reload_round_trip(tmp_path: Path):
     assert data["models"]["providers"] == registry
 
 
-def test_every_variant_row_parses_back():
-    registry = build_registry(PAYLOAD)
-    for provider, rows in registry.items():
-        for row in rows:
-            ref = parse_model_ref(f"{provider}/{row}")
-            assert ref is not None
-            assert ref["provider"] == provider
-            if "+" in row:
-                base, _, variant = row.rpartition("+")
-                assert ref["model_id"] == base
-                assert ref["variant"] == variant
-            else:
-                assert ref["model_id"] == row
-                assert "variant" not in ref
+def test_no_builder_writes_a_variant_row():
+    upstream = build_upstream_registry(UPSTREAM)
+    merged, overlay = apply_serve_overlay(upstream, SERVE)
+    for registry in (build_registry(PAYLOAD), upstream, merged, overlay):
+        for rows in registry.values():
+            assert not [r for r in rows if "+" in r]
 
 
 UPSTREAM = {
@@ -186,8 +169,6 @@ def test_build_upstream_registry():
     assert registry["openrouter"] == [
         "plain/model",
         "thinkingmachines/inkling:free",
-        "thinkingmachines/inkling:free+low",
-        "thinkingmachines/inkling:free+none",
         "toggle/model",
     ]
 
@@ -196,18 +177,17 @@ def test_apply_serve_overlay_appends_only():
     upstream = build_upstream_registry(UPSTREAM)
     merged, overlay = apply_serve_overlay(upstream, SERVE)
     # Custom provider copied whole.
-    assert merged["gmi"] == ["MiniMaxAI/MiniMax-M3", "MiniMaxAI/MiniMax-M3+none", "MiniMaxAI/MiniMax-M3+thinking"]
+    assert merged["gmi"] == ["MiniMaxAI/MiniMax-M3"]
     # Serve-only model under a known provider copied.
     assert "custom/extra" in merged["openrouter"]
-    assert "custom/extra+high" in merged["openrouter"]
     # Upstream rows never removed.
     for row in upstream["openrouter"]:
         assert row in merged["openrouter"]
     # Overlay report lists only what it added.
-    assert overlay["gmi"] == ["MiniMaxAI/MiniMax-M3", "MiniMaxAI/MiniMax-M3+none", "MiniMaxAI/MiniMax-M3+thinking"]
+    assert overlay["gmi"] == ["MiniMaxAI/MiniMax-M3"]
     assert "openrouter" in overlay
     # Deterministic + sorted.
-    assert merged["openrouter"] == sorted(merged["openrouter"], key=lambda r: (r.split("+")[0], r))
+    assert merged["openrouter"] == sorted(merged["openrouter"])
     # Overlay providers merge into alphabetical provider order
     # (not appended at the end — that showed a relocation diff).
     assert list(merged) == sorted(merged)
@@ -236,13 +216,19 @@ def test_merge_custom_rows_additive():
     assert merge_custom_rows(registry, {}) == registry
 
 
-def test_strip_variant_rows():
+def test_drop_variant_rows_keeps_provider_keys():
     registry = {
-        "openrouter": ["a", "a+high", "a+low", "b"],
+        "openrouter": ["a", "a+high", "a+low", "b", "x/y+z/w"],
         "ollama": ["qwen3:8b"],
+        "only-variants": ["m+max"],
+        "empty": [],
     }
-    assert strip_variant_rows(registry) == {
+    kept, dropped = drop_variant_rows(registry)
+    assert kept == {
+        "openrouter": ["a", "b", "x/y+z/w"],  # a + inside a model id stays
         "ollama": ["qwen3:8b"],
-        "openrouter": ["a", "b"],
+        "only-variants": ["m"],  # the + is ignored, the model stays known
+        "empty": [],
     }
-    assert strip_variant_rows({}) == {}
+    assert dropped == 3
+    assert drop_variant_rows({}) == ({}, 0)
