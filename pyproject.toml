@@ -1,6 +1,6 @@
 [project]
 name = "sweave"
-version = "0.5.0"
+version = "0.6.0"
 description = "Multi-agent orchestration platform with persistent specialist agents"
 readme = "README.md"
 requires-python = ">=3.11"
