@@ -48,6 +48,12 @@ Behaviour to know: the engine's list appears only after its sidecar
 starts (first engine turn); the global default stays bare (no default
 variant). Spec/plan: `docs/superpowers/specs|plans/2026-11-30-model-variants*`.
 
+### Ruling — open surface, two phases (user-locked 2026-11-30)
+Observability is an open, secured surface Sweave publishes (no vendor
+SDK in the core): Phase 1 observe, Phase 2 control hooks (veto-only)
+after Phase 1 is validated. Planned, not started; its order against
+run5 and B4 is open. Plan: `docs/OPEN_SURFACE_PLAN.md`; DESIGN R8.
+
 ### B5 prep — done 2026-11-30 (engine 0.7.0)
 Three cuts for the specialist/reviewer cost run4 measured (hardening
 plan B5 item 1): tests compare against `SCHEMA_VERSION` instead of its

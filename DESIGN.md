@@ -1040,6 +1040,15 @@ Decomposition per §2.3. First increment (after M1, before/parallel with R4):
 - Settings UI (R4 memory pane) exposes the three choices with a health check per part.
 - Later stores: Qdrant, sqlite-vec (fully local alternative).
 
+### R8 — Open surface: observability, then hooks (📐 planned 2026-11-30)
+User-locked 2026-11-30: Sweave publishes its own versioned, secured
+surface instead of vendor support; LangSmith/LangWatch/Langfuse/OTel are
+consumers anyone writes. Two phases: *observe* (record/trace export, a
+public event schema derived from record commits, observe-only hooks, a
+reference OTel consumer outside the core) and, after that is validated,
+*control* (veto-only hooks, never rewriting). Only the user registers
+hooks. Plan: `docs/OPEN_SURFACE_PLAN.md`.
+
 ## 7. Risks / open questions
 - OpenCode serve port discovery (probe 4096-4199) is fragile — revisit with `--port 0`
   stdout parsing only.
