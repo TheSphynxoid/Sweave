@@ -23,6 +23,25 @@
 > **Agent guide**: `AGENTS.md`. UI v2 plan is folded into DESIGN.md §6 R4.
 > **pytest is the source of truth for logic tests**; root scripts are smoke gates.
 
+### Cost pass + dogfood run 3 — 2026-11-30 (engine 0.5.0, backend 0.5.0, web 0.4.0)
+Goal: make dogfood runs, and later Claude runs, affordable (cost =
+steps x per-step context; cache share was already 94-98%). Landed:
+the engine invites independent tool calls into one step (`ef48551`);
+a history-size setting (`b4623ab`, `/api/config/history` + Settings);
+the reviewer's `verdict` call passes the offered-set gate (`eb5858e`,
+Sweave tool names are now derived from the tool definitions); bash
+names a failing earlier command in `;`/`&&` chains (`f7fe1e9`); and
+the model's reasoning is replayed on the chat/completions path in the
+field it arrived in (`4ea9741`, opencode's rule). Run 3's read loop
+(95% re-reads, 8 of 143 orchestrator steps reasoned) is attributed to
+the missing replay, not to `limit` — user ruling: do not guard the
+model's read arguments. **Not yet measured live**: the next small run
+checks that reasoning persists and multi-call steps rise. Code mode
+(QuickJS -> WASM, restricted C++ layer) is designed and approved
+(`docs/superpowers/specs/2026-11-30-code-mode-design.md`, measure
+first); its plan waits on the batching and reasoning evidence. Run-3
+numbers and findings: `docs/HARNESS_HARDENING_PLAN.md` (run 3).
+
 ### Provider spend limits — done 2026-11-29
 Plan `docs/superpowers/plans/2026-11-29-provider-spend-limits.md`
 (spec beside it in `docs/superpowers/specs/`). User rulings (2026-11-29):

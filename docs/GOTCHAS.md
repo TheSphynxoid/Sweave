@@ -2058,3 +2058,23 @@ None were Linux bugs in the product's logic; all were things Windows hid.
    the spend meter's controls are `SpendControls`, mounted directly in
    tests; the popover shell is checked in the browser.
 
+
+## Engine provider wire (2026-11-30)
+
+1. **Replay reasoning only in the field it arrived in.** A chat
+   provider that never streams reasoning (OpenAI's own API) may reject
+   an unknown field, and another provider's reasoning means nothing to
+   this one. The assistant entry records `reasoningField`; the mapping
+   strips it for entries from another provider. Do not "normalise"
+   reasoning into one field, and do not replay `reasoning_details`
+   (structured; only its text is kept, and that dialect must go back
+   unmodified).
+2. **Sweave tool names are derived, not listed.** `SWEAVE_TOOL_NAMES`
+   (`sweave.js`) is built from the tool definitions. A hand-kept copy in
+   `loop.js` missed `verdict`, so the reviewer's verdict was refused at
+   the offered-set gate (run 3). Add a Sweave tool by adding its
+   definition; never by editing a name list.
+3. **opencode-go needs a session header.** A request without
+   `x-opencode-session` gets `400 MissingSessionID`. A replay or probe
+   script must send `ENGINE_USER_AGENT` and `SESSION_HEADER` from
+   `providers.js`, like the engine does.
