@@ -31,6 +31,29 @@ principle 5, §5.6, R3. Not yet done: the contract itself and pulling
 opencode knowledge (45 files outside `sweave/harness/`) back into its
 adapter.
 
+### Review choice on defer — done 2026-12-01 (backend 0.8.0, engine 0.8.0)
+The orchestrator decides at defer time whether a finished child gets an
+automatic reviewer (user ruling, run5 review-choice): `defer` (MCP +
+engine mirror, contract strings identical — verified mechanically and
+pinned on both sides) takes optional `review` (omitted = reviewed
+exactly as today; true = explicit ask; false = no automatic reviewer)
+and `review_reason` (required non-empty when false — a skip without a
+why is refused at the boundary; refused without an explicit `review`;
+capped at 2000 chars, report_back's summary bound, because it is an
+LLM-supplied string persisted on the record — SECURITY_PLAN C9).
+`POST /api/v2/tasks` validates the pair (400, the harness-override
+fail-fast discipline). Delegation schema **20**
+(`review_choice` + `review_choice_reason`; pre-change records load with
+None = unchanged). One writer (the v2 submit path), one consumer (the
+review backstop — `ChatLoop._backstop_review_target` is the ONLY
+automatic reviewer spawn, both triggers verified; choice=False is
+treated as covered and traces `review_skipped`). The settle path is
+UNTOUCHED by design: the record still lands in `review` with
+review_request + bundle + `needs_attention`, and the human still
+promotes — the choice skips the reviewer, not the review. Skill
+updated in the same change; drift guards green. No engine protocol
+change (tool args only); web untouched.
+
 ### Model variants — done 2026-11-30 (engine 0.6.0, backend 0.6.0, web 0.5.0)
 The `+variant` suffix is gone (user, 2026-11-30: it was a quick fix,
 never designed). A variant is a name chosen beside the model; the
