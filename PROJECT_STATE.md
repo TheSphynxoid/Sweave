@@ -48,6 +48,17 @@ Behaviour to know: the engine's list appears only after its sidecar
 starts (first engine turn); the global default stays bare (no default
 variant). Spec/plan: `docs/superpowers/specs|plans/2026-11-30-model-variants*`.
 
+### Build stamp — done 2026-11-30 (backend 0.7.0)
+Every measured run now says which Sweave build produced it:
+`sweave.version.get_build_stamp` (backend version + short commit +
+tracked-changes dirty flag, read fresh per mint, never raises) renders
+as the `build` key on `GET /api/version` + a `sweave version` row,
+mints onto every new delegation record (schema **19**; pre-19 records
+load with `build_stamp` None, never re-stamped) and opens every new
+trace file. Pre-existing note: `tests/test_variant_offered.py` fails
+4 tests on a clean tree (empty per-harness variant catalogs in this
+environment) — unrelated to this change.
+
 ### Cost pass + dogfood run 3 — 2026-11-30 (engine 0.5.0, backend 0.5.0, web 0.4.0)
 Goal: make dogfood runs, and later Claude runs, affordable (cost =
 steps x per-step context; cache share was already 94-98%). Landed:

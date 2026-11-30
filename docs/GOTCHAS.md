@@ -660,6 +660,19 @@ unrelated Python tests. Fix the environment, not the gate — the shims live in
    `data.get("...", default)` in `Session.from_dict` so legacy files load without a
    helper. Check both before adding a field.
 
+1b. **A dataclass field whose `None` is MEANINGFUL cannot default to `None` when
+   `__post_init__` fills it** (build stamp, schema 19, 2026-11-30). `Delegation.build_stamp`
+   means `{backend, commit, dirty}` on a mint, but `None` means "written before the
+   stamp existed" — and the naive default-plus-`__post_init__` pattern
+   (`if self.build_stamp is None: self.build_stamp = get_build_stamp()`) re-stamps
+   EVERY loaded old record on boot, because `from_dict` constructs through the same
+   `__init__` and cannot tell a load from a mint once both arrive as `None`. The fix
+   is a private module sentinel as the field DEFAULT (`_BUILD_STAMP_MINT = object()`):
+   absent = mint (post_init stamps once), explicit `None` = pre-stamp record (kept),
+   explicit dict = loaded stamp (kept verbatim). Same trap awaits any future field
+   where "absent" and "present-but-none" must stay distinct — the migration
+   `setdefault`s the REAL value, not the sentinel.
+
 2. **M1.13 archive sub-state (2026-09-11 ruling, ARCHIVE-not-delete).** Delegation
    records carry an additive `archived: bool` + `archived_at` timestamp (schema v6,
    `_migrate_v5_to_v6` defaults False/None; v4 records pass through BOTH v4->v5 and
