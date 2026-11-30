@@ -346,6 +346,25 @@ the new watcher.
      is recorded. Thresholds are a B2 policy: evidenced default + knob.
      A contract change: skill, drift guard and security row in the same
      commit.
+     **Sliced 2026-11-30 (user: run4-sized):** run5 takes the first
+     slice only — the review choice on `defer` (opt-out, default
+     unchanged) and its record. The size/contract backstop with its
+     notice and knob, and the orchestrator no longer starting reviewers
+     itself, are later slices. Run5 brief, as sent (session
+     `dogfood-run5-20261130-151347-b1beed`, branch
+     `dogfood/run5-review-choice`, build `469d8e1`):
+     > Right now every task a specialist finishes is reviewed
+     > automatically, and for small work that costs more than it saves.
+     > I want the orchestrator to decide this when it hands the work
+     > off: give `defer` an optional review choice. If it's left out,
+     > nothing changes and the work is reviewed as today. If the
+     > orchestrator says no review, it gives a short reason, and Sweave
+     > doesn't start a reviewer for that task when it finishes. Either
+     > way, record the choice (and the reason, if any) on the delegation
+     > record, so we can later see which tasks skipped review and why;
+     > records written before this must still load. Update the shipped
+     > Sweave skill so agents know about the option, and keep its drift
+     > test passing. Keep it small, with tests, and have it reviewed.
   3. **Later:** review during a run (after B4: needs B4's channel into a
      running turn; a reviewer can already read the live worktree), and
      the study harness (review policy as a recorded setting, outcome
