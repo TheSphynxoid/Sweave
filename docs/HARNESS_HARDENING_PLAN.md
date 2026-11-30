@@ -742,6 +742,49 @@ build inside A4; name an owner first.
   the 3 known `models.yaml` failures (also failing at `cb5c7d1`), ruff
   clean.
 
+- **run3 (2026-11-30, laptop, server `2fb23c0`), done; awaiting the
+  operator's cherry-pick.** A deliberately small brief (the `;`-chain
+  status honesty item above), run to measure the batching line
+  (`ef48551`) and the review rework (R1–R3, built 2026-11-29). The
+  specialist built it as `f8ce21f` (a DEBUG trap records `$?` per list
+  member, merged into A1's trailer; 9 new tests) plus `4c4c37f` (plan
+  note). Operator gate: engine suite 175/175 on the branch. Nit: the old
+  `withPipeStatus` is now unused (dead code).
+
+  | Delegation | Steps | Input | Cache | Time | Tools | `bash` | Compactions | Asks | Ended |
+  |---|---|---|---|---|---|---|---|---|---|
+  | orchestrator | 144 | 9.21M | 97% | 35 min | 153 | 0 | 0 | 0 | done |
+  | software-engineer | 73 | 2.60M | 98% | 22 min | 92 | 36 | 0 | 0 | review |
+  | reviewer | 25 | 0.41M | 94% | 6 min | 36 | 20 | 0 | 1 | APPROVE (by escalation) |
+
+  Findings:
+  1. **The verdict tool is unreachable (bug, from `aab3ce3`).**
+     `verdict` is offered to the reviewer, but the loop's offered-set
+     gate checks Sweave tools against a hand-kept `SWEAVE_TOOL_NAMES`
+     in `loop.js` that lacks it, so the call falls through to the exec
+     set and is rejected as `unknown tool "verdict"` while the same
+     message lists it as offered. The reviewer escalated its APPROVE
+     instead: 1 human stop. Owner question (A3): the list of Sweave
+     tool names should come from `sweave.js`'s definitions, not a second
+     copy in the loop.
+  2. **The orchestrator's reads loop, and that was 75% of the run's
+     input.** 132 of its 153 calls were `read`, 57 steps before the
+     `defer` and 86 more after it (verifying). It re-read the head of
+     the same file with growing or shrinking `limit` (70, 70, 70; 55,
+     50, 45, 40; 180, 220, 260, 320, 420), ignoring the result's
+     "Use offset=N to continue", one call per step with no text. The
+     doom guard only catches byte-identical arguments, so a changing
+     `limit` slips past it. This is a far bigger lever than code mode
+     (measured at ~5%, see the code-mode design §8).
+  3. **Review rework holds on a small task:** 25 steps / 0.41M against
+     run 2's 930 / 177.2M (a much larger change; not a like-for-like
+     comparison).
+  4. **Batching uptake is partial:** the share of steps with more than
+     one call is 7% for the orchestrator, 15% for the specialist and 50%
+     for the reviewer, against 8% across the earlier dogfood journals.
+
+  Human stops: 1 (the reviewer's escalation, from finding 1).
+
 ## Non-goals
 
 No engine protocol bump unless a step proves it necessary. No new
