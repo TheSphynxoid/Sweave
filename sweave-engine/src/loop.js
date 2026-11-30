@@ -324,7 +324,14 @@ function worktreeKey(p, fallback, cache) {
   return key;
 }
 
-export function historyToProviderMessages(entries, budget = null) {
+/**
+ * `reasoningProvider` (the provider this request goes to): an entry's
+ * recorded reasoning is replayed only when the entry came from the same
+ * provider, so a session that switched model never sends a field the new
+ * provider did not stream (opencode applies the same rule). Omitted =
+ * no provider filter (unit tests).
+ */
+export function historyToProviderMessages(entries, budget = null, { reasoningProvider } = {}) {
   // Cap FIRST, sanitize SECOND (sessions.js ordering rule): capping
   // a sanitized history severs validated pairs into replay poison.
   const capped = capHistory(entries || [], budget);
@@ -335,7 +342,11 @@ export function historyToProviderMessages(entries, budget = null) {
     out.push({ role: "user", content: historyTruncationNote(omitted, capped.droppedChars, capped.droppedTurns) });
   }
   for (const m of clean) {
-    const msg = chatMessageFor(m);
+    const foreign =
+      reasoningProvider &&
+      m && m.reasoningField &&
+      !(typeof m.model === "string" && m.model.startsWith(`${reasoningProvider}/`));
+    const msg = chatMessageFor(foreign ? { ...m, reasoningField: undefined } : m);
     if (msg) out.push(msg);
     // failed assistant entries stay out of provider history (their
     // error text already surfaced as the turn error).
@@ -356,10 +367,18 @@ const chatMessageCache = new WeakMap(); // history entry -> { role, content, too
 function mapChatMessage(m) {
   if (m.role === "user") return { role: "user", content: m.content || "" };
   if (m.role === "assistant" && !m.failed) {
+    // The model's own earlier thinking, in the field it arrived in
+    // (dogfood run 3: without it a long turn showed glm a transcript
+    // of itself acting without thinking, and it stopped thinking).
+    const thought =
+      typeof m.reasoning === "string" && m.reasoning && REPLAYABLE_REASONING_FIELDS.has(m.reasoningField)
+        ? { [m.reasoningField]: m.reasoning }
+        : {};
     if (m.toolCalls && m.toolCalls.length > 0) {
       return {
         role: "assistant",
         content: m.content || "",
+        ...thought,
         tool_calls: m.toolCalls.map((tc) => ({
           id: tc.id,
           type: "function",
@@ -367,7 +386,7 @@ function mapChatMessage(m) {
         })),
       };
     }
-    return { role: "assistant", content: m.content || "" };
+    return { role: "assistant", content: m.content || "", ...thought };
   }
   if (m.role === "tool") return { role: "tool", tool_call_id: m.toolCallId, content: m.content || "" };
   return null;
@@ -382,7 +401,9 @@ function chatMessageFor(m) {
     hit.content === m.content &&
     hit.toolCalls === m.toolCalls &&
     hit.toolCallId === m.toolCallId &&
-    hit.failed === m.failed
+    hit.failed === m.failed &&
+    hit.reasoning === m.reasoning &&
+    hit.reasoningField === m.reasoningField
   ) {
     return hit.msg;
   }
@@ -394,6 +415,8 @@ function chatMessageFor(m) {
     toolCalls: m.toolCalls,
     toolCallId: m.toolCallId,
     failed: m.failed,
+    reasoning: m.reasoning,
+    reasoningField: m.reasoningField,
     msg,
   });
   return msg;
@@ -576,6 +599,7 @@ async function providerChatStream({ baseURL, key, provider, modelId, modelVarian
   let text = "";
   const toolDeltas = new Map(); // index -> { id, name, arguments }
   let usage = null;
+  let reasoningField = null;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -604,6 +628,7 @@ async function providerChatStream({ baseURL, key, provider, modelId, modelVarian
       // as-is; never mixed into `text` (the turn output).
       const rtext = extractReasoningDelta(delta);
       if (rtext && onReasoning) onReasoning(rtext);
+      if (rtext && !reasoningField) reasoningField = reasoningFieldOf(delta);
       for (const tc of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
         const slot = toolDeltas.get(tc.index ?? 0) || { id: "", name: "", arguments: "" };
         if (tc.id) slot.id = tc.id;
@@ -627,7 +652,7 @@ async function providerChatStream({ baseURL, key, provider, modelId, modelVarian
       return { id: c.id || `call_${Date.now().toString(36)}_${i}`, name: c.name, args };
     });
   if (onToolDelta) onToolDelta(calls);
-  return { text, calls, usage, reasoningCompatStripped: compatStripped };
+  return { text, calls, usage, reasoningField, reasoningCompatStripped: compatStripped };
 }
 
 let callCounter = 0;
@@ -905,6 +930,28 @@ export function extractReasoningDelta(delta) {
   }
   return "";
 }
+
+/**
+ * Which wire field carried this delta's reasoning, by the same
+ * precedence as `extractReasoningDelta`, or null. The step records it so
+ * the reasoning is replayed in the field it arrived in (see
+ * `mapChatMessage`): a provider that never streams reasoning never gets
+ * an unknown field back.
+ */
+export function reasoningFieldOf(delta) {
+  if (!delta || typeof delta !== "object") return null;
+  if (Array.isArray(delta.reasoning_details) && delta.reasoning_details.some((d) => d && (typeof d.text === "string" || typeof d.summary === "string"))) {
+    return "reasoning_details";
+  }
+  if (typeof delta.reasoning === "string" && delta.reasoning) return "reasoning";
+  if (typeof delta.reasoning_content === "string" && delta.reasoning_content) return "reasoning_content";
+  return null;
+}
+
+/** Fields a recorded reasoning text is replayed in (scalar only; the
+ *  structured `reasoning_details` dialect must be replayed unmodified,
+ *  and only its text is kept, so it is not replayed). */
+const REPLAYABLE_REASONING_FIELDS = new Set(["reasoning_content", "reasoning"]);
 
 async function resolveAsk(execCtx, gate, toolName, callId, input) {
   const { session, emit, sweaveCtx, isAborted } = execCtx;
@@ -1358,7 +1405,7 @@ export async function runLoop(loopCtx) {
       ? historyToResponsesInput(h, historyBudget)
       : resolved.flavor === "messages"
         ? historyToMessagesInput(h, historyBudget)
-        : historyToProviderMessages(h, historyBudget);
+        : historyToProviderMessages(h, historyBudget, { reasoningProvider: model.provider });
   let lastRepeat = { key: "", count: 0 };
   // Repeated-command detector state (A4): the CONSECUTIVE same
   // (normalized command core + outcome bucket) streak for bash calls
@@ -1604,6 +1651,7 @@ export async function runLoop(loopCtx) {
         ...(stepReasoning
           ? { reasoning: stepReasoning.slice(0, REASONING_MAX_CHARS) }
           : {}),
+        ...(stepReasoning && stepResult.reasoningField ? { reasoningField: stepResult.reasoningField } : {}),
       });
       break;
     }
@@ -1618,6 +1666,7 @@ export async function runLoop(loopCtx) {
     };
     if (stepReasoning) {
       assistantEntry.reasoning = stepReasoning.slice(0, REASONING_MAX_CHARS);
+      if (stepResult.reasoningField) assistantEntry.reasoningField = stepResult.reasoningField;
     }
     store.append(session, assistantEntry);
 

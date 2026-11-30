@@ -788,6 +788,33 @@ both notes. Tests: `sweave-engine/test/bash-chainstatus.test.mjs`.
      doom guard only catches byte-identical arguments, so a changing
      `limit` slips past it. This is a far bigger lever than code mode
      (measured at ~5%, see the code-mode design §8).
+     **Cause (investigated 2026-11-30; a guard on `limit` was ruled
+     out by the user as treating the symptom):**
+     - Not the verdict bug: the loop began at step 4, and the
+       orchestrator ended (01:56:06) before the reviewer started
+       (01:56:51).
+     - Not the batching line: replaying step 2 with and without it,
+       10/10 replays read at `offset` ~395.
+     - Not the read tool or history: every result reached the model
+       whole.
+     - Onset: a sampled read without `offset` (about 1 in 14 in
+       replays). The model then stopped thinking: 8 of its 143 steps
+       reasoned, against 25–72% for earlier glm orchestrators, and it
+       repeated 25-token single-call steps. At step 16 it wrote "this
+       looks like the environment is feeding truncated context".
+     - Why it couldn't recover: the engine dropped every step's
+       reasoning from the chat history it sends (`mapChatMessage`),
+       although the journal kept it. opencode replays it as
+       `reasoning_content` (its `protocols/openai-chat.ts`), and a probe
+       showed opencode-go passes replayed reasoning to glm (prompt
+       tokens 45 without it, 1,005 with it).
+     - **Fixed 2026-11-30:** each step records the field its reasoning
+       arrived in, and the next request replays it there, only to the
+       same provider (`reasoning-replay.test.mjs`).
+     - Unmeasured until the next run: whether the orchestrator keeps
+       reasoning on long turns. The routing-session effect seen in
+       replays (no reasoning in 4 of 8 with the live session id, 0 of
+       14 with fresh ids) is not acted on.
   3. **Review rework holds on a small task:** 25 steps / 0.41M against
      run 2's 930 / 177.2M (a much larger change; not a like-for-like
      comparison).
