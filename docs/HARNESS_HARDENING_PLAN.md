@@ -1011,7 +1011,7 @@ both notes. Tests: `sweave-engine/test/bash-chainstatus.test.mjs`.
      task?
   6. **`/tmp` is two folders.** In the engine's Git Bash `$TEMP` is
      `/tmp` (the user's temp folder); the `read` tool resolved
-     `/tmp/...` to `C:	mp\...`, outside the project, and asked for
+     `/tmp/...` to `C:\tmp\...`, outside the project, and asked for
      permission (allowed once by the user; the file was not there).
   7. **Operator-found regression on master** (not run5's code):
      `GET /api/models` read `models.meta.json` once per model per
