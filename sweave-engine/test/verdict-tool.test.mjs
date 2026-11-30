@@ -9,8 +9,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer } from "node:http";
+import { promises as fs } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SessionStore } from "../src/sessions.js";
 import { callSweaveTool, sweaveToolsFor } from "../src/sweave.js";
-import { toolDefsFor } from "../src/loop.js";
+import { runLoop, toolDefsFor } from "../src/loop.js";
 
 const names = (defs) => defs.map((d) => d.name).sort();
 
@@ -78,3 +82,65 @@ test("a rejected verdict is not ok; no identity is rejected locally", async () =
   assert.equal(out.ok, false);
   assert.match(out.text, /^rejected: no delegation identity/);
 });
+
+// Run 3 finding 1 (2026-11-30): `verdict` was OFFERED (the definitions
+// above) but the loop's offered-set gate kept its own hand list of
+// Sweave tool names that lacked it, so the call was rejected as an
+// unknown tool while the same message listed it as offered. The tests
+// above covered offering and calling, never the gate between them.
+async function reviewerTurnCalling(name, args) {
+  const dir = await fs.mkdtemp(join(tmpdir(), "sweave-verdict-"));
+  const store = new SessionStore(await fs.mkdtemp(join(tmpdir(), "sweave-verdict-store-")));
+  const session = { id: "eng_verdict", messages: [], revert: null, created: Date.now() };
+  store.sessions.set(session.id, session);
+  store.known.add(session.id);
+  store.append(session, { id: "msg_live", role: "user", content: "review", at: Date.now() });
+  const call = JSON.stringify({ choices: [{ delta: { tool_calls: [{
+    index: 0, id: "c1", type: "function", function: { name, arguments: JSON.stringify(args) },
+  }] } }] });
+  const done = JSON.stringify({ choices: [{ delta: { content: "filed" } }] });
+  let n = 0;
+  const server = createServer((req, res) => {
+    const frame = n++ === 0 ? call : done;
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(`data: ${frame}
+
+data: [DONE]
+
+`);
+      res.end();
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const sweaveCalls = [];
+  try {
+    await runLoop({
+      session, saveSession: async () => {}, store, emit: () => {},
+      body: {
+        role: "specialist", mode: "direct", tools: ["read"], review_target: "t1",
+        model: { provider: "test-provider", model_id: "test-model", variant: null },
+        permission_map: { read: "allow" }, max_retries: 0, delegation_id: "rev1",
+      },
+      resolved: { baseURL: `http://127.0.0.1:${server.address().port}`, key: "k", flavor: "chat", anthropicAuth: null },
+      cwd: dir, signal: new AbortController().signal, isAborted: () => false, liveMessageId: "msg_live",
+      callSweaveTool: async (toolName, toolArgs) => {
+        sweaveCalls.push(toolName);
+        return { ok: true, text: "verdict: approve recorded on t1" };
+      },
+    });
+  } finally {
+    server.close();
+  }
+  return { sweaveCalls, toolEntries: session.messages.filter((m) => m.role === "tool") };
+}
+
+test("a reviewer's verdict call passes the loop's gate and reaches the Sweave tool", async () => {
+  const { sweaveCalls, toolEntries } = await reviewerTurnCalling("verdict", { decision: "approve", comments: "ok" });
+  assert.deepEqual(sweaveCalls, ["verdict"]);
+  assert.equal(toolEntries.length, 1);
+  assert.doesNotMatch(toolEntries[0].content, /unknown tool/);
+  assert.match(toolEntries[0].content, /^verdict: approve/);
+});
+

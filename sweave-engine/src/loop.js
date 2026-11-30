@@ -42,7 +42,7 @@ import {
   toolAccess,
   toolStateExtra,
 } from "./tools.js";
-import { callEnginePermission, callSpendGate, callSweaveTool, sweaveToolsFor } from "./sweave.js";
+import { SWEAVE_TOOL_NAMES, callEnginePermission, callSpendGate, callSweaveTool, sweaveToolsFor } from "./sweave.js";
 import { ENGINE_USER_AGENT, SESSION_HEADER, reasoningEffortFor, shouldStripReasoningFeatures } from "./providers.js";
 import {
   historyToResponsesInput,
@@ -1079,9 +1079,6 @@ async function askRepeatCommand(execCtx, { agent, command, count, outcome, thres
   return answer;
 }
 
-const SWEAVE_TOOL_NAMES = new Set([
-  "defer", "list_specialists", "ask_human", "escalate", "hand_off", "report_back",
-]);
 
 /**
  * Run one compaction (the summary call) and record it on the session.

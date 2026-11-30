@@ -226,6 +226,18 @@ export const VERDICT_TOOL_DEF = {
   },
 };
 
+/**
+ * Every Sweave tool name the engine can offer, derived from the
+ * definitions above so it cannot drift from them. The loop's
+ * offered-set gate routes a call by this set (Sweave tool vs exec
+ * tool); before 2026-11-30 the loop kept its own hand list, which
+ * lacked `verdict`, so a reviewer's verdict was rejected as an unknown
+ * tool while the same message listed it as offered (dogfood run 3).
+ */
+export const SWEAVE_TOOL_NAMES = new Set(
+  [...SWEAVE_TOOL_DEFS, ...HANDOFF_TOOL_DEFS, REPORT_BACK_TOOL_DEF, VERDICT_TOOL_DEF].map((d) => d.name),
+);
+
 export function sweaveToolsFor(role, { handoffId = null, reviewTarget = null } = {}) {
   if (role !== "orchestrator") {
     const defs = SWEAVE_TOOL_DEFS.filter((t) => t.name === "escalate");

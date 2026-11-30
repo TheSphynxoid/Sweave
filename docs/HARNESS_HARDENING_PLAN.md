@@ -766,7 +766,11 @@ build inside A4; name an owner first.
      message lists it as offered. The reviewer escalated its APPROVE
      instead: 1 human stop. Owner question (A3): the list of Sweave
      tool names should come from `sweave.js`'s definitions, not a second
-     copy in the loop.
+     copy in the loop. **Fixed 2026-11-30:** `sweave.js` exports
+     `SWEAVE_TOOL_NAMES` derived from its definitions and the loop
+     imports it. A loop-level test in `verdict-tool.test.mjs` pins it
+     (a reviewer's `verdict` call reaches the Sweave tool); the earlier
+     tests covered offering and calling but never the gate between them.
   2. **The orchestrator's reads loop, and that was 75% of the run's
      input.** 132 of its 153 calls were `read`, 57 steps before the
      `defer` and 86 more after it (verifying). It re-read the head of
