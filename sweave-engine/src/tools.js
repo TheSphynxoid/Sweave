@@ -314,7 +314,12 @@ async function readPath(cwd, filePath, offset, limit) {
   return ok(text);
 }
 
-async function editPath(cwd, filePath, oldString, newString, replaceAll) {
+// `edits` (B5, 2026-11-30): several replacements in one file, applied
+// in order to the in-memory text and written once — all or nothing. A
+// batch stays ONE file, so the permission check (matchTarget on
+// filePath) is unchanged. Run4's specialist spent 91 of 111 steps on
+// single calls; a one-replacement `edit` could not carry a batch.
+async function editPath(cwd, filePath, oldString, newString, replaceAll, edits) {
   const abs = resolve(cwd, filePath);
   let raw;
   try {
@@ -324,35 +329,64 @@ async function editPath(cwd, filePath, oldString, newString, replaceAll) {
     // it, don't misreport "no such file".
     return fsFail("edit", filePath, e);
   }
-  if (typeof oldString !== "string" || !oldString) return fail("edit: oldString must be non-empty");
+  const batch = edits !== undefined && edits !== null;
+  if (batch) {
+    if (typeof oldString === "string" && oldString) {
+      return fail("edit: give either oldString/newString or edits, not both");
+    }
+    if (!Array.isArray(edits) || edits.length === 0) {
+      return fail("edit: edits must be a non-empty list of {oldString, newString}");
+    }
+  }
+  const list = batch ? edits : [{ oldString, newString, replaceAll }];
   // The file owns its line endings (dogfood 2026-11-23): on a pure
   // CRLF file a model's `\n` text can never match byte-for-byte, so
   // both sides are spoken in the file's EOL. Mixed files stay exact.
-  if (isPureCrlf(raw)) {
-    oldString = toCrlf(oldString);
-    newString = toCrlf(String(newString ?? ""));
+  const crlf = isPureCrlf(raw);
+  let text = raw;
+  let total = 0;
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i] && typeof list[i] === "object" ? list[i] : {};
+    const tag = batch ? `edit: edits[${i}]: ` : "edit: ";
+    let oldText = entry.oldString;
+    let newText = String(entry.newString ?? "");
+    if (typeof oldText !== "string" || !oldText) return fail(`${tag}oldString must be non-empty`);
+    if (crlf) {
+      oldText = toCrlf(oldText);
+      newText = toCrlf(newText);
+    }
+    const count = text.split(oldText).length - 1;
+    if (count === 0) {
+      // Close-match hint (EDIT_HINT_PLAN, 2026-09-16): a near-miss
+      // stays a failure — the text just names where and how close,
+      // with visible whitespace so the model verifies instead of
+      // blind re-reading. Compare-only: normalization never reaches
+      // the write path (exact application below still runs on raw
+      // bytes). Far-miss keeps the bare contract string verbatim.
+      const hint = editCloseMatchHint(text, oldText);
+      if (hint) return fail(batch ? hint.replace(/^edit: /, tag) : hint);
+      return fail(`${tag}oldString not found in file`);
+    }
+    if (count > 1 && !entry.replaceAll) {
+      return fail(`${tag}oldString matches ${count} times; use replaceAll or add context`);
+    }
+    // split/join, never String.replace with a string: a `$&` or `$$` in
+    // the model's newString is text to write, not a replacement pattern.
+    if (entry.replaceAll) {
+      text = text.split(oldText).join(newText);
+    } else {
+      const at = text.indexOf(oldText);
+      text = text.slice(0, at) + newText + text.slice(at + oldText.length);
+    }
+    total += count;
   }
-  const count = raw.split(oldString).length - 1;
-  if (count === 0) {
-    // Close-match hint (EDIT_HINT_PLAN, 2026-09-16): a near-miss
-    // stays a failure — the text just names where and how close,
-    // with visible whitespace so the model verifies instead of
-    // blind re-reading. Compare-only: normalization never reaches
-    // the write path (exact application below still runs on raw
-    // bytes). Far-miss keeps the bare contract string verbatim.
-    const hint = editCloseMatchHint(raw, oldString);
-    return fail(hint || "edit: oldString not found in file");
-  }
-  if (count > 1 && !replaceAll) {
-    return fail(`edit: oldString matches ${count} times; use replaceAll or add context`);
-  }
-  const next = replaceAll ? raw.split(oldString).join(newString) : raw.replace(oldString, newString);
   try {
-    await fsp.writeFile(abs, next, "utf8");
+    await fsp.writeFile(abs, text, "utf8");
   } catch (e) {
     return fsFail("edit", filePath, e);
   }
-  return ok(`edited ${filePath} (${count} replacement${count === 1 ? "" : "s"})`);
+  const reps = `${total} replacement${total === 1 ? "" : "s"}`;
+  return ok(batch ? `edited ${filePath} (${list.length} edits, ${reps})` : `edited ${filePath} (${reps})`);
 }
 
 // Visible-whitespace rendering for the edit close-match hint:
@@ -938,7 +972,7 @@ export const EXEC_TOOL_DEFS = [
   },
   {
     name: "edit",
-    description: "Exact-string file edit (oldString must match verbatim — read the region first and copy content exactly, without N: line-number prefixes).",
+    description: "Exact-string file edit (oldString must match verbatim — read the region first and copy content exactly, without N: line-number prefixes). To change several places in one file, pass edits: [{oldString, newString, replaceAll?}] instead of oldString/newString: applied in order, all or nothing, in one call. Edits to different files can go as separate edit calls in the same step.",
     parameters: {
       type: "object",
       properties: {
@@ -946,8 +980,20 @@ export const EXEC_TOOL_DEFS = [
         oldString: { type: "string" },
         newString: { type: "string" },
         replaceAll: { type: "boolean" },
+        edits: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              oldString: { type: "string" },
+              newString: { type: "string" },
+              replaceAll: { type: "boolean" },
+            },
+            required: ["oldString", "newString"],
+          },
+        },
       },
-      required: ["filePath", "oldString", "newString"],
+      required: ["filePath"],
     },
   },
   {
@@ -1100,10 +1146,17 @@ export function toolStateExtra(name, args = {}, settled) {
       break;
     }
 case "edit": {
-      const oldText = typeof a.oldString === "string" ? a.oldString : "";
-      const newText = typeof a.newString === "string" ? a.newString : "";
-      extras.linesAdded = newText.split("\n").length;
-      extras.linesRemoved = oldText.split("\n").length;
+      const pairs = Array.isArray(a.edits) ? a.edits : [a];
+      let added = 0;
+      let removed = 0;
+      for (const e of pairs) {
+        const oldText = e && typeof e.oldString === "string" ? e.oldString : "";
+        const newText = e && typeof e.newString === "string" ? e.newString : "";
+        added += newText.split("\n").length;
+        removed += oldText.split("\n").length;
+      }
+      extras.linesAdded = added;
+      extras.linesRemoved = removed;
       break;
     }
     case "bash": {
@@ -1193,7 +1246,7 @@ async function executeToolInner(name, a, { cwd, session, signal, saveSession, al
     case "edit": {
       const abs = resolve(cwd, a.filePath || "");
       // write-equivalent: gated by the edit permission key (opencode parity).
-      result = await editPath(cwd, a.filePath || "", a.oldString, a.newString, a.replaceAll).then((r) => ({ ...r, _abs: abs }));
+      result = await editPath(cwd, a.filePath || "", a.oldString, a.newString, a.replaceAll, a.edits).then((r) => ({ ...r, _abs: abs }));
       break;
     }
     case "write": {
