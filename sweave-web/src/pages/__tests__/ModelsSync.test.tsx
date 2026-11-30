@@ -26,8 +26,9 @@ vi.mock("@/context/AppProvider", () => ({
 }));
 
 // The real picker's popover is not what these tests are about.
-vi.mock("@/components/EffortSelect", () => ({
-  ModelWithEffort: ({ onValueChange, testId }: { onValueChange: (m: string) => void; testId: string }) => (
+// (The default is stored bare, so Settings renders the plain picker.)
+vi.mock("@/components/ModelPicker", () => ({
+  ModelPicker: ({ onValueChange, testId }: { onValueChange: (m: string) => void; testId: string }) => (
     <button type="button" data-testid={testId} onClick={() => onValueChange("p/m")} />
   ),
 }));

@@ -18,7 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CustomColorEditor } from "@/components/CustomColorEditor";
-import { ModelWithEffort } from "@/components/EffortSelect";
+import { ModelPicker } from "@/components/ModelPicker";
 import { VersionMatrix } from "@/components/VersionMatrix";
 import { cn } from "@/utils/cn";
 import { ProviderPage } from "@/components/settings/ProviderPage";
@@ -528,15 +528,15 @@ export function ModelsSettings({ models }: { models?: ModelsConfig }) {
           </div>
         </CardHeader>
         <CardContent>
-          <ModelWithEffort
+          {/* The global default is stored bare (ruling 2026-09-10): no
+              variant select here — a variant is chosen per specialist. */}
+          <ModelPicker
             value={models.default ?? ""}
             onValueChange={(m) => void setDefault(m)}
             options={allModels}
-            variantsMap={models.variants ?? {}}
             placeholder="Select default model"
             disabled={saving}
             className="h-9 font-mono text-xs"
-            effortClassName="h-9 text-xs"
             testId="model-picker-default"
           />
           {lastSync && <ModelSyncResult report={lastSync} />}

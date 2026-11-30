@@ -29,7 +29,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from sweave.models_ref import parse_model_string, ref_from_api
+from sweave.models_ref import ref_from_api
 from sweave.runtime.override_log import (
     OverrideLog,
     make_override_entry,
@@ -60,6 +60,8 @@ class SpecialistCreate(BaseModel):
     # native engine (opencode stays one PUT away, per-card).
     harness: str = "sweave-engine"
     current_model: Optional[str] = None
+    # The selected variant, beside the model (model variants, 2026-11-30).
+    current_variant: Optional[str] = None
     scope: str = "project"  # project | global
     # Worktree isolation policy (per-specialist user toggle — never
     # an LLM parameter; the defer contract is unchanged).
@@ -72,6 +74,8 @@ class SpecialistUpdate(BaseModel):
     system_prompt: Optional[str] = None
     harness: Optional[str] = None
     current_model: Optional[str] = None
+    # Beside current_model; only read when current_model is sent.
+    current_variant: Optional[str] = None
     worktree_policy: Optional[str] = None
 
 
@@ -220,17 +224,19 @@ async def create_specialist(
             description=body.description,
             system_prompt=body.system_prompt,
             harness=body.harness,
-            current_model=body.current_model,
             worktree_policy=worktree_policy,
         )
     except ValueError as e:
         raise HTTPException(400, str(e))
+    if body.current_model:
+        # The store writes the split form, never a ``+`` string.
+        rec.set_model_ref(ref_from_api(body.current_model, body.current_variant))
     if body.current_model is not None and "/" not in body.current_model:
         raise HTTPException(
             400,
             f"current_model must be qualified as 'provider/model' (got {body.current_model!r})",
         )
-    await check_variant(state, parse_model_string(body.current_model), body.harness)
+    await check_variant(state, ref_from_api(body.current_model, body.current_variant), body.harness)
     proj_dir = _resolve_active_project_dir(state) if body.scope == "project" else None
     try:
         created = _resolver(state).create(rec, project_dir=proj_dir)
@@ -272,7 +278,9 @@ async def update_specialist(
     existing, location = resolver.locate(name, project_dir=proj_dir)
     if existing is not None and body.current_model:
         await check_variant(
-            state, parse_model_string(body.current_model), body.harness or existing.harness
+            state,
+            ref_from_api(body.current_model, body.current_variant),
+            body.harness or existing.harness,
         )
     if existing is None or location is None:
         raise HTTPException(404, f"specialist '{name}' not found")
@@ -322,7 +330,7 @@ async def update_specialist(
                 f"model must be qualified as 'provider/model' "
                 f"(got {body.current_model!r})",
             )
-        return await _apply_seed_model(state, name, body.current_model)
+        return await _apply_seed_model(state, name, body.current_model, body.current_variant)
     # Patch the existing record (preserves created_at, session_id, etc.)
     if body.role_ref is not None:
         existing.role_ref = body.role_ref
@@ -340,7 +348,7 @@ async def update_specialist(
         except ValueError as e:
             raise HTTPException(400, str(e))
     if body.current_model is not None:
-        existing.current_model = body.current_model
+        existing.set_model_ref(ref_from_api(body.current_model, body.current_variant))
     # Write back to the store the record came from (location, not the
     # scope label — see the docstring).
     write_dir = proj_dir if location == "project" else None

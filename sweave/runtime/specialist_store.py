@@ -304,11 +304,14 @@ class Specialist:
         if not self.current_model:
             return self.current_model
         ref = self.model_ref
-        provider = ref.get("provider") if ref else None
         model_id = ref.get("model_id") if ref else None
-        if not provider or not model_id:
+        if not model_id:
             return self.current_model
-        return f"{provider}/{model_id}"
+        # A provider-less ref (an unqualified id saved through
+        # set_model_ref) renders as the bare id, never its JSON.
+        from sweave.models_ref import qualified
+
+        return qualified(ref)
 
     def public_dict(self) -> dict[str, Any]:
         """API-facing view: identity + config, nothing else.

@@ -341,13 +341,15 @@ class ApiClient {
     return r.data;
   }
 
+  /** Set a specialist's model and the variant chosen beside it. */
   async setSpecialistModel(
     name: string,
     model: string,
+    variant: string | null = null,
   ): Promise<SpecialistSummary> {
     const r = await this.client.put<SpecialistSummary>(
       `/specialists/${encodeURIComponent(name)}/model`,
-      { model },
+      { model, variant },
     );
     return r.data;
   }

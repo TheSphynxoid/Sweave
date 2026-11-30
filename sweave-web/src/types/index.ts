@@ -250,6 +250,8 @@ export interface SpecialistSummary {
       LLM parameter): isolated | inherit | absent on legacy payloads. */
   worktree_policy?: string;
   current_model: string | null;
+  /** The variant chosen beside current_model (never a + suffix). */
+  current_variant?: string | null;
 }
 
 export interface SpecialistCreate {
@@ -259,6 +261,7 @@ export interface SpecialistCreate {
   harness?: string;
   role_ref?: string;
   current_model?: string;
+  current_variant?: string;
   worktree_policy?: string;
 }
 
@@ -583,8 +586,12 @@ export interface ModelsConfig {
   all_models?: string[];
   /** Global default (orchestrator + specialists without a model). */
   default?: string | null;
-  /** Reasoning-effort variants per qualified model id (effort dropdown). */
-  variants?: Record<string, string[]>;
+  /**
+   * Variant names each harness offers, per qualified model id (model
+   * variants, 2026-11-30). A harness that cannot answer (the engine
+   * sidecar not running yet) is absent.
+   */
+  variants?: Record<string, Record<string, string[]>>;
 }
 
 export interface HarnessInfo {

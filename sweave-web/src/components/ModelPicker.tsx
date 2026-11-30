@@ -40,21 +40,6 @@ export function splitModelId(id: string): { provider: string | null; model: stri
   return { provider: id.slice(0, slash), model: id.slice(slash + 1) };
 }
 
-/**
- * Split an optional `+variant` suffix off a qualified model id
- * (mirrors `parse_model_ref` on the backend: last `+`, single
- * token tail). Variants select a reasoning-effort preset per turn
- * (e.g. `.../inkling:free+low`); the picker renders the variant
- * as a badge so suffixed entries read as what they are.
- */
-export function splitModelVariant(id: string): { base: string; variant: string | null } {
-  const plus = id.lastIndexOf("+");
-  if (plus <= 0) return { base: id, variant: null };
-  const tail = id.slice(plus + 1);
-  if (!tail || tail.includes("/")) return { base: id, variant: null };
-  return { base: id.slice(0, plus), variant: tail };
-}
-
 export interface ModelPickerPanelProps {
   options: string[];
   value: string;
@@ -115,12 +100,6 @@ export function ModelPickerPanel({ options, value, onSelect, testId }: ModelPick
         className="min-h-0 flex-1 overflow-y-auto p-1"
       >
         {shown.map((m) => {
-          const { provider, model } = splitModelId(m);
-          const { variant } = splitModelVariant(m);
-          // The model half may carry the +variant suffix; strip it
-          // for display (the badge below shows it instead).
-          const modelBase = variant ? model.slice(0, model.length - variant.length - 1) : model;
-          const displayId = provider ? `${provider}/${modelBase}` : modelBase;
           const selected = m === value;
           return (
             <button
@@ -138,12 +117,7 @@ export function ModelPickerPanel({ options, value, onSelect, testId }: ModelPick
               <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center">
                 {selected && <Check size={13} />}
               </span>
-              <ModelIdText id={displayId} />
-              {variant && (
-                <span className="ml-1.5 shrink-0 rounded bg-primary/15 px-1 py-px font-mono text-[10px] text-primary">
-                  {variant}
-                </span>
-              )}
+              <ModelIdText id={m} />
             </button>
           );
         })}

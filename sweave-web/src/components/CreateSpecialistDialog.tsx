@@ -24,7 +24,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { ModelWithEffort } from "@/components/EffortSelect";import type { HarnessInfo } from "@/types";
+import {
+  ModelWithVariant,
+  offeredFor,
+  type ModelChoice,
+} from "@/components/VariantSelect";
+import type { HarnessInfo } from "@/types";
 
 export function CreateSpecialistDialog({
   open,
@@ -41,7 +46,7 @@ export function CreateSpecialistDialog({
   const [harness, setHarness] = useState("sweave-engine");
   const [scope, setScope] = useState<"project" | "global">("project");
   const [worktreePolicy, setWorktreePolicy] = useState("isolated");
-  const [model, setModel] = useState("");
+  const [model, setModel] = useState<ModelChoice>({ model: "", variant: null });
   const [submitting, setSubmitting] = useState(false);
 
   const { data: harnesses = [] } = useQuery<HarnessInfo[]>({
@@ -66,7 +71,7 @@ export function CreateSpecialistDialog({
     setName("");
     setDescription("");
     setSystemPrompt("");
-    setModel("");
+    setModel({ model: "", variant: null });
     setWorktreePolicy("isolated");
   };
 
@@ -89,7 +94,8 @@ export function CreateSpecialistDialog({
           system_prompt: systemPrompt.trim(),
           harness,
           worktree_policy: worktreePolicy,
-          ...(model ? { current_model: model } : {}),
+          ...(model.model ? { current_model: model.model } : {}),
+          ...(model.model && model.variant ? { current_variant: model.variant } : {}),
         },
         scope,
       );
@@ -167,14 +173,14 @@ export function CreateSpecialistDialog({
           </div>
           <div className="space-y-1.5">
             <Label>Model (optional — global default applies when empty)</Label>
-            <ModelWithEffort
+            <ModelWithVariant
               value={model}
               onValueChange={setModel}
               options={modelOptions}
-              variantsMap={models?.variants ?? {}}
+              offered={offeredFor(models, harness)}
               placeholder="Global default"
               className="h-9"
-              effortClassName="h-9 text-xs"
+              variantClassName="h-9 text-xs"
               testId="model-picker-new-specialist"
             />
           </div>

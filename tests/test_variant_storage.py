@@ -84,3 +84,31 @@ def test_defer_without_model_carries_the_specialists_variant(client: TestClient,
     assert r.status_code in (200, 201), r.text
     rec = client.get(f"/api/delegations/{r.json()['delegation_id']}").json()
     assert (rec["model"], rec["variant"]) == ("opencode/claude-3", "high")
+
+
+def test_create_and_update_take_current_variant(client: TestClient, tmp_path: Path):  # noqa: F811
+    """POST/PUT /api/specialists carry the variant beside current_model."""
+    _create_project(client, tmp_path)
+    r = client.post(
+        "/api/specialists",
+        json={"name": "alpha", "scope": "project", "current_model": "opencode/claude-3", "current_variant": "high"},
+    )
+    assert r.status_code in (200, 201), r.text
+    assert (r.json()["current_model"], r.json()["current_variant"]) == ("opencode/claude-3", "high")
+    r = client.put("/api/specialists/alpha", json={"current_model": "opencode/claude-3", "current_variant": "low"})
+    assert r.status_code == 200, r.text
+    assert r.json()["current_variant"] == "low"
+
+
+def test_create_with_legacy_plus_stores_no_plus(client: TestClient, tmp_path: Path):  # noqa: F811
+    _create_project(client, tmp_path)
+    client.post(
+        "/api/specialists",
+        json={"name": "alpha", "scope": "project", "current_model": "opencode/claude-3+high"},
+    )
+    stored = [f for f in tmp_path.rglob("agents.*") if "claude-3" in f.read_text(encoding="utf-8")]
+    assert stored, "the specialist record was not found on disk"
+    for f in stored:
+        assert "claude-3+high" not in f.read_text(encoding="utf-8"), f
+    lst = [s for s in client.get("/api/specialists").json()["specialists"] if s["name"] == "alpha"]
+    assert (lst[0]["current_model"], lst[0]["current_variant"]) == ("opencode/claude-3", "high")

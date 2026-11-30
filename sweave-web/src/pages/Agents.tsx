@@ -23,7 +23,12 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { ModelWithEffort } from "@/components/EffortSelect";
+import {
+  ModelWithVariant,
+  offeredFor,
+  type ModelChoice,
+  type OfferedVariants,
+} from "@/components/VariantSelect";
 import { EffectiveDefaultNote } from "@/components/EffectiveDefaultNote";
 import { CreateSpecialistDialog } from "@/components/CreateSpecialistDialog";
 import { EditSpecialistDialog } from "@/components/EditSpecialistDialog";
@@ -106,9 +111,9 @@ export function AgentsPage() {
       .filter((g) => g.items.length > 0);
   }, [specialists, orchestrator, query]);
 
-  const setModel = async (s: SpecialistSummary, model: string) => {
+  const setModel = async (s: SpecialistSummary, choice: ModelChoice) => {
     try {
-      await api.setSpecialistModel(s.name, model);
+      await api.setSpecialistModel(s.name, choice.model, choice.variant);
       await qc.invalidateQueries({ queryKey: ["specialists"] });
     } catch (err) {
       pushNotification("error", `Failed to set model: ${(err as Error).message}`);
@@ -202,7 +207,7 @@ export function AgentsPage() {
                       key={`${s.scope}-${s.name}`}
                       specialist={s}
                       modelOptions={modelOptions}
-                      variantsMap={models?.variants ?? {}}
+                      offered={offeredFor(models, s.harness)}
                       defaultModel={models?.default ?? null}
                       onModel={(m) => setModel(s, m)}
                       onDelete={() => setPendingDelete(s)}
@@ -287,7 +292,7 @@ function PolicyBadge({ policy, name }: { policy?: string; name: string }) {
 function SpecialistCard({
   specialist,
   modelOptions,
-  variantsMap,
+  offered,
   defaultModel,
   onModel,
   onDelete,
@@ -295,10 +300,11 @@ function SpecialistCard({
 }: {
   specialist: SpecialistSummary;
   modelOptions: string[];
-  variantsMap: Record<string, string[]>;
+  /** The card's harness's offered variant names (null = no answer). */
+  offered: OfferedVariants;
   /** Global default (GET /api/models `default`); effective when no current_model. */
   defaultModel?: string | null;
-  onModel: (model: string) => void;
+  onModel: (choice: ModelChoice) => void;
   onDelete: () => void;
   onEdit: () => void;
 }) {
@@ -331,14 +337,17 @@ function SpecialistCard({
 
         <div className="flex items-start gap-2">
           <span className="w-12 shrink-0 pt-2 text-xs text-muted-foreground">Model</span>
-          <ModelWithEffort
-            value={specialist.current_model ?? ""}
+          <ModelWithVariant
+            value={{
+              model: specialist.current_model ?? "",
+              variant: specialist.current_variant ?? null,
+            }}
             onValueChange={onModel}
             options={modelOptions}
-            variantsMap={variantsMap}
+            offered={offered}
             disabled={locked}
             className="h-8 text-xs flex-1"
-            effortClassName="h-8 text-xs"
+            variantClassName="h-8 text-xs"
             testId={`model-picker-${specialist.scope}-${specialist.name}`}
           />
           <EffectiveDefaultNote
