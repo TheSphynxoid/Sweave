@@ -249,6 +249,31 @@ bridge.
    read/search chains of 2+ steps that a script could have merged, and the tool
    output they left in history. This gives the expected saving. If it is
    small, stop here and say so.
+   **Result (2026-11-30), from the engine session journals** (the provider-visible
+   history, which is better than traces for this; script kept in the session
+   scratchpad, not the repo). Context per step = characters of earlier history ÷ 3,
+   capped at the 400k-token budget; shares are what matters, not the absolute
+   totals.
+
+   | Corpus | Steps | Single-call steps | Search → act-on-result chains merged | Share of step input tokens | Intermediate outputs in history |
+   |---|---|---|---|---|---|
+   | Dogfood home (23 sessions, glm-5.3-flash) | 3,745 | 92% | −250 steps (7%) | ~4% | 10.7% of all tool output |
+   | User's own home (373 sessions, mixed models) | 5,240 | 82% | −330 steps (6%) | ~5% | 12.8% of all tool output |
+
+   - Chains are short: 180 + 263 of length 2, 24 + 26 of length 3, 11 longer.
+   - A stricter test (the next step uses a token that first appeared in the
+     previous output) finds 3–4% of steps. A looser read → read-of-a-named-file
+     test adds 1%.
+   - Merging every run of script-eligible steps would remove 89–95% of steps.
+     That bound is meaningless: it assumes the model never needs to see a result
+     before deciding.
+   - **Reading:** the saving measurable from today's behaviour is modest, about
+     6–7% of steps and 4–5% of step input tokens. If scripts return a small slice,
+     history also shrinks by up to the 11–13% of tool output that chain
+     intermediates take up. A rough combined ceiling is 5–15% of input tokens.
+     What this cannot measure is whether a model, given the tool, restructures
+     its exploration: about half of all calls are reads (read, grep, sed), mostly
+     one per step. Only a run shows that.
 2. After building: one glm-5.3-flash dogfood run with `code_mode` on, compared
    with the previous run on steps, tokens, cache share, time, bash share, human
    stops, plus script count, nested calls per script and script error rate
