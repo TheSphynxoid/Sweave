@@ -1,9 +1,10 @@
 """Effort-variant map derivation (two-bucket taxonomy support).
 
-``effort_variants_for`` merges the meta sidecar's per-model lists
-with ``+suffix`` registry rows (generated + customs): known models
-report advertised values, unknown models report None (unverifiable,
-never "invalid"). Pure file readers — hermetic tmp fixtures here.
+``effort_variants_for`` reads values from the meta sidecar only (model
+variants, 2026-11-30: a legacy ``+suffix`` registry row says the model
+is known, never which values exist). Known models report advertised
+values, unknown models report None (unverifiable, never "invalid").
+Pure file readers — hermetic tmp fixtures here.
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ def test_customs_meta_supplies_variants(tmp_path: Path):
     ]
 
 
-def test_registry_rows_supplement_meta(tmp_path: Path):
+def test_legacy_plus_rows_never_add_values(tmp_path: Path):
     meta = {
         "opencode-go/m": {"variants": ["low"]},
     }
@@ -69,21 +70,17 @@ def test_registry_rows_supplement_meta(tmp_path: Path):
         tmp_path / "models.yaml",
         _registry_yaml({"opencode-go": ["m", "m+high", "m+max"]}),
     )
-    assert effort_variants_for("opencode-go", "m", repo_root=tmp_path) == [
-        "high",
-        "low",
-        "max",
-    ]
+    assert effort_variants_for("opencode-go", "m", repo_root=tmp_path) == ["low"]
 
 
-def test_customs_rows_count(tmp_path: Path):
+def test_customs_rows_say_the_model_is_known(tmp_path: Path):
     _write(tmp_path / "models.meta.json", {})
     _write(tmp_path / "models.yaml", _registry_yaml({"mine": ["m"]}))
     customs = tmp_path / "models.custom.yaml"
     customs.write_text(
         _registry_yaml({"mine": ["m+thinking"]}), encoding="utf-8"
     )
-    assert effort_variants_for("mine", "m", repo_root=tmp_path) == ["thinking"]
+    assert effort_variants_for("mine", "m", repo_root=tmp_path) == []
 
 
 def test_known_model_no_values_reports_empty(tmp_path: Path):

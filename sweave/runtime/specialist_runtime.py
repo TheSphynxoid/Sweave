@@ -727,6 +727,31 @@ class SpecialistRuntime:
             return {}
         return {"context_limit": int(limit)}
 
+    def _reasoning_options_metadata(self, ref: Any) -> dict[str, Any]:
+        """``{"reasoning_options": [...]}`` for the turn's model, or ``{}``.
+
+        Model variants (2026-11-30): the registry owns the facts (what
+        reasoning controls a model has); the engine's resolver needs
+        them to expand the variant name, and the engine has no registry
+        of its own, so they ride in the run body (protocol v6). Same
+        best-effort read as :meth:`_context_limit_metadata`.
+        """
+        reader = self.model_meta
+        if reader is None or not isinstance(ref, dict):
+            return {}
+        provider, model_id = ref.get("provider"), ref.get("model_id")
+        if not provider or not model_id:
+            return {}
+        try:
+            entry = reader(f"{provider}/{model_id}")
+            options = entry.get("reasoning_options") if isinstance(entry, dict) else None
+        except Exception:  # noqa: BLE001 — metadata is never load-bearing
+            return {}
+        if not isinstance(options, list):
+            return {}
+        options = [o for o in options if isinstance(o, dict)]
+        return {"reasoning_options": options} if options else {}
+
     async def _emit(self, event: str, data: dict[str, Any]) -> None:
         if self.event_bus is not None:
             await self.event_bus.publish(event, data)
@@ -1560,6 +1585,7 @@ class SpecialistRuntime:
                         else {}
                     ),
                     **self._context_limit_metadata(used_ref),
+                    **self._reasoning_options_metadata(used_ref),
                     **self._history_fraction_metadata(project_dir, used_ref),
                     # One clock owner (supervisor step 1): the outer
                     # budget rides down so harness + sidecar enforce

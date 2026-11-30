@@ -1,10 +1,10 @@
 """Advertised reasoning-effort values per model (two-bucket taxonomy).
 
-The registry knows which ``+variant`` values each model offers, from
-two sources: the generated ``models.yaml`` rows (``model+variant``
-suffixes, including ``models.custom.yaml`` additions) and the
-``models.meta.json`` sidecar (authoritative per-model ``variants``
-lists from models.dev ``reasoning_options`` + the serve overlay).
+The values come from the ``models.meta.json`` sidecar only (per-model
+``variants`` lists from models.dev ``reasoning_options`` + the serve
+overlay, customs ``meta:`` included). The ``models.yaml`` rows (and
+``models.custom.yaml``) only say a model is known; a legacy
+``model+variant`` row never adds a value (model variants, 2026-11-30).
 
 Pure readers over repo files — no manager, no side effects — so
 request-time failure classification never depends on server state:
@@ -64,8 +64,8 @@ def effort_variants_for(
 ) -> list[str] | None:
     """Advertised effort values for ``provider/model_id``.
 
-    Merges the meta sidecar's ``variants`` list with ``+suffix`` rows
-    from the registry (generated + customs). Returns ``None`` when the
+    The meta sidecar's ``variants`` list; registry rows (generated +
+    customs) only mark the model as known. Returns ``None`` when the
     model is unknown to both sources. An empty list means a known
     model with no advertised effort values. Never raises.
     """
@@ -121,7 +121,7 @@ def effort_variants_for(
             providers = merged_providers
     rows = providers.get(provider) if isinstance(providers, dict) else None
     if isinstance(rows, list):
-        from sweave.runtime.specialist_store import parse_model_ref
+        from sweave.models_ref import parse_model_ref
 
         for row in rows:
             if not isinstance(row, str):
@@ -132,10 +132,9 @@ def effort_variants_for(
                 continue
             if not ref or ref.get("model_id") != model_id:
                 continue
+            # A row (legacy ``+suffix`` or bare) says the model is
+            # known; the values are the meta sidecar's alone.
             found_model = True
-            variant = ref.get("variant")
-            if isinstance(variant, str) and variant:
-                variants.add(variant)
 
     if not found_model:
         return None

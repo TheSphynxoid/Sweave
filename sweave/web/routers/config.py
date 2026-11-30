@@ -97,21 +97,23 @@ async def get_effective_project_config(
 
 @router.get("/api/models")
 async def get_models(state: AppState = Depends(get_state)):
+    from sweave.harness.base import harness_registry
+    from sweave.web.variants import ask_harness
+
     models = state.config_manager.get_models()
-    # Reasoning-effort variants per qualified model id, for the
-    # effort dropdown (models without variants get no dropdown).
-    # Sourced from the models.meta.json sidecar; best-effort.
-    # The sidecar can outlive a model the registry dropped: list only ours.
+    # Variant names per harness, per qualified model id (model
+    # variants, 2026-11-30): the harness owns which names a model
+    # offers. A harness that cannot answer (the engine sidecar not
+    # running — a settings read never starts it) is left out; the UI
+    # then shows the stored variant without a list.
     all_models = state.config_manager.get_all_models()
-    available = set(all_models)
-    variants: dict[str, list[str]] = {}
-    try:
-        for qualified_id, entry in state.config_manager.get_model_meta().items():
-            names = entry.get("variants") if isinstance(entry, dict) else None
-            if names and qualified_id in available:
-                variants[qualified_id] = list(names)
-    except Exception:
-        variants = {}
+    variants: dict[str, dict[str, list[str]]] = {}
+    for harness_name in harness_registry.list():
+        answer = await ask_harness(
+            harness_name, all_models, state.config_manager.get_model_meta
+        )
+        if answer is not None:
+            variants[harness_name] = {q: v for q, v in answer.items() if v}
     return {
         "providers": models.providers,
         "all_models": all_models,
@@ -128,6 +130,10 @@ async def set_model(request: ModelUpdateRequest, state: AppState = Depends(get_s
     # Sets the GLOBAL default model (the orchestrator's model and the
     # fallback for specialists without an explicit current_model).
     # Per-specialist overrides live on /api/specialists/{name}/model.
+    from sweave.models_ref import parse_model_string
+    from sweave.web.variants import check_variant
+
+    await check_variant(state, parse_model_string(request.model))
     try:
         default = state.config_manager.set_default_model(request.model)
     except ValueError as e:

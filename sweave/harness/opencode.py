@@ -837,6 +837,20 @@ captures the real failure.
             "patch", "lsp", "plan",
         ]
 
+    async def offered_variants(
+        self, models: list[dict[str, Any]]
+    ) -> dict[str, list[str]] | None:
+        """Opencode resolves variants itself; the list it offers is the
+        serve's advertised one, which models sync records in the meta
+        sidecar as ``variants`` (handed in by the caller). A model the
+        sidecar does not know is left out (unknown, not empty)."""
+        out: dict[str, list[str]] = {}
+        for m in models:
+            names = m.get("variants")
+            if m.get("provider") and m.get("model_id") and isinstance(names, list):
+                out[f"{m['provider']}/{m['model_id']}"] = [str(n) for n in names]
+        return out
+
     async def health_check(self) -> bool:
         """Check if OpenCode is available."""
         try:

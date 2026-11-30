@@ -177,6 +177,22 @@ class Harness(ABC):
         """
         return False
 
+    async def offered_variants(
+        self, models: list[dict[str, Any]]
+    ) -> dict[str, list[str]] | None:
+        """The variant names this harness offers, per ``provider/model_id``.
+
+        Model variants (2026-11-30): the harness owns which names a
+        model offers and what each sends. Each entry of *models* is
+        ``{provider, model_id}`` plus the registry's facts for it
+        (``reasoning_options``, ``variants``) as the backend read
+        them. A model absent from the answer is one the harness cannot
+        speak for. ``None`` = no answer at all (the harness is not
+        reachable without starting it); callers then accept and let
+        the run-time check guard.
+        """
+        return None
+
 
 class HarnessRegistry:
     """Registry of available harnesses."""

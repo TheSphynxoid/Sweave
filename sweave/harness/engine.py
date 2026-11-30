@@ -1193,6 +1193,66 @@ class SweaveEngineHarness(Harness):
         except Exception:  # noqa: BLE001
             return False
 
+    async def offered_variants(
+        self, models: list[dict[str, Any]]
+    ) -> dict[str, list[str]] | None:
+        """Ask the running sidecar (``POST /variants``, protocol v6).
+
+        Never starts the sidecar: a settings read must not spawn a
+        process as a side effect (the same rule as ``abort_turn`` and
+        ``sidecar_alive``). No sidecar, a failed call or an old sidecar
+        without the route all mean ``None`` (no answer). Answers are
+        cached per sidecar URL and per model facts, so a sidecar
+        restart or a models sync asks again.
+        """
+        import json as _json
+
+        existing_url = os.environ.get("SWEAVE_ENGINE_URL")
+        if existing_url:
+            base_url = existing_url.rstrip("/")
+        elif _sidecar is not None and sidecar_alive() is not False:
+            base_url = _sidecar.base_url
+        else:
+            return None
+        cache: dict[tuple[str, str, str], list[str]] = self.__dict__.setdefault(
+            "_offered_cache", {}
+        )
+        out: dict[str, list[str]] = {}
+        ask: list[dict[str, Any]] = []
+        keys: dict[str, tuple[str, str, str]] = {}
+        for m in models:
+            if not m.get("provider") or not m.get("model_id"):
+                continue
+            qualified = f"{m['provider']}/{m['model_id']}"
+            opts = m.get("reasoning_options")
+            opts = [o for o in opts if isinstance(o, dict)] if isinstance(opts, list) else []
+            key = (base_url, qualified, _json.dumps(opts, sort_keys=True))
+            if key in cache:
+                out[qualified] = list(cache[key])
+                continue
+            keys[qualified] = key
+            ask.append(
+                {"provider": m["provider"], "model_id": m["model_id"], "reasoning_options": opts}
+            )
+        if ask:
+            try:
+                async with httpx.AsyncClient(base_url=base_url, timeout=5.0) as client:
+                    resp = await client.post("/variants", json={"models": ask})
+                if resp.status_code != 200:
+                    return None
+                answer = resp.json().get("variants")
+            except Exception as err:  # noqa: BLE001 — no answer, not a failure
+                logger.debug("SweaveEngineHarness.offered_variants: %s", err)
+                return None
+            if not isinstance(answer, dict):
+                return None
+            for qualified, key in keys.items():
+                names = answer.get(qualified)
+                if isinstance(names, list):
+                    cache[key] = [str(n) for n in names]
+                    out[qualified] = list(cache[key])
+        return out
+
     async def abort_turn(self, session_id: str) -> bool:
         """POST /abort to the sidecar for *session_id* (best-effort).
 

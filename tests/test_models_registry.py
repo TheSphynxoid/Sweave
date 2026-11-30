@@ -415,12 +415,15 @@ def test_set_default_model_without_registered_callback_is_ok(tmp_path: Path):
     assert cm.set_default_model("ollama/b-model") == "ollama/b-model"
 
 
-def test_set_default_model_rejects_unadvertised_variant(tmp_path: Path):
+def test_set_default_model_leaves_variant_judgement_to_the_harness(tmp_path: Path):
+    """Model variants (2026-11-30): which names a model offers is the
+    harness's question (``POST /api/models`` asks it first; see
+    tests/test_variant_offered.py). The manager drops the variant
+    without judging it, even when the meta sidecar lists others."""
     config_path = _tmp_config_with_meta(tmp_path)
     cm = ConfigManager(config_path=config_path)
     cm.load()
-    with pytest.raises(ValueError, match="unknown variant"):
-        cm.set_default_model("ollama/b-model+max")
+    assert cm.set_default_model("ollama/b-model+max") == "ollama/b-model"
 
 
 def test_set_default_model_variant_without_meta(tmp_path: Path):

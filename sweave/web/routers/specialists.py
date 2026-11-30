@@ -29,7 +29,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from sweave.models_ref import ref_from_api
+from sweave.models_ref import parse_model_string, ref_from_api
 from sweave.runtime.override_log import (
     OverrideLog,
     make_override_entry,
@@ -41,6 +41,7 @@ from sweave.runtime.specialist_store import (
 )
 from sweave.web.deps import get_state
 from sweave.web.state import AppState
+from sweave.web.variants import check_variant
 
 router = APIRouter()
 
@@ -229,6 +230,7 @@ async def create_specialist(
             400,
             f"current_model must be qualified as 'provider/model' (got {body.current_model!r})",
         )
+    await check_variant(state, parse_model_string(body.current_model), body.harness)
     proj_dir = _resolve_active_project_dir(state) if body.scope == "project" else None
     try:
         created = _resolver(state).create(rec, project_dir=proj_dir)
@@ -268,6 +270,10 @@ async def update_specialist(
     # Resolve the existing record to copy + update
     resolver = _resolver(state)
     existing, location = resolver.locate(name, project_dir=proj_dir)
+    if existing is not None and body.current_model:
+        await check_variant(
+            state, parse_model_string(body.current_model), body.harness or existing.harness
+        )
     if existing is None or location is None:
         raise HTTPException(404, f"specialist '{name}' not found")
     # Seed gate (2026-09-11): seeds are read-only views over
@@ -420,6 +426,7 @@ async def set_specialist_model(
             400,
             f"model must be qualified as 'provider/model' (got {body.model!r})",
         )
+    await check_variant(state, ref_from_api(body.model, body.variant), existing.harness)
     # Resolve the scope from which the record was found (project vs global)
     # The Specialist.scope field is already set (project/global/seed).
     # PUT here mutates persistent records; for seeds it writes the

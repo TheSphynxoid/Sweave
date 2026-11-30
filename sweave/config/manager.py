@@ -356,13 +356,12 @@ class ConfigManager:
     def _is_selectable_model(self, model: str, available: set[str]) -> bool:
         """Mirror of :meth:`set_default_model` validation for reads.
 
-        The stored default may carry a ``+variant`` suffix the
-        registry no longer lists as a row (variants are a dropdown
-        dimension, not registry entries); accept it when the base
-        is registered and the variant is advertised (or unknown to
-        the metadata sidecar).
+        A legacy stored default may carry a ``+variant`` suffix; it is
+        selectable when its base model is registered. Which variant
+        names exist is the harness's question (model variants,
+        2026-11-30), not the registry's, so it is not judged here.
         """
-        from sweave.runtime.specialist_store import parse_model_ref
+        from sweave.models_ref import parse_model_ref
 
         if model in available:
             return True
@@ -370,24 +369,16 @@ class ConfigManager:
         if not ref or not ref.get("provider") or not ref.get("model_id"):
             return False
         base = f"{ref['provider']}/{ref['model_id']}"
-        if base not in available:
-            return False
-        variant = ref.get("variant")
-        if not variant:
-            return True
-        known = self.get_model_meta(base).get("variants") or []
-        return not known or variant in known
+        return base in available
 
     def set_default_model(self, model: str) -> str:
         """Persist a new default model to config.yaml.
 
         Accepts qualified ``provider/model`` ids and
-        ``provider/model+variant`` effort selections (the effort
-        dropdown builds these; the registry lists base rows). A
-        variant must be advertised for its model when the metadata
-        sidecar knows the model — otherwise the next chat turn
-        would 500 in the opencode serve. Raises ``ValueError`` on
-        violation (the router maps this to a 400).
+        a legacy ``provider/model+variant`` spelling (the variant is
+        dropped; whether it is offered is the harness's question, which
+        ``POST /api/models`` asks first). Raises ``ValueError`` on an
+        unknown model (the router maps this to a 400).
 
         M1.13 step 3 (ruling 2026-09-10): the STORED default stays
         BARE — no ``+variant`` suffix in the file. The env-form
@@ -417,16 +408,9 @@ class ConfigManager:
             base = f"{ref['provider']}/{ref['model_id']}"
             if base not in available:
                 raise ValueError(f"unknown model {model!r} (not in models.yaml registry)")
-            resolved_variant = ref.get("variant")
-            if resolved_variant:
-                known = self.get_model_meta(base).get("variants") or []
-                if known and resolved_variant not in known:
-                    raise ValueError(
-                        f"unknown variant {resolved_variant!r} for {base} "
-                        f"(advertised: {', '.join(known)})"
-                    )
             # Strip the variant: the STORED default stays bare (see
-            # docstring) — the suffix is validated above, then dropped.
+            # docstring). Whether the name is offered is the harness's
+            # question, asked by the route before this call.
             bare = base
         models = self.get_models()
         models.default = bare

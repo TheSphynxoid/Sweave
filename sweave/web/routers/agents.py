@@ -40,6 +40,7 @@ from sweave.runtime.specialist_store import (
 )
 from sweave.web.deps import get_state
 from sweave.web.state import AppState
+from sweave.web.variants import check_variant
 
 router = APIRouter()
 
@@ -283,6 +284,10 @@ async def update_agent(
     existing = resolver.resolve(name, project_dir=proj_dir)
     if existing is None:
         raise HTTPException(404, f"Dynamic agent '{name}' not found")
+    if update.model is not None:
+        await check_variant(
+            state, ref_from_api(update.model, update.variant), update.harness or existing.harness
+        )
     # Seed gate (2026-09-11): never materialize a seed view into a
     # persistent store (that shadow copy is what demoted the
     # backend-specialist seed to "global"). Model-only updates go
