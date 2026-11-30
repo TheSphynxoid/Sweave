@@ -103,10 +103,14 @@ const RULES = [
     name: "glm",
     match: ({ transport, modelId }) => transport === "chat" && /glm/i.test(String(modelId || "")),
     offers: ({ reasoningOptions }) => [...effortValues(reasoningOptions), "thinking", "none"],
+    // Zhipu's wire, as opencode sends it for zai/zhipuai
+    // (transform.ts: `thinking: { type: "enabled", clear_thinking: false }`).
+    // NOT DashScope's `enable_thinking`: the live gate (2026-11-30)
+    // showed that field silences glm's reasoning through opencode-go.
     expand: ({ variant }) => {
-      if (variant === "none") return { enable_thinking: false };
-      if (variant === "thinking") return { enable_thinking: true, clear_thinking: false };
-      return { reasoning_effort: variant, enable_thinking: true, clear_thinking: false };
+      if (variant === "none") return { thinking: { type: "disabled" } };
+      if (variant === "thinking") return { thinking: { type: "enabled", clear_thinking: false } };
+      return { reasoning_effort: variant };
     },
   },
   {

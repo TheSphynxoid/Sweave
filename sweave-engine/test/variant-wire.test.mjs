@@ -64,8 +64,8 @@ test("a glm chat request carries the resolver's fields", async () => {
     { provider: "opencode-go", model_id: "glm-5.3-flash", variant: "thinking", reasoning_options: GLM },
     [DONE],
   );
-  assert.equal(bodies[0].enable_thinking, true);
-  assert.equal(bodies[0].clear_thinking, false);
+  assert.deepEqual(bodies[0].thinking, { type: "enabled", clear_thinking: false });
+  assert.equal("enable_thinking" in bodies[0], false);
   assert.equal("reasoning_effort" in bodies[0], false);
 });
 
@@ -82,5 +82,5 @@ test("the strip-and-retry fallback fires once and records structured variant_str
 
 test("no variant leaves the request without reasoning fields", async () => {
   const { bodies } = await turn({ provider: "opencode-go", model_id: "glm-5.3-flash", reasoning_options: GLM }, [DONE]);
-  for (const k of ["reasoning_effort", "enable_thinking", "clear_thinking"]) assert.equal(k in bodies[0], false, k);
+  for (const k of ["reasoning_effort", "enable_thinking", "clear_thinking", "thinking"]) assert.equal(k in bodies[0], false, k);
 });

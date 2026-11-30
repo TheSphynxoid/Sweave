@@ -16,16 +16,20 @@ const LOW_HIGH = [{ type: "effort", values: ["low", "high"] }];
 const glm = (variant) =>
   resolveVariant({ provider: "opencode-go", modelId: "glm-5.3-flash", transport: "chat", variant, reasoningOptions: GLM });
 
-test("glm thinking sends enable_thinking and keeps clear_thinking off", () => {
-  assert.deepEqual(glm("thinking").body, { enable_thinking: true, clear_thinking: false });
+// Zhipu's wire (opencode transform.ts: zai/zhipuai providers send
+// `thinking: { type: "enabled", clear_thinking: false }`). The first
+// cut sent DashScope's `enable_thinking`, which the live gate showed
+// SILENCES glm's reasoning through opencode-go (2026-11-30).
+test("glm thinking sends Zhipu's thinking object with clear_thinking off", () => {
+  assert.deepEqual(glm("thinking").body, { thinking: { type: "enabled", clear_thinking: false } });
 });
 
-test("glm none turns thinking off", () => {
-  assert.deepEqual(glm("none").body, { enable_thinking: false });
+test("glm none disables thinking", () => {
+  assert.deepEqual(glm("none").body, { thinking: { type: "disabled" } });
 });
 
-test("glm effort carries the thinking flags too", () => {
-  assert.deepEqual(glm("high").body, { reasoning_effort: "high", enable_thinking: true, clear_thinking: false });
+test("glm effort sends reasoning_effort alone (no DashScope flags)", () => {
+  assert.deepEqual(glm("high").body, { reasoning_effort: "high" });
 });
 
 test("glm offers its effort values plus thinking and none", () => {
