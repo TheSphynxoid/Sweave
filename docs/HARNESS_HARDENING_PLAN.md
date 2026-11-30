@@ -962,6 +962,66 @@ both notes. Tests: `sweave-engine/test/bash-chainstatus.test.mjs`.
   Human stops: 1 (the soft-limit question; unanswered, moot once the
   reviewer ended).
 
+- **run5 (2026-11-30, laptop, server `469d8e1`), done; NOT yet
+  cherry-picked** (branch `dogfood/run5-review-choice`, 7 commits
+  `ee145c7`..`ae277ce`: schema 20 `review_choice` + reason, `defer`
+  review choice on both mirrors, the backstop guard, skill, security
+  row, backend/engine 0.8.1). Brief: B5 item 2, first slice (above).
+  Operator gates on the branch: pytest 2368 passed, ruff clean,
+  `run.py --check` 15/15 (no `dist/` in the worktree), engine 222/222.
+
+  | Delegation | Steps | Input | Cache | Time | Tools | `bash` | Compactions | Asks | Ended |
+  |---|---|---|---|---|---|---|---|---|---|
+  | orchestrator | 29 | 1.83M | 76% | 1h03 | 42 | 0 | 0 | 1 | done |
+  | backend-specialist | 109 | 12.96M | 98% | 1h01 | 142 | 86 | 0 | 0 | review |
+  | reviewer-specialist | 23 | 0.73M | 76% | 11 min | 34 | 14 | 0 | 1 | review |
+  | backend-specialist (nits) | 13 | 2.34M | 84% | 13 min | 16 | 11 | 0 | 0 | review |
+  | reviewer (backstop) | 7 | 0.47M | 85% | 8 min | 12 | 10 | 0 | 0 | review |
+
+  Total input 18.3M (run4 12.1M) for a change of similar size (17
+  files, +1085, of which ~700 tests).
+
+  Findings:
+  1. **The B5 prep worked where it aimed.** The schema bump 19→20
+     touched one test pin (run4: 31 renumber edits). Every `edit` used
+     `edits: [...]` (19 edit calls vs run4's 67). The first reviewer
+     ran covering tests, then the full suite once with `-n auto`:
+     11 min vs run4's 23, no soft-limit trip.
+  2. **The specialist's step count did not fall; reading took the
+     edits' place.** 109 steps (run4 111); of its calls, 65 were
+     `grep`/`sed`/`cat` through `bash` and 31 `read`/`grep` — ~60%
+     reading. Context peaked at 170K (run4 96K), so each step cost
+     more: specialist input 12.96M (run4 9.16M). Next lever: how the
+     specialist reads (whole-region reads, a search tool it prefers to
+     `bash`), not how it edits.
+  3. **The orchestrator read the code before deferring** (19 `read`,
+     13 `grep`): input 1.83M (run4 0.56M). It used the reading to ask
+     a good scope question (`review: false` → `done` or `review`?;
+     ruled: keep `review`, no reviewer).
+  4. **Reviewed twice again, as predicted** (run4 finding 3): the
+     orchestrator's reviewer was parented to the chat turn (no
+     `verdict` offered; it approved in prose), and the backstop
+     started a second reviewer on the task at turn end, which filed
+     the approve. The server ran the pre-run5 build, so the new choice
+     was not live. Fix: B5's later slice (the orchestrator stops
+     starting reviewers).
+  5. **Non-blocking nits got their own specialist task** (13 steps,
+     2.34M), not linked as a fix round (`fix_of` empty); the backstop
+     rejected reviewing it. Policy question for B5: are nits worth a
+     task?
+  6. **`/tmp` is two folders.** In the engine's Git Bash `$TEMP` is
+     `/tmp` (the user's temp folder); the `read` tool resolved
+     `/tmp/...` to `C:	mp\...`, outside the project, and asked for
+     permission (allowed once by the user; the file was not there).
+  7. **Operator-found regression on master** (not run5's code):
+     `GET /api/models` read `models.meta.json` once per model per
+     harness — ~7s with 635 models, failing `run.py --check`'s 5s
+     timeout on a checkout with the user's `models.yaml`. Fixed in
+     `f89bb02` (one read per request; test pins it).
+  8. The run's code dates the ruling "2026-12-01"; it was 2026-11-30.
+
+  Human stops: 2 (the scope question; the reviewer's permission ask).
+
 ## Non-goals
 
 No engine protocol bump unless a step proves it necessary. No new
