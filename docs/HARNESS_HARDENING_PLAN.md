@@ -883,7 +883,8 @@ both notes. Tests: `sweave-engine/test/bash-chainstatus.test.mjs`.
   5. **Operator gates:** pytest 2344 passed, 4 failed — the 4 are
      `tests/test_variant_offered.py`, which fail on master too in a
      fresh checkout (they read the gitignored `models.yaml`; model
-     variants Task 6, not run4); ruff clean.
+     variants Task 6, not run4; **fixed 2026-11-30**: the tests pin
+     their own registry); ruff clean.
   6. **Design question on the stamp (operator review):** it reads the
      checkout's git state at every mint, not the build the process
      loaded, so a server whose checkout moves or is edited while it

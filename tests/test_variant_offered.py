@@ -36,6 +36,17 @@ def _stub_offer(monkeypatch, answer):
         monkeypatch.setattr(harness_registry.get(name), "offered_variants", offered)
 
 
+def _registry(monkeypatch, models=("zai/glm-5",), default="zai/glm-5"):
+    """Pin the model registry the routes read. The real one is the
+    gitignored ``models.yaml``, so a test that reads it passes only on a
+    machine that has one (it failed on every fresh checkout until
+    2026-11-30)."""
+    from sweave.config.manager import ConfigManager
+
+    monkeypatch.setattr(ConfigManager, "get_all_models", lambda self: list(models))
+    monkeypatch.setattr(ConfigManager, "get_default_model", lambda self: default)
+
+
 # --- runtime -> engine body -------------------------------------------------
 
 
@@ -129,6 +140,7 @@ def test_save_without_variant_never_asks(client: TestClient, tmp_path: Path, mon
 
 def test_models_endpoint_lists_variants_per_harness(client: TestClient, monkeypatch):  # noqa: F811
     _stub_offer(monkeypatch, ["high"])
+    _registry(monkeypatch)
     body = client.get("/api/models").json()
     by_harness = body["variants"]
     assert set(by_harness) == set(harness_registry.list())
@@ -139,6 +151,7 @@ def test_models_endpoint_lists_variants_per_harness(client: TestClient, monkeypa
 @pytest.mark.parametrize("answer", [None, RuntimeError("sidecar down")])
 def test_models_endpoint_survives_sidecar_down(client: TestClient, monkeypatch, answer):  # noqa: F811
     _stub_offer(monkeypatch, answer)
+    _registry(monkeypatch)
     r = client.get("/api/models")
     assert r.status_code == 200, r.text
     assert r.json()["variants"] == {}
@@ -146,6 +159,7 @@ def test_models_endpoint_survives_sidecar_down(client: TestClient, monkeypatch, 
 
 def test_default_model_save_refuses_unoffered_variant(client: TestClient, monkeypatch):  # noqa: F811
     _stub_offer(monkeypatch, ["high"])
+    _registry(monkeypatch)
     model = client.get("/api/models").json()["default"]
     r = client.post("/api/models", json={"model": f"{model}+turbo"})
     assert r.status_code == 400, r.text

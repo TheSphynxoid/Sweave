@@ -57,9 +57,10 @@ raises — operator fix after the run4 review) renders
 as the `build` key on `GET /api/version` + a `sweave version` row,
 mints onto every new delegation record (schema **19**; pre-19 records
 load with `build_stamp` None, never re-stamped) and opens every new
-trace file. Built by dogfood run4 (hardening plan, Progress). Known:
-`tests/test_variant_offered.py` fails 4 tests on a fresh checkout (it
-reads the gitignored `models.yaml`; model variants Task 6) — unrelated.
+trace file. Built by dogfood run4 (hardening plan, Progress). The 4
+`tests/test_variant_offered.py` failures run4 saw on a fresh checkout
+(they read the gitignored `models.yaml`) are fixed: the tests pin their
+own registry.
 
 ### Cost pass + dogfood run 3 — 2026-11-30 (engine 0.5.0, backend 0.5.0, web 0.4.0)
 Goal: make dogfood runs, and later Claude runs, affordable (cost =
