@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from sweave.models_ref import parse_model_string, qualified
 from sweave.platform import creationflags_no_window
 
 from .base import (
@@ -104,7 +105,7 @@ def _parse_spec_model(model: str):
     """Parse a spec model string into a ModelRef (function-local import
     avoids the base↔spec store cycle; returns None when the string
     can't be qualified). Preserves a ``+variant`` effort suffix."""
-    from sweave.runtime.specialist_store import parse_model_ref
+    from sweave.models_ref import parse_model_ref
 
     try:
         return parse_model_ref(model)
@@ -1132,7 +1133,7 @@ captures the real failure.
             # SpecialistRuntime body builder already emits). A suffix in
             # the env-form default model silently 500s every serve turn
             # (2026-09-10 dogfood: backend child 900s with zero output).
-            spec.model.split("+", 1)[0] if spec.model else spec.model
+            qualified(parse_model_string(spec.model)) if spec.model else spec.model
         )
 
         # Create worktree directory

@@ -68,15 +68,14 @@ def strip_variant(qualified: Any) -> str:
     ``/``. Otherwise the whole string is the id (a ``+`` inside a
     model id survives). Non-strings degrade to ``""``.
     """
+    from sweave.models_ref import parse_model_string
+    from sweave.models_ref import qualified as _qualified
+
     if not isinstance(qualified, str) or not qualified:
         return ""
     if "/" not in qualified:
         return qualified
-    provider, _, rest = qualified.partition("/")
-    head, sep, tail = rest.rpartition("+")
-    if sep and tail and "/" not in tail:
-        rest = head
-    return f"{provider}/{rest}"
+    return _qualified(parse_model_string(qualified))
 
 
 def rates_from_meta(meta_entry: Any) -> tuple[float | None, float | None]:

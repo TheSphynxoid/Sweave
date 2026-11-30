@@ -50,6 +50,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from sweave.models_ref import split_variant
 from sweave.platform import creationflags_no_window
 
 logger = logging.getLogger(__name__)
@@ -320,7 +321,7 @@ def apply_serve_overlay(
     merged: dict[str, list[str]] = {pid: list(rows) for pid, rows in upstream.items()}
     overlay: dict[str, list[str]] = {}
     upstream_models: dict[str, set[str]] = {
-        pid: {row.rpartition("+")[0] if "+" in row and "/" not in row.rpartition("+")[2] else row for row in rows}
+        pid: {split_variant(row)[0] for row in rows}
         for pid, rows in upstream.items()
     }
     # Base ids per provider for membership checks (variant rows
@@ -481,10 +482,8 @@ def _read_metadata(path: Path) -> dict[str, Any]:
 
 def _row_sort_key(row: str) -> tuple[str, str]:
     """Sort base rows alphabetically with variant rows after their base."""
-    base, sep, variant = row.rpartition("+")
-    if sep and variant and "/" not in variant:
-        return (base, variant)
-    return (row, "")
+    base, variant = split_variant(row)
+    return (base, variant or "")
 
 
 def build_metadata(

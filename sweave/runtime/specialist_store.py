@@ -51,6 +51,7 @@ from typing import Any
 from sweave.agents.loader import AgentDefinition, load_seed_agents
 from sweave.engine.protocol import ENGINE_HARNESS_NAME
 from sweave.harness.base import ModelRef, model_ref_to_wire
+from sweave.models_ref import parse_model_ref  # re-exported: the one reader
 from sweave.runtime.locking import atomic_write_json_sync
 from sweave.timestamps import parse_stamp, stamp
 
@@ -135,57 +136,6 @@ def model_ref_string(ref: ModelRef | None) -> str:
     if variant and provider and model_id:
         text = f"{text}+{variant}"
     return text
-
-
-def parse_model_ref(raw: str | dict | None) -> ModelRef | None:
-    """Coerce a string-or-dict to a :class:`ModelRef`.
-
-    * ``None`` or ``""`` -> ``None``
-    * ``{"provider": "...", "model_id": "...", "variant"?}`` ->
-      returned (fields optional via TypedDict(total=False); unknown
-      keys stripped, ``variant`` preserved)
-    * ``"provider/model_id[+variant]"`` -> split on first ``/``,
-      then an optional ``+variant`` suffix off the model part
-      (``"openrouter/x/y:free+low"`` -> provider ``openrouter``,
-      model ``x/y:free``, variant ``low``). The suffix must be
-      non-empty and variant names never contain ``/``.
-    * ``"model_id"`` (no slash) -> ``{"provider": None, "model_id": raw}``
-      (legacy v1 path; warning fires at routing time)
-    """
-    if raw is None or raw == "":
-        return None
-    if isinstance(raw, dict):
-        ref = ModelRef(provider=raw.get("provider"), model_id=raw.get("model_id"))
-        if raw.get("variant"):
-            ref["variant"] = raw["variant"]
-        return ref
-    if "/" in raw:
-        provider, _, rest = raw.partition("/")
-        model_id, variant = _split_variant(rest)
-        return ModelRef(
-            provider=provider.strip() or None,
-            model_id=model_id.strip() or None,
-            **({"variant": variant} if variant else {}),
-        )
-    model_id, variant = _split_variant(raw)
-    ref = ModelRef(provider=None, model_id=model_id)
-    if variant:
-        ref["variant"] = variant
-    return ref
-
-
-def _split_variant(model_part: str) -> tuple[str, str | None]:
-    """Split an optional ``+variant`` suffix off a model id part.
-
-    Splits on the LAST ``+``; the suffix is a variant only when
-    non-empty and free of ``/`` (variant names are single tokens
-    like ``low``/``high``/``max``/``none``). Otherwise the whole
-    part is the model id (a ``+`` inside a model id survives).
-    """
-    head, sep, tail = model_part.rpartition("+")
-    if sep and tail and "/" not in tail:
-        return head, tail
-    return model_part, None
 
 
 def _parse_stored_model(raw: str | None) -> ModelRef | None:

@@ -1096,13 +1096,16 @@ async def dispatch_engine_event(
 
 def _parse_spec_model(spec_model: str | None) -> dict[str, str] | None:
     """Split a ``provider/model[+variant]`` string into a ModelRef."""
+    from sweave.models_ref import parse_model_string
+
     if not spec_model or "/" not in spec_model:
         return None
-    provider, rest = spec_model.split("/", 1)
-    ref: dict[str, str] = {"provider": provider, "model_id": rest}
-    if "+" in rest:
-        model_id, variant = rest.rsplit("+", 1)
-        ref = {"provider": provider, "model_id": model_id, "variant": variant}
+    parsed = parse_model_string(spec_model)
+    if not parsed or not parsed.get("provider") or not parsed.get("model_id"):
+        return None
+    ref: dict[str, str] = {"provider": parsed["provider"], "model_id": parsed["model_id"]}
+    if parsed.get("variant"):
+        ref["variant"] = parsed["variant"]
     return ref
 
 
